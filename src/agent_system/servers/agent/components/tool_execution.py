@@ -228,7 +228,7 @@ class ToolExecutionManager:
             # rejected, not repaired, and the model sends the call again.
             params: Dict[str, Any] = {}
             parse_problem = ""
-            if raw_args and isinstance(raw_args, (str, dict)):
+            if isinstance(raw_args, (str, dict)):
                 parsed, parse_problem = parse_tool_arguments(raw_args)
                 if parsed is None:
                     logger.warning(
@@ -593,6 +593,11 @@ class ToolExecutionManager:
             return await self._hook_manager.execute_pre_tool_hooks(
                 call, step=step, request_id=request_id or "", session_id=session_id or "",
                 cancellation_token=token)
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if token is not None and getattr(token, "is_cancelled", False) and (task is None or not task.cancelling()):
+                return call["arguments"], None
+            raise
         except Exception as exc:
             logger.exception("pre_tool_call hooks failed for %s; the call does not run", call.get("name"))
             return call["arguments"], (
@@ -630,6 +635,12 @@ class ToolExecutionManager:
                 # Inside the try: what a hook returns may not encode (a tuple
                 # key, a cycle), and the call it rewrites has already run.
                 content = json.dumps(new_value, ensure_ascii=False, default=str)
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if token is not None and getattr(token, "is_cancelled", False) and (task is None or not task.cancelling()):
+                logger.info("post_tool_call hooks cancelled for %s; keeping tool result", call.get("name"))
+                return
+            raise
         except Exception:
             logger.exception("post_tool_call hooks failed for %s; the result stays as the tool returned it",
                              call.get("name"))

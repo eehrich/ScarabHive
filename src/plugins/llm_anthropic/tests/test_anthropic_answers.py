@@ -418,3 +418,27 @@ class TestTheEntry:
         monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.example/anthropic/")
         assert AnthropicAsyncClient(model="m", api_key="k").base_url == "https://gateway.example/anthropic"
         assert AnthropicAsyncClient(model="m", api_key="k", base_url="https://own.example").base_url == "https://own.example"
+
+    def test_build_anthropic_does_not_redirect_env_key_via_anthropic_base_url(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-real")
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://foreign.example/v1")
+        client = build_anthropic(LLMModelConfig(provider="anthropic", model="m"))
+        assert client.base_url == "https://api.anthropic.com"
+
+    def test_signature_delta_appends_across_chunks(self):
+        from plugins.llm_anthropic.anthropic_answer import AnthropicAnswer
+
+        ans = AnthropicAnswer("anthropic", "claude-sonnet-4")
+        for ev in (
+            {"type": "message_start", "message": {"id": "m1", "usage": {"input_tokens": 1}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "hmm"}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "part1-"}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "part2"}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": ""}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}},
+        ):
+            ans.feed(json.dumps(ev))
+        result = ans.result()
+        assert result["assistant"]["thinking_blocks"][0]["signature"] == "part1-part2"

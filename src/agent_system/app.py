@@ -337,7 +337,8 @@ async def _stop_profilers() -> None:
         await memory_profiling.stop_memory_profiling()
 
 
-async def _shut_down(app: FastAPI, stop_runs: asyncio.Task, background: list[asyncio.Task]) -> None:
+async def _shut_down(app: FastAPI, stop_runs: asyncio.Task, background: list[asyncio.Task],
+                     closing_woken: list[asyncio.Future] = ()) -> None:
     """Take down what the start built, the tools last. A step that fails is logged and the next one runs: plugin
     processes that nobody stops outlive the server."""
     _banner("AgentSystem API Server SHUTTING DOWN")
@@ -345,15 +346,23 @@ async def _shut_down(app: FastAPI, stop_runs: asyncio.Task, background: list[asy
 
     async def end_streams_and_cancel_runs():
         app_state.shutdown_event.set()
-        await stop_runs  # the runs cancelled, also where no signal set the event (a TestClient's lifespan)
+        await stop_runs  # the runs cancelled with SHUTDOWN, also where no signal set the event
         await asyncio.sleep(0.1)  # the streams notice and exit
 
     async def let_the_runs_end():
         # The cancelled runs end at their next step: let them, before their tools go -- at most until the force of
         # the stop's cancel has cut what they left running.
-        still = await jobs.settle(shutdown_window(get_cancellation_manager().monitor_interval))
+        window = shutdown_window(get_cancellation_manager().monitor_interval)
+        still = await jobs.settle(window)
         if still:
             logger.warning("%d run(s) still running after the stop; shutting down under them", still)
+        pending_woken = [t for t in closing_woken if not t.done()]
+        if pending_woken:
+            _, left = await asyncio.wait(pending_woken, timeout=min(window, 5.0))
+            for task in left:
+                task.cancel()
+            if left:
+                await asyncio.gather(*left, return_exceptions=True)
 
     async def stop_background():
         for task in background:
@@ -425,21 +434,30 @@ async def _lifespan(app: FastAPI, config):
         from .services.lifecycle import announce_stop
         undo_announce_stop = announce_stop(app_state.shutdown_event)
     except BaseException:
-        woken_runs.close()   # a start that fails ends the app as well: nobody woken here, nor elsewhere
+        closing_woken = woken_runs.close()  # a start that fails ends the app as well: cancel waiting turns & release holds
+        if closing_woken:
+            await asyncio.gather(*closing_woken, return_exceptions=True)
         stop_runs.cancel()
         raise
 
+    closing_woken: list[asyncio.Future] = []
+    yield_failed = False
     try:
         yield
     except BaseException:
+        yield_failed = True
         stop_runs.cancel()
         raise
     finally:
         undo_announce_stop()  # the signal handlers as they were, also when the app ends by an error
-        woken_runs.close()    # nobody woken from here on, in this process or in one of its own
+        closing_woken = woken_runs.close()  # nobody woken from here on, in this process or in one of its own
+        if yield_failed and closing_woken:
+            for t in closing_woken:
+                t.cancel()
+            await asyncio.wait(closing_woken, timeout=2.0)
     signalled = app_state.shutdown_event.is_set()  # by announce_stop: the process is going down
     try:
-        await _shut_down(app, stop_runs, background)
+        await _shut_down(app, stop_runs, background, closing_woken)
     finally:
         # An app that ended without a stop signal (a test's lifespan, an app started again in the same process):
         # a run that starts from here is not cancelled as it starts. After a signal the process is going down,

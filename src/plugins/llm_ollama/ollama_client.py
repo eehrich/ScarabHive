@@ -82,13 +82,14 @@ class OllamaNativeAsyncClient(EventChatClient):
         # A role the model's chat template does not know is dropped behind a 200.
         place_developer_notes(rows, getattr(self.capabilities, "developer_role", None), default=SYSTEM, ceiling=SYSTEM,
                               route="Ollama /api/chat")
+        allow_image = check_vision_support(self.capabilities) if self.capabilities is not None else True
         for m, d, replayed in zip(messages, rows, reasoning_replay_flags(messages, self.reasoning_details_mode)):
             for call in d.get("tool_calls") or ():  # Ollama takes the arguments as an object
                 function = call.get("function") or {}
                 arguments, _ = parse_tool_arguments(function.get("arguments") or "{}")
                 function["arguments"] = arguments or {}
 
-            d = ollama_utils.normalize_message(d)
+            d = ollama_utils.normalize_message(d, allow_image=allow_image)
             d["content"] = strip_cache_breakpoints(d["content"])
             if not replayed:
                 d.pop("thinking", None)

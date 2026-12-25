@@ -185,7 +185,8 @@ class State:
         directory holds the user store and can be a project's folder."""
         found: list[str] = []
         if folder in self.private:
-            found.append(f"(D;{_BELOW if self.private[folder] else _FILES_IN_IT};FA;;;{self.group_sid})")
+            flags = "" if os.path.isfile(folder) else (_BELOW if self.private[folder] else _FILES_IN_IT)
+            found.append(f"(D;{flags};FA;;;{self.group_sid})")
         if folder in self.shut_out:
             found.append(f"(D;{_BELOW};FA;;;{self.shut_out[folder][1]})")
         writers = [project for project in self.projects if folder in project.folders]
@@ -293,9 +294,31 @@ def writable_folders(sandbox: "ProcessSandbox") -> list[str]:
     return list(map(str, sandbox.writable))
 
 
+def _private_file_entries() -> list[str]:
+    """Individual private files whose parent folder cannot be closed wholesale: installation ``.env*`` files in
+    PROJECT_ROOT and symlinked ``config/*.env*`` targets not directly inside ``config/``."""
+    from agent_system.utils import path_sandbox
+    secrets_dir = path_sandbox.private_places()[0]
+    secrets_real = _key(secrets_dir)
+    found: list[str] = []
+    with contextlib.suppress(OSError):
+        found.extend(os.path.realpath(f) for f in path_sandbox.installation_env_files())
+    with contextlib.suppress(OSError):
+        for name in path_sandbox._names_in(secrets_dir):
+            entry = secrets_dir / name
+            if path_sandbox.credential_name(name) and path_sandbox.is_link(entry):
+                target = os.path.realpath(entry)
+                # OINPIO on config/ only covers direct children of config/, NOT subdirectories of config/.
+                if os.path.isfile(target) and _key(os.path.dirname(target)) != secrets_real:
+                    found.append(target)
+    return list(dict.fromkeys(found))
+
+
 def private_places() -> dict[str, bool]:
     """What path_sandbox calls private, as State.private keeps it. By folder: every file directly in config/ and
-    beside the user store is closed, not only the private ones. A process with a data directory for one run
+    beside the user store is closed, not only the private ones. Individual files whose parent cannot be closed
+    wholesale (installation ``.env*`` files in PROJECT_ROOT, symlinked ``config/*.env*`` targets not directly in
+    ``config/``) are included as file entries (False). A process with a data directory for one run
     (path_sandbox.HANDED_ON_ENV) goes by the installation's places: setup closed those, its own hold that run alone."""
     from agent_system.config import environment
     from agent_system.utils import path_sandbox
@@ -306,8 +329,12 @@ def private_places() -> dict[str, bool]:
     else:
         files.append(users_db)
     files_in = (secrets_dir, *(file.parent for file in files))
-    return {**{os.path.realpath(place): False for place in files_in},
-            **{os.path.realpath(place): True for place in folders if place != keys_dir()}}
+    whole_folders = {os.path.realpath(place): True for place in folders if place != keys_dir()}
+    result = {**{os.path.realpath(place): False for place in files_in}, **whole_folders}
+    for file_path in _private_file_entries():
+        if not any(_below(file_path, folder) for folder in whole_folders):
+            result.setdefault(file_path, False)
+    return result
 
 
 # ── security descriptors ────────────────────────────────────────────────
@@ -616,14 +643,14 @@ def _checked_project(state: State, sandbox: "ProcessSandbox") -> Project:
 
 def _not_closed(state: State) -> str:
     """The private places without the entry that closes them, as a message; empty if there are none. Read from the
-    folder, not from the state: one that was made anew, or that a link now leads to, has none."""
+    folder or file, not from the state: one that was made anew, or that a link now leads to, has none."""
     found = []
     for place, whole in private_places().items():
         if not os.path.exists(place):
             continue
         there = {_normal(ace) for ace in _own_aces(read_dacl(place))}
-        if not any(_normal(f"(D;{flags};FA;;;{state.group_sid})") in there
-                   for flags in ((_BELOW,) if whole else (_BELOW, _FILES_IN_IT))):
+        expected = ("",) if os.path.isfile(place) else ((_BELOW,) if whole else (_BELOW, _FILES_IN_IT))
+        if not any(_normal(f"(D;{flags};FA;;;{state.group_sid})") in there for flags in expected):
             found.append(place)
     return (f"{', '.join(found)} holds private files of this installation and is not closed to the sandbox"
             if found else "")
@@ -726,13 +753,16 @@ def _lets_every_user_read(dacl: str) -> bool:
 
 
 def _open_files(places: Iterable[str]) -> list[str]:
-    """The files directly in the private *places* that are open all the same, as messages."""
+    """The files directly in the private *places* (or private files themselves) that are open all the same, as messages."""
     found = []
     for place in places:
-        try:
-            files = [entry.path for entry in os.scandir(place) if entry.is_file(follow_symlinks=False)]
-        except OSError:
-            continue  # not there, or closed to whoever asks
+        if os.path.isfile(place):
+            files = [place]
+        else:
+            try:
+                files = [entry.path for entry in os.scandir(place) if entry.is_file(follow_symlinks=False)]
+            except OSError:
+                continue  # not there, or closed to whoever asks
         for file in files:
             with contextlib.suppress(SandboxSetupError):  # gone meanwhile, or closed to whoever asks
                 if _lets_every_user_read(read_dacl(file)):
@@ -1012,17 +1042,11 @@ def _make_home(state: State, project: Project) -> None:
 
 
 def _delete(path: Path) -> None:
-    """*path* with all that is in it; of a link the link. Git keeps its objects read-only, which Windows does not
-    delete."""
-    from agent_system.utils.path_sandbox import is_link
+    """*path* with all that is in it; of a link the link, never following nested junctions. Git keeps its objects
+    read-only, which Windows does not delete."""
+    from agent_system.utils.path_sandbox import remove_tree_no_follow
 
-    def writable_first(function: Any, failed: str, _: Any) -> None:
-        os.chmod(failed, 0o700)
-        function(failed)
-    if is_link(path):
-        os.rmdir(path)
-    elif path.exists():
-        shutil.rmtree(path, onerror=writable_first)
+    remove_tree_no_follow(path)
 
 
 def _begin(server: str, server_sid: str, say: Callable[[str], None]) -> State:
@@ -1114,7 +1138,7 @@ def _apply(state: State, say: Callable[[str], None], again: Collection[str] = ()
     folders: list[str] = []
     closed: dict[str, Exception] = {}
     for folder in dict.fromkeys((*state.released, *unused, *state.private, *used, *ways)):
-        if not os.path.isdir(folder):
+        if not (os.path.isdir(folder) or ((folder in state.private or folder in state.released) and os.path.isfile(folder))):
             say(f"{folder} is gone, nothing to change there")
             continue
         if _key(folder) != os.path.normcase(folder):  # a command may have put a link on the way to it
@@ -1248,8 +1272,15 @@ def set_up(root: str, writable: Sequence[str], readable: Sequence[str], server: 
     state.released += [f for f in (*project.writable, *project.readable) if f not in folders and f not in reads]
     project.writable, project.readable = folders[1:], reads
     state.looked = [folder for folder in state.looked if folder not in (*folders, *state.released)]
-    for place, whole in private_places().items():
-        os.makedirs(place, exist_ok=True)
+    fresh_private = private_places()
+    file_entries = {_key(p) for p in _private_file_entries()}
+    for old_place in list(state.private):
+        if old_place not in fresh_private:
+            state.released.append(old_place)
+            del state.private[old_place]
+    for place, whole in fresh_private.items():
+        if _key(place) not in file_entries and not os.path.isfile(place):
+            os.makedirs(place, exist_ok=True)
         state.private[place] = whole
     state.save()  # what breaks off from here on is repeated with these folders
     say("the sandbox's own Python")

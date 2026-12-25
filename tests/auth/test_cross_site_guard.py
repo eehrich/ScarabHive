@@ -115,10 +115,11 @@ def test_build_app_installs_it_with_the_credentialed_allowlist_only():
         assert middleware.cls is CrossSiteGuard
         return middleware.kwargs["trusted"]
 
-    assert list(trusted(cors_origins=["http://a:1"], cors_credentials=True)) == ["http://a:1"]
-    assert list(trusted(cors_origins=["http://a:1"], cors_credentials=False)) == []
-    assert list(trusted(cors_origins=["http://a:1"], cors_credentials=True, cors_enabled=False)) == []
-    assert list(trusted(cors_origins=["*", "http://a:1"], cors_credentials=True)) == []  # CORS drops them too
+    assert list(trusted(enabled=True, cors_origins=["http://a:1"], cors_credentials=True)) == ["http://a:1"]
+    assert list(trusted(enabled=False, cors_origins=["http://a:1"], cors_credentials=True)) == []
+    assert list(trusted(enabled=True, cors_origins=["http://a:1"], cors_credentials=False)) == []
+    assert list(trusted(enabled=True, cors_origins=["http://a:1"], cors_credentials=True, cors_enabled=False)) == []
+    assert list(trusted(enabled=True, cors_origins=["*", "http://a:1"], cors_credentials=True)) == []  # CORS drops them too
 
 
 class _Off:

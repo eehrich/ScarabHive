@@ -163,7 +163,9 @@ class HTTPXPayloadMixin:
     def _wire_content(self: HTTPXOpenAIClient, row: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Put the content of *row* into the form of the API; for a tool's result with media in it, the user message
         that shows them."""
-        takes: dict[str, Any] = {"allow_audio": bool(getattr(self.capabilities, "audio_input", False)),
+        allow_image = check_vision_support(self.capabilities) if self.capabilities is not None else True
+        takes: dict[str, Any] = {"allow_image": allow_image,
+                                 "allow_audio": bool(getattr(self.capabilities, "audio_input", False)),
                                  "allow_video": bool(getattr(self.capabilities, "video_input", False)),
                                  "limits": self._media_limits()}
         if row.get("role") == "tool" and isinstance(row.get("content"), list):
@@ -245,8 +247,10 @@ class HTTPXPayloadMixin:
         self._place_reasoning(message_dicts)
         # Last: as `system`, the default here, a note that changes every turn would get the system prompt's marker.
         # That is the default because a server that does not know `developer` may drop the message without a word.
+        from plugins.llm_common.api_keys import shown_url
+
         place_developer_notes(message_dicts, getattr(self.capabilities, "developer_role", None), default=SYSTEM,
-                              route=f"the endpoint at {self.base_url}")
+                              route=f"the endpoint at {shown_url(self.base_url)}")
 
     def _place_reasoning(self: HTTPXOpenAIClient, message_dicts: list) -> None:
         """Keep ``reasoning_details`` where ``reasoning_details_mode`` lets them go back.

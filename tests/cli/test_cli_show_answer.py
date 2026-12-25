@@ -54,6 +54,48 @@ def test_an_answer_goes_into_a_pipe_as_the_model_wrote_it(monkeypatch, capsys):
     assert _shown(monkeypatch, capsys, "auto", ACTS) == ACTS + "\n"
 
 
+def test_status_error_and_one_shot_sanitize_terminal_escapes(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from agent_system.cli_utils.commands import one_shot
+
+    monkeypatch.setattr(common, "color_mode", "never")
+    status_line = common.format_status_event(SimpleNamespace(phase="progress", server="srv\x1b[2J", message=ACTS))
+    assert "\x1b" not in status_line and "\x9b" not in status_line and "\u202e" not in status_line
+    err_line = common.format_error(ACTS)
+    assert "\x1b" not in err_line and "\x9b" not in err_line and "\u202e" not in err_line
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    one_shot.print_result(
+        {"calls": [{"server": "s\x1b[2J", "action": "a", "result": {"k": ACTS}}], "errors": [ACTS]},
+        raw=False, show_tools=True, verbose=False, streamed_errors=[],
+    )
+    out = _plain(capsys.readouterr().out)
+    assert "\x1b" not in out and "\x9b" not in out and "\u202e" not in out
+
+
+def test_run_control_run_uses_run_on_so_followup_loop_calls_survive_interrupt(monkeypatch):
+    import asyncio
+    from agent_system.cli_utils.commands import one_shot
+
+    loop = asyncio.new_event_loop()
+    used_run_on = []
+
+    def spy_run_on(target_loop, awaitable):
+        used_run_on.append(target_loop is loop)
+        return target_loop.run_until_complete(awaitable)
+
+    async def fake_collect():
+        return {"summary": "ok"}
+
+    monkeypatch.setattr(one_shot, "get_cli_loop", lambda: loop)
+    monkeypatch.setattr(one_shot, "run_on", spy_run_on)
+    try:
+        res = one_shot.RunControl("req-1").run(fake_collect(), "hi")
+        assert res == {"summary": "ok"} and used_run_on == [True]
+    finally:
+        loop.close()
+
+
 @pytest.mark.parametrize("mode, terminal", [("auto", True), ("ansi", False), ("always", False)])
 def test_markdown_is_drawn_on_a_terminal_and_a_line_break_stays_one(monkeypatch, capsys, mode, terminal):
     out = _shown(monkeypatch, capsys, mode, ANSWER, terminal)

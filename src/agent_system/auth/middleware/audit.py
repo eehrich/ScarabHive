@@ -16,7 +16,7 @@ from agent_system.auth.middleware.endpoint_security import EndpointSecurityMiddl
 from agent_system.utils.logging import loggable_path, rotating_file_handler
 
 if TYPE_CHECKING:
-    from agent_system.config import AuthConfig
+    from agent_system.config.models.auth import AuthConfig
 
 logger = logging.getLogger(__name__)
 

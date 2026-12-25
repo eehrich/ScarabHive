@@ -182,6 +182,8 @@ class FallbackMixin:
                 async with contextlib.aclosing(self._run_pre_llm_hooks(run, st)) as events:
                     async for event in events:
                         yield event
+                if st.ended():
+                    return
             async with contextlib.aclosing(self._prepare_llm_call(run, st)) as events:
                 async for event in events:
                     yield event

@@ -38,8 +38,10 @@ def auth_enabled(request: Request) -> bool:
 
 
 async def signed_in_user(request: Request, *, tokens_only: bool = False) -> Optional[User]:
-    """The active account a request signs in as, None for nobody. ``tokens_only``: by an access token (Bearer or
-    cookie), never by an API key -- a key belongs to a program, not to a person."""
+    """The active account a request signs in as, None for nobody (including when auth is off). ``tokens_only``: by an
+    access token (Bearer or cookie), never by an API key -- a key belongs to a program, not to a person."""
+    if not auth_enabled(request):
+        return None
     credentials = await dependencies.bearer_scheme(request)
     accounts = database.get_db()
     if tokens_only:

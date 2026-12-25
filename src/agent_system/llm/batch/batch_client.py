@@ -96,7 +96,9 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
                 return answer
             raise RuntimeError("Batch request failed and fallback is disabled")
 
-        return self._convert_to_native_format(result).get("assistant", {}).get("content") or ""
+        native = self._convert_to_native_format(result)
+        from ..models import answer_text
+        return answer_text(native, provider=f"batch_{self.batch_provider}", model=self.model_name)
     
     def _convert_to_native_format(self, result: Dict[str, Any]) -> Dict[str, Any]:
         """A batch client's answer in the shape the agent loop reads: ``{"assistant": message, "usage",

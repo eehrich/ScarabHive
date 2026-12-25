@@ -20,18 +20,18 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _api_key(cfg: "LLMModelConfig") -> str:
-    """The entry's key; the one from the environment goes to Anthropic only."""
+def _api_key(cfg: "LLMModelConfig") -> tuple[str, str]:
+    """The entry's (key, endpoint); the key from the environment goes to Anthropic only."""
     api_key, endpoint = resolve_api_key(
         cfg.api_key, cfg.base_url, default_base_url=ANTHROPIC_URL, provider="anthropic", local_fallback=False)
     if not api_key:
         raise ValueError(f"provider=anthropic targets {endpoint}: set `api_key:` on the model entry, any text if "
                          "the server asks for none")
-    return api_key
+    return api_key, endpoint
 
 
 def build_anthropic(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "LLMClient":
-    api_key = _api_key(cfg)
+    api_key, endpoint = _api_key(cfg)
 
     # A level Anthropic does not know, set for a whole fallback chain, would be refused in every call.
     effort = cfg.thinking_level
@@ -49,7 +49,7 @@ def build_anthropic(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) ->
         model=cfg.model,
         temperature=cfg.temperature,
         api_key=api_key,
-        base_url=cfg.base_url,
+        base_url=endpoint,
         # Both fields have defaults of their own, so only what the entry sets counts.
         context_window=(cfg.context_window if "context_window" in cfg.model_fields_set
                         and cfg.context_window else 200000),
@@ -77,7 +77,7 @@ def make_batch_backend(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None)
                        cfg.model)
         return None
     try:
-        api_key = _api_key(cfg)
+        api_key, _ = _api_key(cfg)
     except ValueError as error:
         logger.warning("No Anthropic batch for %s: %s", cfg.model, error)
         return None

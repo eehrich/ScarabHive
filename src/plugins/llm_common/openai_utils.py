@@ -46,7 +46,8 @@ def media_address(part: ContentPart) -> Optional[str]:
     return f"data:{mime};base64,{part.data}" if part.data else part.url
 
 
-def _wire_parts(item: Any, allow_audio: bool, allow_video: bool, limits: MediaLimits) -> List[Dict[str, Any]]:
+def _wire_parts(item: Any, allow_audio: bool, allow_video: bool, limits: MediaLimits,
+                allow_image: bool = True) -> List[Dict[str, Any]]:
     """One content part as the API takes it, or a note in its place; behind an image made smaller, a line that says so."""
     if isinstance(item, dict) and item.get("type") in _NATIVE:
         return [item]
@@ -55,7 +56,7 @@ def _wire_parts(item: Any, allow_audio: bool, allow_video: bool, limits: MediaLi
         return [{"type": "text", "text": given.as_text()}]
     if not given.kind:
         return [{"type": "text", "text": leave_out(given, "unknown kind of content")}]
-    if not {"image": True, "audio": allow_audio, "video": allow_video}[given.kind]:
+    if not {"image": allow_image, "audio": allow_audio, "video": allow_video}[given.kind]:
         return [{"type": "text", "text": leave_out(given, f"no {given.kind} input for this model on this route")}]
     part, note = fit_part(given, limits)
     if part is None:
@@ -70,21 +71,23 @@ def _wire_parts(item: Any, allow_audio: bool, allow_video: bool, limits: MediaLi
     return [*wire, {"type": "text", "text": note}] if note else wire
 
 
-def normalize_content_item(item: Any, allow_audio: bool = False, allow_video: bool = False) -> Dict[str, Any]:
+def normalize_content_item(item: Any, allow_audio: bool = False, allow_video: bool = False,
+                           allow_image: bool = True) -> Dict[str, Any]:
     """One content part as the API takes it, or a note in the place of one that cannot be sent.
 
     ``allow_audio`` / ``allow_video``: the model behind the route takes it (Gemini through OpenRouter does).
     """
-    return _wire_parts(item, allow_audio, allow_video, MediaLimits())[0]
+    return _wire_parts(item, allow_audio, allow_video, MediaLimits(), allow_image=allow_image)[0]
 
 
 def normalize_content_list(content: List[Any], allow_audio: bool = False, allow_video: bool = False,
-                           limits: MediaLimits = MediaLimits()) -> List[Dict[str, Any]]:
+                           limits: MediaLimits = MediaLimits(), allow_image: bool = True) -> List[Dict[str, Any]]:
     """The parts of a message -- models, dicts or strings -- as the API takes them (``normalize_content_item``).
 
     ``limits``: what the provider behind the route takes of an image and a recording (``media_limits``).
     """
-    return [wire for item in content for wire in _wire_parts(item, allow_audio, allow_video, limits)]
+    return [wire for item in content
+            for wire in _wire_parts(item, allow_audio, allow_video, limits, allow_image=allow_image)]
 
 
 def normalize_message_content(
@@ -92,6 +95,7 @@ def normalize_message_content(
     allow_audio: bool = False,
     allow_video: bool = False,
     limits: MediaLimits = MediaLimits(),
+    allow_image: bool = True,
 ) -> Any:
     """Normalize message content for OpenAI API.
     
@@ -102,6 +106,7 @@ def normalize_message_content(
         allow_audio: If True, keep audio content (for Gemini via OpenRouter)
         allow_video: If True, keep video content (for Gemini via OpenRouter)
         limits: What the provider behind the route takes of one image
+        allow_image: If True, keep image content; False replaces images with a note
         
     Returns:
         Normalized content - string, list of dicts, or empty string
@@ -110,7 +115,8 @@ def normalize_message_content(
         return content
     
     if isinstance(content, list):
-        normalized = normalize_content_list(content, allow_audio=allow_audio, allow_video=allow_video, limits=limits)
+        normalized = normalize_content_list(content, allow_audio=allow_audio, allow_video=allow_video,
+                                            limits=limits, allow_image=allow_image)
         if not normalized:
             return ""
         # If only one text item, simplify to string

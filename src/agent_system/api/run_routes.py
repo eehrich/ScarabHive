@@ -166,10 +166,14 @@ async def run_agent(
         try:
             run.task = await asyncio.to_thread(_message_from, asked.task, uploads, run.llm_override, run.agent)
         except AttachmentRejected as e:
+            await run.close_llm()
             # A file that failed to process carries its cause; that one may
             # be a server fault (a codec, a bug) and keeps its traceback.
             logger.warning("Attachments refused: %s", e, exc_info=e.__cause__ is not None)
             raise HTTPException(status_code=400, detail=str(e))
+        except BaseException:
+            await run.close_llm()
+            raise
         await run.open()
         try:
             await run.claim(asked.force)

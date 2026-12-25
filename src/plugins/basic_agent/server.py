@@ -182,6 +182,9 @@ class BasicAgent(SchemaBasedAgent):
                 "request_id": request_id
             }
         finally:
+            if llm_override is not None:
+                from agent_system.llm.factory import close_client
+                await close_client(llm_override)
             if own_request_id:
                 from agent_system.core.request_context import release_request_user_tree
                 release_request_user_tree(own_request_id)

@@ -1111,3 +1111,42 @@ async def test_agents_a_tool_of_the_run_starts_are_told_below_the_session_that_s
 
     assert host.below == [told_below]
     assert turn_runs._BELOW.get() == ""
+
+
+async def test_llm_for_falls_back_along_tier_candidates_and_closes_client(tmp_path, monkeypatch):
+    """When llm_params is set without llm_profile, _llm_for walks tier_profiles and closes the built override."""
+    from agent_system.llm import factory as llm_factory
+    from agent_system.llm.model_tiers import current_llm_tiers
+
+    closed = []
+    tried = []
+
+    class _OverrideClient:
+        model = "fallback-m"
+
+        async def close(self):
+            closed.append(True)
+
+    def fake_override(_sys_cfg, _agent_cfg, profile, params=None):
+        tried.append((profile, dict(params or {})))
+        if profile == "broken_tier":
+            raise llm_factory.UnknownLLMProfile("broken_tier", ["default_p"])
+        return _OverrideClient(), f"{profile}:m"
+
+    monkeypatch.setattr(llm_factory, "override_for_profile", fake_override)
+    agent = FakeAgent("writer")
+    agent.agent_config = SimpleNamespace(
+        default_llm_profile="default_p", llm_profile="default_p", model_tier=None,
+        advanced_llm_profile=None, worker_llm_profile=None, llm_params={}, inherit_parent_llm=True)
+    host = AgentHost(tmp_path / "s", agent)
+    backend = ScarabHiveBackend(runner=host, system_config=SimpleNamespace(), session_id="sg_r1", user_id="ann")
+
+    tok = current_llm_tiers.set({"normal": {"profile": "broken_tier"}})
+    try:
+        await backend.agent_create(activity(), agent="writer", task="draft", advanced=False, vars={},
+                                   llm_params={"temperature": 0.2})
+    finally:
+        current_llm_tiers.reset(tok)
+
+    assert [p for p, _ in tried] == ["broken_tier", "default_p"]
+    assert closed == [True]

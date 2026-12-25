@@ -178,3 +178,30 @@ def test_a_deactivated_account_is_nobody_on_a_route_that_is_open_to_visitors(web
 
     for way, headers in ways.items():
         assert web.get("/open", headers=headers).json() == [None, "anonymous"], way
+
+
+def test_deactivated_token_with_valid_api_key_resolves_consistently(web, db):
+    """When a request carries a deactivated account's JWT alongside an active account's X-API-Key,
+    EndpointSecurityMiddleware and get_optional_user/signed_in_user must agree on the active key user."""
+    from agent_system.auth.dependencies import get_optional_user
+    from agent_system.auth.enforcement import EndpointSecurityEnforcer
+    from agent_system.auth.models import UserUpdate
+    from agent_system.auth.request_user import signed_in_user
+    from agent_system.config.models import AnonymousAccessConfig, AuthConfig, EndpointSecurityConfig
+
+    enforcer = EndpointSecurityEnforcer(AuthConfig(
+        enabled=True, anonymous_access=AnonymousAccessConfig(enabled=True, role="guest"),
+        endpoint_security=EndpointSecurityConfig(default_policy="allow_anonymous")))
+
+    @web.app.get("/open-pair")
+    async def open_pair(request: Request, user=Depends(get_optional_user)):
+        enforced = await enforcer.enforce_endpoint_security(request, signed_in_user)
+        return [user and user.username, enforced.username]
+
+    bob_token = login(web, "bob")["access_token"]
+    root_key = db.generate_user_api_key(db.get_user_by_username("root").id)
+    db.update_user(db.get_user_by_username("bob").id, UserUpdate(is_active=False))
+    web.cookies.clear()
+
+    headers = {**bearer(bob_token), "X-API-Key": root_key}
+    assert web.get("/open-pair", headers=headers).json() == ["root", "root"]

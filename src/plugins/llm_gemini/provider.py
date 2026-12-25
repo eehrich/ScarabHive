@@ -17,8 +17,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _common_kwargs(cfg: "LLMModelConfig", ssl_verify: Optional[bool]) -> Dict[str, Any]:
-    api_key, base_url = resolve_gemini_key(cfg.api_key, cfg.base_url, cfg.provider)
+def _common_kwargs(cfg: "LLMModelConfig", ssl_verify: Optional[bool],
+                   *, allow_vertex_adc: bool = False) -> Dict[str, Any]:
+    api_key, base_url = resolve_gemini_key(cfg.api_key, cfg.base_url, cfg.provider, allow_vertex_adc=allow_vertex_adc)
     kwargs: Dict[str, Any] = dict(
         model=cfg.model,
         api_key=api_key,
@@ -54,7 +55,7 @@ def build_gemini(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "L
 def build_gemini_sdk(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "LLMClient":
     warn_unwired(cfg, provider="gemini_sdk", wired=(), logger=logger)
     from .gemini_sdk_client import GeminiSDKClient
-    return GeminiSDKClient(max_retries=3, **_common_kwargs(cfg, ssl_verify))
+    return GeminiSDKClient(max_retries=3, **_common_kwargs(cfg, ssl_verify, allow_vertex_adc=True))
 
 
 def make_batch_backend(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> Optional["BatchProviderClient"]:

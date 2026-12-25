@@ -1282,3 +1282,103 @@ class TestCommandLine:
         assert self._run(monkeypatch, "status") == 1
         shown = capsys.readouterr().out
         assert str(root / "beta") in shown and "lost rights" in shown
+
+
+def test_delete_does_not_follow_nested_junction(tmp_path, monkeypatch):
+    import _winapi
+    from agent_system.utils import path_sandbox
+
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "keep.txt").write_text("untouched", encoding="utf-8")
+
+    home = tmp_path / "home"
+    (home / "sub").mkdir(parents=True)
+    junc = home / "sub" / "junc"
+    try:
+        _winapi.CreateJunction(str(target), str(junc))
+    except OSError:
+        junc.mkdir(exist_ok=True)
+        (junc / "inside.txt").write_text("keep", encoding="utf-8")
+        real_is_link = path_sandbox.is_link
+        seen = []
+        monkeypatch.setattr(
+            path_sandbox, "is_link",
+            lambda p: True if os.path.normcase((p.path if isinstance(p, os.DirEntry) else str(p)).removeprefix("\\\\?\\")) == os.path.normcase(str(junc)) else real_is_link(p),
+        )
+
+        def drop_link(p):
+            seen.append(p)
+            assert (junc / "inside.txt").read_text(encoding="utf-8") == "keep"
+            (junc / "inside.txt").unlink()
+            os.rmdir(junc)
+
+        monkeypatch.setattr(path_sandbox, "_remove_link", drop_link)
+        ws._delete(home)
+        assert not home.exists() and len(seen) == 1
+        return
+
+    ws._delete(home)
+    assert not home.exists()
+    assert (target / "keep.txt").read_text(encoding="utf-8") == "untouched"
+
+
+def test_private_places_includes_installation_env_and_symlinked_config_target(tmp_path, monkeypatch):
+    from agent_system.utils import path_sandbox
+
+    root = tmp_path / "install"
+    (root / "config").mkdir(parents=True)
+    (root / "data" / "sessions").mkdir(parents=True)
+    env_file = root / ".env"
+    env_file.write_text("SECRET=1\n", encoding="utf-8")
+
+    external_dir = tmp_path / "ext"
+    external_dir.mkdir()
+    external_env = external_dir / "real.env"
+    external_env.write_text("KEY=secret\n", encoding="utf-8")
+    cfg_link = root / "config" / "local.env"
+    try:
+        os.symlink(external_env, cfg_link)
+    except OSError:
+        cfg_link = None
+
+    monkeypatch.setattr(path_sandbox, "PROJECT_ROOT", root)
+    monkeypatch.setattr(path_sandbox, "private_places", lambda: (
+        root / "config", root / "data" / "users.db", (root / "data" / "sessions",)))
+    monkeypatch.setattr(path_sandbox, "private_files", lambda: ())
+    monkeypatch.setattr(path_sandbox, "handed_on_places", lambda: ((), ()))
+
+    places = ws.private_places()
+    assert places.get(os.path.realpath(env_file)) is False
+    if cfg_link is not None:
+        assert places.get(os.path.realpath(external_env)) is False
+
+    # Symlink to a subdirectory inside config/ (not covered by OINPIO on config/) must also be included
+    sub_env = root / "config" / "sub" / "nested.env"
+    sub_env.parent.mkdir(parents=True)
+    sub_env.write_text("NESTED=1\n", encoding="utf-8")
+    monkeypatch.setattr(path_sandbox, "_names_in", lambda p: ["nested_link.env"] if p == root / "config" else [])
+    monkeypatch.setattr(path_sandbox, "is_link", lambda p: Path(p) == root / "config" / "nested_link.env")
+    real_realpath = os.path.realpath
+    monkeypatch.setattr(
+        os.path, "realpath",
+        lambda p: str(sub_env) if Path(p) == root / "config" / "nested_link.env" else real_realpath(p),
+    )
+    places2 = ws.private_places()
+    assert places2.get(str(sub_env)) is False
+
+
+def test_file_level_private_entry_is_checked_by_not_closed_and_state_entries(machine, monkeypatch):
+    root, state = machine
+    env_file = root / ".env"
+    env_file.write_text("TOKEN=abc\n", encoding="utf-8")
+    state.private[str(env_file)] = False
+    assert f"(D;;FA;;;{state.group_sid})" in state.entries(str(env_file))
+
+    monkeypatch.setattr(ws, "private_places", lambda: {str(root / "config"): False, str(env_file): False})
+    assert str(env_file) in ws._not_closed(state)
+
+    real_read = ws.read_dacl
+    monkeypatch.setattr(ws, "read_dacl", lambda path: real_read(path) + (
+        f"(D;;FA;;;{state.group_sid})" if Path(path) == env_file else ""))
+    assert ws._not_closed(state) == ""

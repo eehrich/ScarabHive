@@ -56,6 +56,8 @@ class RunLLM(NamedTuple):
     advanced: bool
     #: The override is the worker tier's model: its chain is the first fallback.
     on_worker: bool
+    #: True when _llm_for_run constructed ``override`` itself and must close it when the run ends.
+    owned: bool = False
 
 
 def _note_event(results: Dict[str, Any], event: Dict[str, Any]) -> None:
@@ -172,13 +174,21 @@ class RunMixin:
         # Subscribed before the status scopes open, or their START events are lost.
         status_forwarder = StatusEventForwarder()
 
+        closed_override = False
+
         async def leave() -> None:
-            """The run is over: its caller's context as it was, and nothing of the run left on the shared bus."""
+            """The run is over: its caller's context as it was, nothing of the run left on the shared bus, and any
+            tier/caller LLM override created for this run closed."""
+            nonlocal closed_override
             for var, value in before:
                 var.set(value)
             if pauses_for:
                 stops_pausing(request_id)
             await status_forwarder.stop_forwarding()
+            if llm.owned and llm.override is not None and not closed_override:
+                closed_override = True
+                from ....llm.factory import close_client
+                await close_client(llm.override)
 
         # What can raise comes before this: from here on only the finally below undoes it.
         await status_forwarder.start_forwarding(request_id)
@@ -257,17 +267,19 @@ class RunMixin:
             tiers = current_llm_tiers.get() or {}
         tier = settled_tier(model_tier, own_tier(self.agent_config) if sub_run else None, tiers)
         on_worker = tier == WORKER and override is not None     # built by the caller (a workflow step's llm_params)
+        owned = False
         if override is None:
             of_tier = self._llm_for_tier(tier, tiers)
             on_worker = tier == WORKER and of_tier is not None
             override, profile_info = of_tier or self._llm_from_caller() or (None, profile_info)
+            owned = override is not None
         if override is not None:
             # A client made for this run has neither what Agent.__init__ gives the agent's own.
             if self._hook_manager:
                 self._hook_manager.wire_llm_hooks(override)
             if hasattr(override, "set_app_title"):
                 override.set_app_title(self.name)
-        return RunLLM(override, profile_info, tiers, tier == ADVANCED, on_worker)
+        return RunLLM(override, profile_info, tiers, tier == ADVANCED, on_worker, owned)
 
     def _run_skills(self: Agent, skills: list) -> list[str]:
         """The skill names a run asks for, checked: a skill's name, or ``<plugin>/<skill>`` for the one in that

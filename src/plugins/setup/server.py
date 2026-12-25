@@ -130,6 +130,14 @@ class SetupServer(SchemaBasedToolServer):
     #: The tool has no request to ask the app for it.
     _running_config: Any = None
 
+    def reload_config(self, server_config: Any, system_config: Any = None) -> dict[str, Any]:
+        """Track the live config reloaded via /admin/reload-config or agent-cli reload without altering start-only
+        ``self.system_config`` (auth/default_agent stay as started until restart)."""
+        if system_config is None or system_config is self._running_config:
+            return {}
+        self._running_config = system_config
+        return {"running_config": "updated"}
+
     # ------------------------------------------------------------------ tools
 
     async def status(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -157,10 +165,11 @@ class SetupServer(SchemaBasedToolServer):
         if profile is not None and not isinstance(profile, str):
             await status.error("probe_chat: profile must be a string")
             return {"status": "error", "error": "profile must be the name of an LLM profile"}
-        profiles = sorted(config.llm_system.profiles) if config.llm_system else []
+        live = self._running_config or config
+        profiles = sorted(live.llm_system.profiles) if live.llm_system else []
         if profile and profile not in profiles:
             await status.error(f"probe_chat: no profile {profile!r}"[:140])
-            profiles = [name for name in profiles if not runs_as_a_batch(config, name)]
+            profiles = [name for name in profiles if not runs_as_a_batch(live, name)]
             named = ", ".join(profiles[:30]) + (f" and {len(profiles) - 30} more" if len(profiles) > 30 else "")
             return {"status": "error", "error": f"no LLM profile named {profile!r}: omit it to probe the default "
                                                 f"chat, or name one of: {named}"}

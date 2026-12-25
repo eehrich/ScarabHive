@@ -107,6 +107,7 @@ async def _account_of(
     if not token and not bearer_key:
         token = request.cookies.get("access_token")
     
+    inactive_from_token: Optional[tuple[User, int]] = None
     if token:
         token_data = decode_access_token(token)
         # A refresh token lives longer and only buys a new pair (/auth/refresh): taken here, it would void the
@@ -114,9 +115,12 @@ async def _account_of(
         if token_data and token_data.token_type == "access":  # noqa: S105 -- a name or marker, not a secret
             user_in_db = db.account_of_token(token_data)
             if user_in_db:
-                # What the request writes for this login holds only while it does (POST /auth/api-key)
-                request.state.login_generation = user_in_db.generation
-                return public_user(user_in_db)
+                if user_in_db.is_active:
+                    # What the request writes for this login holds only while it does (POST /auth/api-key)
+                    request.state.login_generation = user_in_db.generation
+                    return public_user(user_in_db)
+                # Mirror EndpointSecurityMiddleware: an inactive token falls through to X-API-Key if one is present.
+                inactive_from_token = (public_user(user_in_db), user_in_db.generation)
     
     if x_api_key:
         if len(request.headers.getlist("x-api-key")) > 1:
@@ -138,6 +142,11 @@ async def _account_of(
                     raise _nobody()
                 request.state.login_generation = user_in_db.generation
                 return public_user(user_in_db)
+
+    if inactive_from_token is not None:
+        user, generation = inactive_from_token
+        request.state.login_generation = generation
+        return user
     
     raise _nobody()
 
@@ -166,14 +175,29 @@ async def require_admin(
     return current_user
 
 
+def _optional_db(request: Request) -> Optional[UserDatabase]:
+    """Resolve the account store only while authentication is on (avoid creating users.db when auth is off)."""
+    from .request_user import auth_enabled
+
+    if not auth_enabled(request):
+        return None
+    overrides = getattr(getattr(request, "app", None), "dependency_overrides", None) or {}
+    provider = overrides.get(get_db, get_db)
+    return provider()
+
+
 async def get_optional_user(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     x_api_key: Optional[str] = Header(None),
-    db: UserDatabase = Depends(get_db),
+    db: Optional[UserDatabase] = Depends(_optional_db),
 ) -> Optional[User]:
     """``get_current_user``, None for nobody; a deactivated account is nobody. 503 if the account store cannot be
-    read."""
+    read. Returns None without opening the account store when authentication is off."""
+    from .request_user import auth_enabled
+
+    if not auth_enabled(request) or db is None:
+        return None
     return await _or_nobody(get_current_user(request, credentials, x_api_key, db))
 
 

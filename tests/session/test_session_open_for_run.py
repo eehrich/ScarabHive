@@ -235,3 +235,78 @@ async def test_an_opening_beside_a_run_is_marked_before_its_owner_is_looked_up(s
     assert await opening is True
     assert dropped is False, "the session was dropped from under the run that is about to start"
     assert len(tracker.get_session_messages("s-run")) == 2
+
+
+async def test_overlapping_openings_and_withdrawals_do_not_leak_sessions(setup):
+    """Overlapping openings (2-request and 3-request withdrawal orderings) and ownership rejections must
+    never strand a completed session in memory."""
+    import asyncio
+    from agent_system.services.session_service import SessionPermissionError
+
+    agent, manager, service = setup
+    tracker = agent._session_tracker
+    await _stored(manager, "alice", "s-leak", [{"role": "user", "content": "hi"}], {})
+
+    # Scenario 1: A opens, B opens, A settles first, B withdraws -> session must be discarded
+    await service.open_for_run(agent, "alice", "s-leak", "turbo")
+    op_a = tracker.last_opened("s-leak")
+    op_b = tracker.mark_opened("s-leak")
+    assert tracker.forget_if_untouched("s-leak", op_a) is False
+    tracker.withdraw_opening("s-leak", op_b, op_a)
+    assert tracker.get_session_messages("s-leak") == []
+
+    # Scenario 2: A opens, B opens, C opens; B withdraws, C withdraws, then A settles -> discarded
+    await service.open_for_run(agent, "alice", "s-leak", "turbo")
+    op_a = tracker.last_opened("s-leak")
+    op_b = tracker.mark_opened("s-leak")
+    op_c = tracker.mark_opened("s-leak")
+    tracker.withdraw_opening("s-leak", op_b, op_a)
+    tracker.withdraw_opening("s-leak", op_c, op_b)
+    assert tracker.forget_if_untouched("s-leak", op_a) is True
+    assert tracker.get_session_messages("s-leak") == []
+
+    # Scenario 3: rejected ownership during open_for_run rolls back its opening
+    await _run_has(agent, "s-leak")
+    op_run = tracker.last_opened("s-leak")
+    with pytest.raises(SessionPermissionError):
+        await service.open_for_run(agent, "mallory", "s-leak", "turbo", in_use=True)
+    await tracker.release_session_lock("s-leak", "run_1")
+    assert tracker.forget_if_untouched("s-leak", op_run) is True
+    assert tracker.get_session_messages("s-leak") == []
+
+    # Scenario 4: two concurrent tasks open a busy session; one fails ownership while the other awaits ->
+    # each task reads its own opening serial via ContextVar and neither leaks the session
+    await _run_has(agent, "s-leak")
+    op_run2 = tracker.last_opened("s-leak")
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+    orig_find = manager.find_session_owner_async
+
+    async def slow_find(sid):
+        if not entered.is_set():
+            entered.set()
+            await gate.wait()
+        return await orig_find(sid)
+
+    manager.find_session_owner_async = slow_find
+    try:
+        async def opener_ok():
+            await service.open_for_run(agent, "alice", "s-leak", "turbo", in_use=True)
+            return tracker.last_opened("s-leak")
+
+        async def opener_denied():
+            with pytest.raises(SessionPermissionError):
+                await service.open_for_run(agent, "mallory", "s-leak", "turbo", in_use=True)
+
+        t_ok = asyncio.create_task(opener_ok())
+        await asyncio.wait_for(entered.wait(), 5)
+        await opener_denied()
+        gate.set()
+        op_ok = await t_ok
+    finally:
+        manager.find_session_owner_async = orig_find
+
+    await tracker.release_session_lock("s-leak", "run_1")
+    assert tracker.forget_if_untouched("s-leak", op_run2) is False
+    assert tracker.forget_if_untouched("s-leak", op_ok) is True
+    assert tracker.get_session_messages("s-leak") == []

@@ -72,11 +72,36 @@ async def test_with_auth_on_every_question_has_the_same_answer(ask, name, user, 
 
 async def test_with_auth_off_there_is_one_user_the_owner(ask):
     off = AuthConfig(enabled=False)
-    for name in ("nobody", "gone", "bob"):
+    for name in ("nobody", "gone", "bob", "bob's key", "root's key"):
+        assert await ask(name, request_user.signed_in_user, off) is None
         assert await ask(name, request_user.require_user, off) is None
         assert await ask(name, request_user.require_admin_user, off) is None
         assert await ask(name, request_user.user_of, off) == database.LOCAL_USER
         assert await ask(name, request_user.admin_of, off) == database.LOCAL_USER
+
+
+async def test_with_auth_off_optional_user_never_opens_user_database(monkeypatch):
+    from fastapi import Depends
+    from agent_system.auth import dependencies
+    from agent_system.auth.dependencies import get_optional_user
+
+    called = []
+    monkeypatch.setattr(database, "_db", None)
+    monkeypatch.setattr(database, "get_db", lambda *a, **kw: called.append("db.get_db"))
+    monkeypatch.setattr(dependencies, "get_db", lambda *a, **kw: called.append("dep.get_db"))
+    monkeypatch.setattr(database, "UserDatabase", lambda *a, **kw: called.append("UserDatabase"))
+    app = FastAPI()
+    app.state.config = SimpleNamespace(auth=AuthConfig(enabled=False))
+
+    @app.get("/opt")
+    async def opt(request: Request, user=Depends(get_optional_user)):
+        signed = await request_user.signed_in_user(request)
+        return {"opt": user, "signed": signed}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/opt", headers={"X-API-Key": "ask_fake"})
+    assert res.status_code == 200 and res.json() == {"opt": None, "signed": None}
+    assert called == []
 
 
 async def test_a_key_is_nobody_where_a_person_is_asked_for(ask):

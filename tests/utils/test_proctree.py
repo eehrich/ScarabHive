@@ -231,3 +231,45 @@ def test_output_and_input():
     done = run_bounded([sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"],
                        timeout=30, input="abc")
     assert done.returncode == 0 and done.stdout.strip() == "ABC"
+
+
+def test_contain_finalizer_does_not_drop_reused_pid_tree(monkeypatch):
+    import gc
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(proctree, "ProcessTree", lambda pid: SimpleNamespace(pid=pid))
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+    pid = 99999991
+    old = FakeProc(pid)
+    proctree.contain(old)
+    old_tree = proctree._trees[pid]
+
+    new = FakeProc(pid)
+    proctree.contain(new)
+    new_tree = proctree._trees[pid]
+    assert new_tree is not old_tree
+
+    del old
+    gc.collect()
+    assert proctree._trees.get(pid) is new_tree
+
+    del new
+    gc.collect()
+    assert pid not in proctree._trees
+
+
+async def test_thread_call_prunes_finished_processes_promptly():
+    def run_two():
+        call = proctree._thread_call()
+        assert call is not None
+        run_bounded([sys.executable, "-c", "print(1)"], timeout=30)
+        assert call._processes == [], "finished process stayed pinned in ThreadCall._processes"
+        run_bounded([sys.executable, "-c", "print(2)"], timeout=30)
+        assert call._processes == []
+        return "ok"
+
+    assert await in_thread(run_two) == "ok"

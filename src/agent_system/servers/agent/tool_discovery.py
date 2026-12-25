@@ -5,7 +5,7 @@ servers are expanded (tool_schema_builder.py).
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, List, Optional, Tuple, TYPE_CHECKING
 import logging
 
 from .components.server_resolution import resolve_registry_server
@@ -68,17 +68,33 @@ class ToolDiscoveryService:
 
     def _is_tool_visible(self, tool_name: str) -> bool:
         """Whether the server is offered as a tool; one that cannot be looked at is not."""
-        try:
-            # describe(), not get(): this asks every server for every run, and get() would build a lazy one for it.
-            # isinstance: a registry that is a Mock answers with a Mock, whose every attribute is true.
-            view = self.registry.describe(tool_name) if self.registry else None
-            if isinstance(view, ServerView):
-                return bool(view.tool_visible)
+        return is_server_tool_visible(self.registry, self.tool_integration_manager, tool_name)
 
-            # A registry without a runtime: only the instance knows.
-            server = resolve_registry_server(self.registry, self.tool_integration_manager, tool_name)
-            # Only an Agent carries the flag; a plain tool server is offered.
-            return server is not None and bool(getattr(server, "_tool_visible", True))
-        except Exception as e:
-            logger.debug(f"Failed to check tool visibility for '{tool_name}': {e}")
-            return False
+
+def is_server_tool_visible(
+    registry: Any,
+    tool_integration_manager: Any,
+    tool_name: str,
+    *,
+    server_getter: Optional[Callable[[str], Any]] = None,
+) -> bool:
+    """Whether *tool_name* is offered as a tool to other agents (not metadata.visibility: ui/private)."""
+    try:
+        # describe(), not get(): this asks every server for every run, and get() would build a lazy one for it.
+        # isinstance: a registry that is a Mock answers with a Mock, whose every attribute is true.
+        describe = getattr(registry, "describe", None) if registry else None
+        view = describe(tool_name) if callable(describe) else None
+        if isinstance(view, ServerView):
+            return bool(view.tool_visible)
+
+        # A registry without a runtime: only the instance knows.
+        server = (
+            server_getter(tool_name)
+            if server_getter is not None
+            else resolve_registry_server(registry, tool_integration_manager, tool_name)
+        )
+        # Only an Agent carries the flag; a plain tool server is offered.
+        return server is not None and bool(getattr(server, "_tool_visible", True))
+    except Exception as e:
+        logger.debug(f"Failed to check tool visibility for '{tool_name}': {e}")
+        return False

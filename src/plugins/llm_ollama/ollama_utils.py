@@ -18,7 +18,7 @@ from agent_system.llm.models import leave_out, read_part
 from agent_system.utils.multimodal_media import MediaLimits, fit_part
 
 
-def extract_images_from_content(content: Any) -> tuple[str, list[str]]:
+def extract_images_from_content(content: Any, *, allow_image: bool = True) -> tuple[str, list[str]]:
     """The text of a message and its images as base64.
 
     Audio, video and an image that is only an address leave a note in the text: Ollama takes none of them.
@@ -30,8 +30,11 @@ def extract_images_from_content(content: Any) -> tuple[str, list[str]]:
     for part in map(read_part, content):
         image, reason = None, f"Ollama takes text and images, no {part.kind or 'such part'}"
         if part.kind == "image":
-            image, reason = fit_part(part, MediaLimits()) if part.data else (
-                None, "Ollama takes the data, not an address" if part.url else "it holds no data")
+            if not allow_image:
+                image, reason = None, "no image input for this model on this route"
+            else:
+                image, reason = fit_part(part, MediaLimits()) if part.data else (
+                    None, "Ollama takes the data, not an address" if part.url else "it holds no data")
         if image and image.data:
             images.append(image.data)
         elif part.kind in ("text", "text_file"):
@@ -41,13 +44,14 @@ def extract_images_from_content(content: Any) -> tuple[str, list[str]]:
     return "\n".join(text for text in texts if text), images
 
 
-def normalize_message(message: dict[str, Any]) -> dict[str, Any]:
+def normalize_message(message: dict[str, Any], *, allow_image: bool = True) -> dict[str, Any]:
     """Normalize a message for Ollama API format.
     
     Extracts images from content and puts them in separate 'images' field.
     
     Args:
         message: Message dict with role, content, etc.
+        allow_image: If False, replace image parts with a note instead of populating ``images``.
         
     Returns:
         Normalized message dict for Ollama API
@@ -60,7 +64,7 @@ def normalize_message(message: dict[str, Any]) -> dict[str, Any]:
     
     # Handle content - extract images
     content = message.get("content")
-    text_content, images = extract_images_from_content(content)
+    text_content, images = extract_images_from_content(content, allow_image=allow_image)
     
     result["content"] = text_content
     

@@ -92,10 +92,16 @@ class ProcessTree:
 _trees: dict[int, ProcessTree] = {}
 
 
+def _drop_tree(pid: int, tree: ProcessTree) -> None:
+    if _trees.get(pid) is tree:
+        _trees.pop(pid, None)
+
+
 def contain(process: subprocess.Popen) -> None:
     """Make *process*, just started with SPAWN_OPTIONS, one that end_tree and kill_tree reach with all it starts."""
-    _trees[process.pid] = ProcessTree(process.pid)
-    weakref.finalize(process, _trees.pop, process.pid, None)
+    tree = ProcessTree(process.pid)
+    _trees[process.pid] = tree
+    weakref.finalize(process, _drop_tree, process.pid, tree)
 
 
 def popen(cmd: Union[str, Sequence[str]], **options: Any) -> subprocess.Popen:
@@ -103,6 +109,7 @@ def popen(cmd: Union[str, Sequence[str]], **options: Any) -> subprocess.Popen:
     call = _thread_call()
     if call is not None:
         call.go_on()
+        call.prune()
     process = subprocess.Popen(cmd, **{**SPAWN_OPTIONS, **options})
     contain(process)
     if call is not None:
@@ -146,15 +153,22 @@ class ThreadCall:
         if self._ended:
             raise InterruptedError("the call was cancelled")
 
+    def prune(self) -> None:
+        """Drop references to already-exited processes so their ProcessTree entries can be released promptly."""
+        self._processes = [p for p in self._processes if p.returncode is None]
+
     def started(self, process: subprocess.Popen) -> None:
         self._processes = [*(p for p in self._processes if p.returncode is None), process]
         if self._ended:  # while it started: end() did not see it
             end_tree(process)
 
+    def finished(self, process: subprocess.Popen) -> None:
+        self._processes = [p for p in self._processes if p is not process and p.returncode is None]
+
     def end(self) -> None:
         """End the processes of the call and let it start no more. Not waited for: this runs on the event loop."""
         self._ended = True
-        for process in self._processes:
+        for process in list(self._processes):
             end_tree(process, wait_s=0)
 
     async def result(self) -> Any:
@@ -259,6 +273,9 @@ def run_bounded(cmd: Sequence[str], *, timeout: float, cwd: Union[str, Path, Non
     except BaseException:  # a Ctrl+C: it does not reach the process in its session of its own
         end_tree(process)
         raise
+    finally:
+        if (call := _thread_call()) is not None:
+            call.finished(process)
     if (call := _thread_call()) is not None:
         call.go_on()
     return subprocess.CompletedProcess(list(cmd), process.returncode, stdout, stderr)

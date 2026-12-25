@@ -43,7 +43,7 @@ STARTING = frozenset({"add", "branch", "checkout", "commit", "diff", "fetch", "g
 #: that name a place anywhere: where git-lfs writes, where a fetch gets objects first, a file whose lines an error shows.
 _COMMANDS = re.compile(
     r"filter\..*\.(clean|smudge|process)|hook\..*\.command|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand"
-    r"|core\.(sshcommand|askpass|gitproxy|alternaterefscommand|attributesfile)|gc\.recentobjectshook|credential\.(.*\.)?helper"
+    r"|core\.(sshcommand|askpass|gitproxy|alternaterefscommand|attributesfile|excludesfile)|gc\.recentobjectshook|credential\.(.*\.)?helper"
     r"|remote\..*\.(uploadpack|receivepack|vcs)|includeif\..*\.path"
     r"|fetch\.(bundleuri|fsck\.skiplist)|lfs\.(storage|customtransfer\..*|extension\..*|standalonetransferagent|.*\.standalonetransferagent)", re.S)
 
@@ -111,6 +111,201 @@ def parse_settings(listing: str) -> list[Setting]:
 #: Characters of the answer to LIST_SETTINGS that are read.
 MOST_SETTINGS = 4_000_000
 LIST_SETTINGS = ("config", "-z", "--show-scope", "--includes", "--list")
+LIST_SETTINGS_NO_INCLUDES = ("config", "-z", "--show-scope", "--no-includes", "--list")
+
+
+def has_includes(settings: Iterable[Setting]) -> bool:
+    """Whether *settings* (from LIST_SETTINGS_NO_INCLUDES) names any include.path or includeIf.*.path."""
+    return any(s.key == "include.path" or (s.key.startswith("includeif.") and s.key.endswith(".path"))
+               for s in settings)
+
+
+def remote_include_paths(settings: Iterable[Setting], folder: Path) -> dict[str, str]:
+    """Repository-scoped include.path / includeIf.*.path pointing to a remote host or device (UNC / NT path).
+    Inspected with LIST_SETTINGS_NO_INCLUDES before ``--includes`` opens them and triggers NTLM auth on Windows."""
+    from agent_system.utils.path_sandbox import remote_outside
+
+    base = Path(os.path.abspath(folder))
+    roots = [Path(base.anchor)]
+    return {s.key: s.value for s in settings
+            if s.is_the_repositorys and s.value
+            and (s.key == "include.path" or (s.key.startswith("includeif.") and s.key.endswith(".path")))
+            and remote_outside(s.value, base, roots)}
+
+
+_CONFIG_SECTION = re.compile(r'^\s*\[\s*([A-Za-z0-9-]+)(?:\s+"(?:\\.|[^"\\])*"|\s+[^\]]+)?\s*\](.*)$')
+_CONFIG_KV = re.compile(r"^\s*([A-Za-z][A-Za-z0-9-]*)\s*=\s*(.*)$")
+
+
+def _unquote_git_value(raw: str) -> str:
+    """Parse one git config value, respecting double quotes, escapes and inline # / ; comments."""
+    out: list[str] = []
+    in_quote = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            out.append({"n": "\n", "t": "\t", "b": "\b"}.get(nxt, nxt))
+            i += 2
+            continue
+        if ch == '"':
+            in_quote = not in_quote
+            i += 1
+            continue
+        if not in_quote and ch in ("#", ";"):
+            break
+        out.append(ch)
+        i += 1
+    return "".join(out).strip()
+
+
+def _logical_config_lines(text: str) -> Iterator[str]:
+    """Yield logical lines of a git config file, joining lines ended by an unescaped backslash."""
+    buf = ""
+    for line in text.splitlines():
+        if buf:
+            line = buf + line
+            buf = ""
+        # Count trailing backslashes: odd count means line continuation.
+        bs = len(line) - len(line.rstrip("\\"))
+        if bs % 2 == 1:
+            buf = line[:-1]
+            continue
+        yield line
+    if buf:
+        yield buf
+
+
+def _guard_link(path: Path, roots: list[Path]) -> None:
+    """Refuse a symlink/junction whose target points to a remote host/device before Python resolves it."""
+    from agent_system.utils.path_sandbox import is_link, remote_outside
+
+    if not is_link(path):
+        return
+    try:
+        target = os.readlink(path).removeprefix("\\\\?\\")
+    except OSError:
+        return
+    if remote_outside(target, path.parent, roots):
+        raise GitRefused(f"{path} links to a remote path on another machine: {target}")
+
+
+def _resolve_repo_git_dirs(folder: Path, git_dir: Path | None, common_dir: Path | None) -> tuple[Path | None, Path | None]:
+    """Locate (git_dir, common_dir) in Python without spawning git, refusing remote gitdir/commondir paths."""
+    from agent_system.utils.path_sandbox import remote_outside
+
+    base = Path(os.path.abspath(folder))
+    roots = [Path(base.anchor)]
+
+    def _safe_join(parent: Path, raw_target: str) -> Path:
+        if remote_outside(raw_target, parent, roots):
+            raise GitRefused(f"{parent} names a remote path: {raw_target}")
+        return parent / raw_target
+
+    if git_dir is not None:
+        real = Path(os.path.abspath(git_dir))
+        _guard_link(real, roots)
+    else:
+        top = next((f for f in (base, *base.parents) if os.path.lexists(f / ".git")), None)
+        if top is None:
+            return None, None
+        dot_git = top / ".git"
+        _guard_link(dot_git, roots)
+        if dot_git.is_dir():
+            real = dot_git
+        elif dot_git.is_file():
+            try:
+                raw = first_bytes(dot_git)
+            except OSError:
+                return None, None
+            if not raw.startswith(b"gitdir: "):
+                return None, None
+            real = _safe_join(top, raw.removeprefix(b"gitdir: ").rstrip(b"\r\n").decode("utf-8", "surrogateescape"))
+            _guard_link(real, roots)
+        else:
+            return None, None
+
+    if common_dir is not None:
+        common = Path(os.path.abspath(common_dir))
+        _guard_link(common, roots)
+    else:
+        commondir_file = real / "commondir"
+        _guard_link(commondir_file, roots)
+        if commondir_file.is_file():
+            try:
+                raw = first_bytes(commondir_file)
+            except OSError:
+                common = real
+            else:
+                common = _safe_join(real, raw.rstrip(b"\r\n").decode("utf-8", "surrogateescape"))
+                _guard_link(common, roots)
+        else:
+            common = real
+    return real, common
+
+
+def check_repo_config_includes(
+    folder: Path, *, git_dir: Path | None = None, common_dir: Path | None = None
+) -> None:
+    """Inspect repository config files (and nested local includes) in Python BEFORE spawning git.
+
+    git's own early startup reads ``.git/config`` and follows ``[include]`` / ``[includeIf]`` paths before
+    subcommand flags like ``--no-includes`` take effect. On Windows a UNC ``include.path`` triggers NTLM
+    authentication to the remote host immediately on ``git config`` or ``git rev-parse``.
+    """
+    from agent_system.utils.path_sandbox import remote_outside
+
+    real, common = _resolve_repo_git_dirs(folder, git_dir, common_dir)
+    if real is None or common is None:
+        return
+    base = Path(os.path.abspath(folder))
+    roots = [Path(base.anchor)]
+
+    queue: list[tuple[Path, int]] = []
+    for candidate in (common / "config", real / "config.worktree"):
+        _guard_link(candidate, roots)
+        if candidate.is_file():
+            queue.append((candidate, 0))
+
+    seen: set[str] = set()
+    while queue:
+        cfg_file, depth = queue.pop(0)
+        _guard_link(cfg_file, roots)
+        key = os.path.normcase(os.path.realpath(cfg_file))
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            raw = first_bytes(cfg_file, MOST_SETTINGS + 1)
+        except OSError:
+            continue
+        if len(raw) > MOST_SETTINGS:
+            raise GitRefused("the git config, with what it includes, is larger than any in use")
+        raw = raw.removeprefix(b"\xef\xbb\xbf")
+        section = ""
+        for line in _logical_config_lines(raw.decode("utf-8", "surrogateescape")):
+            remainder = line
+            while m_sec := _CONFIG_SECTION.match(remainder):
+                section = m_sec.group(1).lower()
+                remainder = m_sec.group(2)
+            if section not in ("include", "includeif"):
+                continue
+            if m_kv := _CONFIG_KV.match(remainder):
+                if m_kv.group(1).lower() != "path":
+                    continue
+                val = _unquote_git_value(m_kv.group(2))
+                if not val:
+                    continue
+                if remote_outside(val, cfg_file.parent, roots):
+                    raise GitRefused(f"{cfg_file} includes a remote path on another machine: {val}")
+                if depth < 10 and not val.startswith("~/"):
+                    nxt = cfg_file.parent / val
+                    _guard_link(nxt, roots)
+                    with contextlib.suppress(OSError):
+                        if nxt.is_file():
+                            queue.append((nxt, depth + 1))
 
 
 def repository_commands(settings: Iterable[Setting]) -> dict[str, str]:

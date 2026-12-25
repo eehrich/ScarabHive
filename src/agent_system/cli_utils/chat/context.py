@@ -155,7 +155,21 @@ def _choose_llm(ctx: "_ChatContext", client: Any, profile: str, label: Optional[
                 params: Optional[dict] = None, tiers: Optional[dict] = None) -> None:
     """The one place that changes what the next turn runs on. *client* None: the agent's own.
     *params*, *tiers*: None leaves the chat's. _note_the_llm puts it into the session."""
+    previous = ctx.llm_override
     ctx.llm_override, ctx.llm_profile, ctx.llm_profile_info = client, profile, label
+    if previous is not None and previous is not client:
+        import asyncio
+        from ...llm.factory import close_client
+        from ..event_loop import run_async
+        try:
+            asyncio.get_running_loop().create_task(close_client(previous))
+        except RuntimeError:
+            try:
+                run_async(close_client(previous))
+            except Exception:
+                logger.debug("Failed to close previous CLI LLM override", exc_info=True)
+        except Exception:
+            logger.debug("Failed to schedule close of previous CLI LLM override", exc_info=True)
     if params is not None:
         ctx.llm_params = params
     if tiers is not None:

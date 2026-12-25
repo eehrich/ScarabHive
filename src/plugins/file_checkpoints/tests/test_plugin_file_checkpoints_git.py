@@ -777,3 +777,38 @@ async def test_a_link_to_a_private_place_goes_and_what_it_replaced_comes_back(ri
     assert (rig.work / "data" / "x.txt").read_text() == "mine", report["text"]
     assert not os.path.lexists(rig.work / "other")
     assert (tmp_path / "keys" / "one").read_text() == "private"
+
+
+def test_repo_local_attributes_and_excludes_are_not_copied_and_unc_is_refused(tmp_path):
+    from plugins.file_checkpoints import work_tree
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    repository(repo)
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    committed(repo)
+
+    # Local excludesfile/attributesfile pointing to local paths must NOT be copied into the view config
+    git(repo, "config", "core.excludesfile", "local.ignore")
+    git(repo, "config", "core.attributesfile", "local.attr")
+    scratch = tmp_path / "scratch"
+    view = work_tree.view_of(repo, scratch)
+    view_cfg = (Path(view._env["GIT_DIR"]) / "config").read_text(encoding="utf-8", errors="replace").lower()
+    assert "excludesfile" not in view_cfg and "attributesfile" not in view_cfg
+
+    # Remote UNC attributesfile or include.path must be refused before opening
+    git(repo, "config", "core.attributesfile", r"\\attacker\share\attr")
+    with pytest.raises(GitRefused, match="another machine"):
+        work_tree.view_of(repo, tmp_path / "scratch_unc_attr")
+
+    git(repo, "config", "--unset", "core.attributesfile")
+    git(repo, "config", "include.path", r"\\attacker\share\evil.cfg")
+    with pytest.raises(GitRefused, match="another machine"):
+        work_tree.view_of(repo, tmp_path / "scratch_unc_inc")
+
+    # UTF-8 BOM and multiple sections on one line must also be caught before spawning git
+    (repo / ".git" / "config").write_bytes(
+        b"\xef\xbb\xbf[core] [include]\n\tpath = //attacker/share/evil.cfg\n"
+    )
+    with pytest.raises(GitRefused, match="another machine"):
+        work_tree.view_of(repo, tmp_path / "scratch_unc_bom")

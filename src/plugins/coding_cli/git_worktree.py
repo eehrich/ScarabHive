@@ -16,7 +16,7 @@ import yaml
 from agent_system.config.settings import _secrets_file_entries, without_file_secrets
 from agent_system.utils import proctree as _proctree
 from agent_system.utils import safe_git, yaml_io
-from agent_system.utils.path_sandbox import is_link
+from agent_system.utils.path_sandbox import _clear_windows_readonly, is_link, remove_tree_no_follow
 from agent_system.utils.redact import is_secret_name
 
 # Secret values an excluded file holds: a .env line's value, a YAML key named like one -- also one that only has
@@ -32,16 +32,30 @@ class GitError(RuntimeError):
 
 
 def git(cwd: Path, *args: str, timeout: float = 120, pinned: Sequence[str] = (), stdin: Optional[str] = None,
-        ok: tuple[int, ...] = (0,)) -> str:
+        ok: tuple[int, ...] = (0,), _checked: bool = False) -> str:
     """git in a repository a run, or whoever put it into the workdir, may have written. *pinned*: ``_pinned``.
 
     What its own config names does not run: it would start in this process's name, unconfined (a post-checkout hook
     ran at `worktree add`, measured). A filter of the user's own config does, without the secrets files' keys."""
     env = {**without_file_secrets(), **safe_git.LOCAL}
     left_out = ""
+    if not _checked:
+        try:
+            pinned_git = Path(pinned[pinned.index("--git-dir") + 1]) if "--git-dir" in pinned else None
+            safe_git.check_repo_config_includes(Path(cwd), git_dir=pinned_git)
+        except safe_git.GitRefused as exc:
+            raise GitError(f"git {args[0]} in {cwd}: {exc}") from exc
     if args[0] in safe_git.STARTING:
         try:
-            settings = safe_git.parse_settings(git(cwd, *safe_git.LIST_SETTINGS, pinned=pinned))
+            no_includes = safe_git.parse_settings(
+                git(cwd, *safe_git.LIST_SETTINGS_NO_INCLUDES, pinned=pinned, _checked=True))
+            if remote_inc := safe_git.remote_include_paths(no_includes, Path(cwd)):
+                raise safe_git.GitRefused(
+                    f"repository config includes a remote path: {', '.join(remote_inc.values())}")
+            settings = (
+                safe_git.parse_settings(git(cwd, *safe_git.LIST_SETTINGS, pinned=pinned, _checked=True))
+                if safe_git.has_includes(no_includes) else no_includes
+            )
         except safe_git.GitRefused as exc:
             raise GitError(f"git {args[0]} in {cwd}: {exc}") from exc
         if programs := safe_git.repository_commands(settings):
@@ -56,7 +70,8 @@ def git(cwd: Path, *args: str, timeout: float = 120, pinned: Sequence[str] = (),
         if off:
             env = safe_git.environment(env, off, **safe_git.LOCAL)
         try:
-            why = safe_git.why_not_written(Path(cwd), git(cwd, *safe_git.DIRECTORIES, pinned=pinned), settings, bool(pinned))
+            why = safe_git.why_not_written(
+                Path(cwd), git(cwd, *safe_git.DIRECTORIES, pinned=pinned, _checked=True), settings, bool(pinned))
         except OSError as exc:
             raise GitError(f"git {args[0]} in {cwd}: the git directory cannot be looked through: {exc}") from exc
         if why:
@@ -148,14 +163,39 @@ def remove_worktree(repo: Path, path: Path, branch: str) -> None:
 
 
 def _drop_junctions(path: Path) -> None:
-    """git deletes what lies behind one (a node_modules linked in from the repository) with the worktree."""
-    waiting = [str(path)] if os.name == "nt" and path.is_dir() else []
+    """git deletes what lies behind one (a node_modules linked in from the repository) with the worktree.
+
+    Scans every reachable folder even if one entry fails, clears read-only attributes on junctions before
+    removing them, and raises if any junction could not be removed so ``git worktree remove`` never runs with
+    a junction still in place."""
+    waiting = [str(path)] if os.name == "nt" and path.is_dir() and not is_link(path) else []
+    first_error: OSError | None = None
     while waiting:
-        for entry in list(os.scandir(waiting.pop())):
+        current = waiting.pop()
+        try:
+            with os.scandir(current) as it:
+                entries = list(it)
+        except OSError as exc:
+            first_error = first_error or exc
+            continue
+        for entry in entries:
             if not is_link(entry):
-                waiting += [entry.path] if entry.is_dir(follow_symlinks=False) else []
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        waiting.append(entry.path)
+                except OSError as exc:
+                    first_error = first_error or exc
             elif not entry.is_symlink():
-                os.rmdir(entry)
+                try:
+                    os.rmdir(entry)
+                except OSError:
+                    _clear_windows_readonly(entry.path)
+                    try:
+                        os.rmdir(entry)
+                    except OSError as exc:
+                        first_error = first_error or exc
+    if first_error is not None:
+        raise first_error
 
 
 def _drop_worktree_entry(repo: Path, path: Path) -> None:
@@ -170,8 +210,8 @@ def _drop_worktree_entry(repo: Path, path: Path) -> None:
                 # relative where git writes it so (worktree.useRelativePaths): to the entry's own folder
                 gitdir = entry / (entry / "gitdir").read_text(encoding="utf-8").strip()
                 if same(gitdir.parent) == same(path):
-                    shutil.rmtree(entry)
-    shutil.rmtree(path, ignore_errors=True)
+                    remove_tree_no_follow(entry)
+    remove_tree_no_follow(path, ignore_errors=True)
 
 
 def secret_values(path: Path) -> set[str]:
@@ -222,7 +262,8 @@ def commit_all(path: Path, git_dir: str, message: str) -> Optional[str]:
     pinned = _pinned(path, git_dir)
     entries = [(entry, entry.partition("\t")[2]) for entry in
                git(path, "ls-files", "-s", "-z", pinned=pinned).split("\0") if entry]
-    new = git(path, "ls-files", "-o", "-z", "--exclude-standard", pinned=pinned).split("\0") if os.name == "nt" else ()
+    new = (git(path, "ls-files", "-o", "-z", "--exclude-standard",
+               pinned=[*pinned, "-c", "core.excludesfile="]).split("\0") if os.name == "nt" else ())
     if way := safe_git.way_out(path, [*(rel for _, rel in entries), *filter(None, new)]):
         raise GitError(f"{way} leads out of the worktree, to {os.path.realpath(way)}: git would commit what lies there")
     # A repository in a submodule's place: add would start a git of its own in it, with its config (measured).

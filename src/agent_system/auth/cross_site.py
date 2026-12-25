@@ -61,8 +61,9 @@ def any_page_can_send(scope: dict[str, Any]) -> bool:
 
 def install(app: Any, auth: Any) -> None:
     """Origins the credentialed CORS allowlist names may send it too: ``auth.cors_origins`` with
-    ``auth.cors_credentials``, as ``configure_cors`` grants it -- a ``*`` among them drops the credentials."""
-    credentialed = auth.cors_enabled and auth.cors_credentials and "*" not in auth.cors_origins
+    ``auth.cors_credentials`` while ``auth.enabled`` is on, as ``configure_cors`` grants it -- a ``*`` among them
+    drops the credentials."""
+    credentialed = auth.enabled and auth.cors_enabled and auth.cors_credentials and "*" not in auth.cors_origins
     trusted = auth.cors_origins if credentialed else ()
     app.add_middleware(CrossSiteGuard, trusted=trusted,
                        own_hosts=None if auth.enabled else auth.trusted_hosts or ())

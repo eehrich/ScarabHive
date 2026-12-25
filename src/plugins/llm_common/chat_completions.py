@@ -146,7 +146,9 @@ class ChatCompletionsAnswer:
     def _feed_call(self, part: dict[str, Any], whole: bool) -> int:
         """Take in one call or a piece of one; returns its place among the calls."""
         function = part.get("function") or {}
-        name, arguments = function.get("name") or "", function.get("arguments") or ""
+        name = function.get("name") or ""
+        raw_arguments = function.get("arguments")
+        arguments = "" if raw_arguments is None else raw_arguments
         given = "" if part.get("id") is None else str(part["id"])
         index = part.get("index")
         place = self._places.get(index) if index is not None else len(self._calls) - 1 if self._calls else None

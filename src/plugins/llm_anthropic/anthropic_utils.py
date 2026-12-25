@@ -13,7 +13,7 @@ from agent_system.utils.multimodal_media import CLAUDE_IMAGES, fit_part
 _NATIVE = frozenset({"document", "search_result", "tool_use", "tool_result", "thinking", "redacted_thinking"})
 
 
-def _blocks(item: Any) -> List[Dict[str, Any]]:
+def _blocks(item: Any, allow_image: bool = True) -> List[Dict[str, Any]]:
     """One part of a message as content blocks: none for a text without words, two for an image made smaller."""
     if isinstance(item, dict) and item.get("type") in _NATIVE:
         return [dict(item)]  # the session's own, and a request marks what is cached
@@ -23,17 +23,20 @@ def _blocks(item: Any) -> List[Dict[str, Any]]:
         return [{"type": "text", "text": text}] if text.strip() else []
     reason = "unknown kind of content" if not part.kind else f"the Messages API takes no {part.kind}"
     if part.kind == "image":
-        fitted, note = fit_part(part, CLAUDE_IMAGES)
-        block = _convert_image_content(fitted) if fitted else None
-        if block:
-            return [block, {"type": "text", "text": note}] if note else [block]
-        reason = note or "it holds neither data nor an address"
+        if not allow_image:
+            reason = "no image input for this model on this route"
+        else:
+            fitted, note = fit_part(part, CLAUDE_IMAGES)
+            block = _convert_image_content(fitted) if fitted else None
+            if block:
+                return [block, {"type": "text", "text": note}] if note else [block]
+            reason = note or "it holds neither data nor an address"
     return [{"type": "text", "text": leave_out(part, reason)}]
 
 
-def normalize_content_item(item: Any) -> Optional[Dict[str, Any]]:
+def normalize_content_item(item: Any, allow_image: bool = True) -> Optional[Dict[str, Any]]:
     """One part of a message as a content block; None for a text without words, which the API refuses."""
-    return next(iter(_blocks(item)), None)
+    return next(iter(_blocks(item, allow_image=allow_image)), None)
 
 
 def _convert_image_content(item: Any) -> Optional[Dict[str, Any]]:
@@ -48,6 +51,6 @@ def _convert_image_content(item: Any) -> Optional[Dict[str, Any]]:
     return {"type": "image", "source": source}
 
 
-def normalize_content_list(content: List[Any]) -> List[Dict[str, Any]]:
+def normalize_content_list(content: List[Any], allow_image: bool = True) -> List[Dict[str, Any]]:
     """The parts of a message -- models, dicts or strings -- as content blocks, an image within what the API takes."""
-    return [block for item in content for block in _blocks(item)]
+    return [block for item in content for block in _blocks(item, allow_image=allow_image)]

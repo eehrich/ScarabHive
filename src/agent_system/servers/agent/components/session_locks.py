@@ -9,7 +9,7 @@ import asyncio
 import logging
 from typing import Any, Dict, Optional
 
-from .session_tree import _parent_held, run_holding
+from .session_tree import _parent_held, run_holding, writer_holding
 
 logger = logging.getLogger(__name__)
 
@@ -44,23 +44,32 @@ class SessionLocks:
             owner = self._session_lock_owners.get(session_id)
             if owner == request_id:
                 return True
+            holder_tracker = self if owner is not None else None
+            is_writer = session_id in self._session_lock_writers if owner is not None else False
             if owner is None:
                 # Each agent has a tracker and with it a lock of its own. Two runs of one session each start from the
-                # stored conversation, and the one that saves last erases the other's turn.
+                # stored conversation, and the one that saves last erases the other's turn; a cross-agent write
+                # (/compact, /undo, append) must also finish saving before another agent reads or runs the session.
                 owner = None if writer else run_holding(session_id)
                 if owner is None:
-                    self._session_lock_owners[session_id] = request_id
-                    if writer:
-                        self._session_lock_writers.add(session_id)
-                    logger.info("Request %s acquired lock for session %s", request_id, session_id)
-                    return True
-            if session_id not in self._session_lock_writers:
+                    other_writer = writer_holding(session_id)
+                    if other_writer is None:
+                        self._session_lock_owners[session_id] = request_id
+                        if writer:
+                            self._session_lock_writers.add(session_id)
+                        logger.info("Request %s acquired lock for session %s", request_id, session_id)
+                        return True
+                    holder_tracker = other_writer
+                    owner = other_writer._session_lock_owners.get(session_id)
+                    is_writer = True
+            if not is_writer:
                 logger.warning("Session %s is locked by request %s: request %s is refused",
                                session_id, owner, request_id)
                 return False
             # Asked again once the writer is done, not queued behind it: a run may take the lock next, and whoever
             # meets a run is refused at once.
-            written = self._session_lock_written.setdefault(session_id, asyncio.Event())
+            assert holder_tracker is not None
+            written = holder_tracker._session_lock_written.setdefault(session_id, asyncio.Event())
             try:
                 await asyncio.wait_for(written.wait(), timeout=max(deadline - loop.time(), 0))
             except TimeoutError:

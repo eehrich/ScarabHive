@@ -80,3 +80,35 @@ def test_a_named_file_that_is_not_there_is_said(install, caplog):
     master_data_dir(str(cfg))
     assert "paths.secrets_file names" in caplog.text, caplog.text
     assert os.environ[NAME] == "from-local-env"
+
+
+def test_failed_reload_does_not_leak_secrets_file_and_reload_keeps_startup_user_store(install, monkeypatch):
+    import pytest
+    from agent_system import paths
+    from agent_system.config.settings import load_settings
+
+    monkeypatch.setattr(environment, "user_store", environment.user_store)
+    monkeypatch.setattr(environment, "session_archive", environment.session_archive)
+    monkeypatch.setattr(environment, "_other_files", dict(environment._other_files))
+    monkeypatch.setattr(paths, "_config_data_dir", paths._config_data_dir)
+
+    cfg, named = install
+    named.write_text(f"{NAME}=from-named\n")
+    cfg.write_text("auth:\n  database_path: data/start_users.db\n")
+    load_settings(str(cfg), reload=False)
+    assert environment.user_store == "data/start_users.db"
+
+    # A failing reload mentioning a new paths.secrets_file must not record that file in named_secrets_files()
+    bogus = cfg.parent / "rejected.env"
+    bogus.write_text("X=1\n")
+    (cfg.parent / "local.yaml").write_text(
+        f"paths:\n  secrets_file: {bogus.as_posix()}\nauth: not-a-mapping\n"
+    )
+    with pytest.raises(Exception):
+        load_settings(str(cfg), reload=True)
+    assert bogus not in environment.named_secrets_files()
+
+    # A valid reload must not overwrite start-only environment.user_store
+    (cfg.parent / "local.yaml").write_text("auth:\n  database_path: data/reloaded_users.db\n")
+    load_settings(str(cfg), reload=True)
+    assert environment.user_store == "data/start_users.db"

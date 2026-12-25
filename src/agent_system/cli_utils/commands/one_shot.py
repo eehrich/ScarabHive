@@ -6,6 +6,7 @@ thinking, errors and the answer as they arrive); the result is printed after. Th
 """
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING, Any, Coroutine, Dict, Optional, Union
 
 import yaml
@@ -13,13 +14,19 @@ import yaml
 from ...core.cancellation import get_cancellation_manager
 from ...llm.models import ChatMessage, task_text
 from ...utils.json_utils import dumps_lenient
+from ...utils.text import printable
 from ..common import colorize, format_status_event, show_answer, status_lines, supports_color
-from ..event_loop import drain, get_cli_loop
+from ..event_loop import drain, get_cli_loop, run_on
 
 if TYPE_CHECKING:
     from ...servers.agent.server import Agent
 
 _GREY, _GREY_OFF = "\x1b[90m", "\x1b[0m"
+
+
+def _tty_text(text: str, *, multiline: bool = True) -> str:
+    """Strip terminal control/escape sequences when writing to an interactive terminal."""
+    return printable(text, multiline=multiline) if sys.stdout.isatty() else text
 
 
 class RunControl:
@@ -46,7 +53,7 @@ class RunControl:
         loop = get_cli_loop()
         run = loop.create_task(collecting)
         try:
-            result = loop.run_until_complete(run)
+            result = run_on(loop, run)
         except KeyboardInterrupt:   # out of the loop, as nearly every one: the run is still waiting for the model
             self.stop()
             result = run.result() if drain(loop, run, "the run") else {
@@ -84,11 +91,11 @@ async def stream_run(
         nonlocal thinking_streamed
         t = ev.get("type")
         if t == "tool_call" and show_tools:
-            print(colorize(f"TOOL CALL -> server={ev.get('server')} action={ev.get('action')}", "36"))
-            print(dumps_lenient(ev.get("params") or {}, indent=2))
+            print(colorize(_tty_text(f"TOOL CALL -> server={ev.get('server')} action={ev.get('action')}", multiline=False), "36"))
+            print(_tty_text(dumps_lenient(ev.get("params") or {}, indent=2)))
         elif t == "tool_result" and show_tools:
-            print(colorize(f"TOOL RESULT <- server={ev.get('server')} action={ev.get('action')}", "32"))
-            print(dumps_lenient(ev.get("result"), indent=2))
+            print(colorize(_tty_text(f"TOOL RESULT <- server={ev.get('server')} action={ev.get('action')}", multiline=False), "32"))
+            print(_tty_text(dumps_lenient(ev.get("result"), indent=2)))
         elif t == "thinking_delta":
             delta = ev.get("delta", "")
             if delta and show_status:
@@ -96,7 +103,7 @@ async def stream_run(
                 if not thinking_streamed and supports_color():
                     print(_GREY, end="")
                 thinking_streamed = True
-                print(delta, end="", flush=True)
+                print(_tty_text(delta), end="", flush=True)
         elif t == "thinking_complete":
             close_thinking_block()
         elif t == "thinking":
@@ -106,7 +113,7 @@ async def stream_run(
         elif t == "error":
             # As it comes: after a Ctrl-C behind it nothing else would say why the run failed.
             control.streamed_errors.append(ev.get("message"))
-            print(colorize(f"ERROR: {ev.get('message')}", "31"))
+            print(colorize(_tty_text(f"ERROR: {ev.get('message')}"), "31"))
         elif t == "final" and ev.get("summary"):
             print("", flush=True)
             show_answer(ev["summary"])
@@ -157,20 +164,20 @@ def print_result(result: dict, *, raw: bool, show_tools: bool, verbose: bool,
     if calls and show_tools:
         print("\nTool calls:")
         for call in calls:
-            print(colorize(f"- {call.get('server')} :: {call.get('action')}", "36"))
+            print(colorize(_tty_text(f"- {call.get('server')} :: {call.get('action')}", multiline=False), "36"))
             try:
                 shown = yaml.safe_dump(call.get("result"), allow_unicode=True, sort_keys=False)
             except yaml.YAMLError:   # a tool's own object
                 shown = dumps_lenient(call.get("result"))
             for line in shown.rstrip().splitlines():
-                print(f"    {line}")
+                print(f"    {_tty_text(line, multiline=False)}")
 
     errors = [error for error in result.get("errors") or [] if error not in streamed_errors]
     if errors:
         print("\n" + colorize("Errors:", "31"))
         for error in errors:
-            print(f"  - {error}")
+            print(f"  - {_tty_text(str(error))}")
 
     if verbose:
         print("\n" + colorize("Raw result JSON:", "35"))
-        print(dumps_lenient(result, indent=2))
+        print(_tty_text(dumps_lenient(result, indent=2)))

@@ -486,3 +486,64 @@ def test_a_wide_screenshot_goes_out_as_claude_takes_it_among_many(route, from_a_
 def test_a_model_without_that_limit_gets_the_image_as_it_is(six_megabytes):
     body = json.dumps(_httpx([create_multimodal_message_extended("look", [six_megabytes])]))
     assert base64.b64encode(six_megabytes.read_bytes()).decode() in body
+
+
+@pytest.mark.parametrize("factory,provider,convert", [
+    ("plugins.llm_openai.provider.build_openai", "openai",
+     lambda c, m: asyncio.run(c._request_body(m, [], None, False))["messages"]),
+    ("plugins.llm_openai_compat.provider.build_openai_httpx", "openai_httpx",
+     lambda c, m: c._serialize_messages(m)),
+    ("plugins.llm_openai_compat.provider.build_openai_responses", "openai_responses",
+     lambda c, m: c._build_payload(m, None)["input"]),
+    ("plugins.llm_anthropic.provider.build_anthropic", "anthropic",
+     lambda c, m: c.request_body(m, [])),
+    ("plugins.llm_ollama.provider.build_ollama", "ollama",
+     lambda c, m: c._map_messages(m)),
+], ids=["openai", "openai_httpx", "openai_responses", "anthropic", "ollama"])
+def test_text_only_model_omits_message_images_with_note(factory, provider, convert):
+    module, _, build = factory.rpartition(".")
+    extra = {"max_tokens": 1000} if provider == "anthropic" else ({"ollama_mode": "native"} if provider == "ollama" else {})
+    config = LLMModelConfig(
+        provider=provider, api_key="test-key", model="text-only",
+        base_url="https://api.example.com/v1",
+        capabilities={"image_input": False, "audio_input": False, "video_input": False, "tools": True},
+        **extra,
+    )
+    client = getattr(importlib.import_module(module), build)(config)
+    img_b64 = base64.b64encode(_picture("PNG")).decode()
+    msg = ChatMessage(role="user", content=[
+        TextContent(text="describe"),
+        ImageContent(source=ImageSource(type="base64", media_type="image/png", data=img_b64)),
+    ])
+    body = json.dumps(convert(client, [msg]))
+    assert img_b64 not in body and "image" in body.lower() and ("no image" in body.lower() or "image_input" in body.lower())
+
+
+def test_chat_completions_answer_preserves_empty_dict_arguments():
+    from plugins.llm_common.chat_completions import ChatCompletionsAnswer
+
+    ans = ChatCompletionsAnswer("openai", "m")
+    ans.take({"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "ping", "arguments": {}}},
+    ]}, "finish_reason": "tool_calls"}]})
+    out = ans.result()
+    assert out["assistant"]["tool_calls"][0]["function"]["arguments"] == "{}"
+
+
+async def test_request_report_masks_password_in_url():
+    from plugins.llm_common.request_end import RequestReport
+
+    seen = []
+
+    class DummyClient:
+        model = "m"
+
+        async def _notify_pre_request(self, info):
+            seen.append(info["url"])
+
+        async def _notify_post_response(self, info):
+            seen.append(info["url"])
+
+    async with RequestReport(DummyClient(), "ollama", is_streaming=False) as report:
+        await report.start("https://alice:topsecret@ollama.internal:11434/api/chat", {})
+    assert seen and all("topsecret" not in u and "ollama.internal" in u for u in seen)

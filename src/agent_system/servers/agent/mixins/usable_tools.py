@@ -8,6 +8,7 @@ way round.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING, Any, Dict, Optional
@@ -230,8 +231,15 @@ class UsableToolsMixin:
         nothing that is refused. The rules and the matcher of the schema build: allowed first, then blocked; no
         allowlist denies everything. An agent's bare name is judged as the tool it runs (_offered_name).
         """
+        from ..tool_discovery import is_server_tool_visible
         from ..tool_schema_builder import tool_matches_patterns
 
+        if server_name != self.name and not is_server_tool_visible(
+                getattr(self, "registry", None),
+                getattr(self, "_tool_integration_manager", None),
+                server_name,
+                server_getter=self._get_server_from_any_registry):
+            return f"Tool '{tool_name}' is not offered to agents (visibility restricted)."
         tools_config = getattr(self.agent_config, "tools", None) if getattr(
             self, "agent_config", None) else None
         allowed_patterns = list(getattr(tools_config, "allowed", None) or [])
@@ -315,9 +323,16 @@ class UsableToolsMixin:
         tool_call = {"id": None, "name": offered, "server": server_name,
                      "arguments": params, "source": hook_source}
         if hooks is not None and hooks.wants_hooks(HookType.PRE_TOOL_CALL):
-            params, block = await hooks.execute_pre_tool_hooks(
-                tool_call, step=0, request_id=request_id or "", session_id=session_id or "",
-                cancellation_token=cancellation_token)
+            try:
+                params, block = await hooks.execute_pre_tool_hooks(
+                    tool_call, step=0, request_id=request_id or "", session_id=session_id or "",
+                    cancellation_token=cancellation_token)
+            except asyncio.CancelledError:
+                task = asyncio.current_task()
+                if (cancellation_token is not None and getattr(cancellation_token, "is_cancelled", False)
+                        and (task is None or not task.cancelling())):
+                    raise ToolDispatchError("Request cancelled — the call did not run.") from None
+                raise
             # As the loop's own calls do right before they start: a hook that waited for a person returns on the
             # cancel, and the call must not run then.
             if cancellation_token is not None and getattr(cancellation_token, "is_cancelled", False):
@@ -381,6 +396,13 @@ class UsableToolsMixin:
                 result = await hooks.execute_post_tool_hooks(
                     tool_call, result, step=0, request_id=request_id or "", session_id=session_id or "",
                     cancellation_token=cancellation_token, started_at=started_at, finished_at=finished_at)
+            except asyncio.CancelledError:
+                task = asyncio.current_task()
+                if (cancellation_token is not None and getattr(cancellation_token, "is_cancelled", False)
+                        and (task is None or not task.cancelling())):
+                    logger.info("post_tool_call hooks cancelled for %s; keeping tool result", tool_name)
+                else:
+                    raise
             except Exception:
                 # The call ran; raising now would report a done job as failed.
                 logger.exception("post_tool_call hooks failed for %s; the result stays as "

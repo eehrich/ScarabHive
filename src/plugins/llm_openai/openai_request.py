@@ -40,9 +40,13 @@ class OpenAIRequestMixin:
         return body
 
     def _wire_messages(self: "OpenAIAsyncClient", messages: list[ChatMessage]) -> list[dict[str, Any]]:
+        from agent_system.utils.multimodal_tool_content import check_vision_support
+        from plugins.llm_common.api_keys import shown_url
+
         out: list[dict[str, Any]] = []
         injections = openai_utils.ToolRunInjections()
-        takes = {"allow_audio": self._takes_audio, "limits": self._media_limits}
+        allow_image = check_vision_support(self.capabilities) if self.capabilities is not None else True
+        takes = {"allow_image": allow_image, "allow_audio": self._takes_audio, "limits": self._media_limits}
         for message in messages:
             wire, shown = message.model_dump(exclude_none=True, mode="json"), None
             if isinstance(wire.get("content"), list):
@@ -65,7 +69,7 @@ class OpenAIRequestMixin:
         injections.flush(out)
         # OpenAI knows the role; an entry for another endpoint can lower it.
         place_developer_notes(out, getattr(self.capabilities, "developer_role", None), default=DEVELOPER,
-                              route=f"the endpoint at {self._base_url or 'api.openai.com'}")
+                              route=f"the endpoint at {shown_url(self._base_url) if self._base_url else 'api.openai.com'}")
         for wire in out:
             own_tool_call_signatures_only(wire, wire, self.model)  # reads reasoning_model, which goes next
             for name in [name for name in wire if name not in openai_utils.CHAT_MESSAGE_FIELDS]:

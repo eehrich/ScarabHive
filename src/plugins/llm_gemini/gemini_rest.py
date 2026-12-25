@@ -16,7 +16,8 @@ def targets_google(base_url: Optional[str]) -> bool:
     return url.scheme == "https" and url.hostname == "generativelanguage.googleapis.com"
 
 
-def resolve_gemini_key(api_key: Optional[str], base_url: Optional[str], provider: str) -> tuple[str, str]:
+def resolve_gemini_key(api_key: Optional[str], base_url: Optional[str], provider: str,
+                       *, allow_vertex_adc: bool = False) -> tuple[str, str]:
     """``(key, endpoint)`` of a model entry; a key from the environment goes to Google only."""
     endpoint = ((base_url or "").strip() or DEFAULT_BASE_URL).rstrip("/")
     if key := clean_key(api_key, f"api_key of the model entry (provider={provider})"):
@@ -29,6 +30,9 @@ def resolve_gemini_key(api_key: Optional[str], base_url: Optional[str], provider
     for variable in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
         if key := clean_key(os.getenv(variable), variable):
             return key, endpoint
+    if allow_vertex_adc and not (base_url or "").strip() and (
+            os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").strip().lower() in ("1", "true")):
+        return "", endpoint
     raise ValueError(f"GEMINI_API_KEY or GOOGLE_API_KEY is required when provider={provider}")
 
 

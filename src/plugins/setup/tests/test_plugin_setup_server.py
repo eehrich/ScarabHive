@@ -874,3 +874,37 @@ class TestTheRealConfiguration:
         policy = PluginEndpointSecurityEnforcer(config.auth).get_plugin_policy("setup", path)
 
         assert policy["min_role"] == "admin", policy
+
+
+async def test_reload_config_updates_running_config_and_probe_chat_uses_it(server, config, monkeypatch):
+    """After reload_config (e.g. /admin/reload-config), probe_chat validates profiles against the live config."""
+    from agent_system.config.models import LLMModelConfig, LLMProfile
+
+    new_models = dict(config.llm_system.models)
+    new_models["reloaded-model"] = LLMModelConfig(provider="openai", model="gpt-reloaded", api_key="k")
+    new_profiles = dict(config.llm_system.profiles)
+    new_profiles["reloaded-profile"] = LLMProfile(model_ref="reloaded-model")
+    fresh = config.model_copy(update={
+        "llm_system": config.llm_system.model_copy(update={"models": new_models, "profiles": new_profiles}),
+    })
+
+    seen = []
+
+    async def fake_probe(start_cfg, profile=None, llm_config=None):
+        seen.append((start_cfg, profile, llm_config))
+        return {"ok": True, "agent": None, "profile": profile, "model": "gpt-reloaded"}
+
+    monkeypatch.setattr(module, "probe_chat", fake_probe)
+
+    # Before reload_config, the new profile is rejected
+    before = await server.call_with_status("setup_probe_chat", {**AT_THE_MACHINE, "profile": "reloaded-profile"})
+    assert before["status"] == "error" and "no LLM profile named" in before["error"]
+
+    # After reload_config, probe_chat accepts the new profile and passes fresh as llm_config
+    changed = server.reload_config(ToolServerConfig(type="setup", enabled=True), system_config=fresh)
+    assert changed == {"running_config": "updated"}
+    assert server.system_config is config  # start-only config stays intact
+
+    after = await server.call_with_status("setup_probe_chat", {**AT_THE_MACHINE, "profile": "reloaded-profile"})
+    assert after["status"] == "success" and after["ok"] is True
+    assert seen == [(config, "reloaded-profile", fresh)]

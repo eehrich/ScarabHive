@@ -60,3 +60,31 @@ def test_no_key_is_no_batch_backend(monkeypatch, caplog):
     monkeypatch.delenv("GEMINI_API_KEY")
     assert provider.make_batch_backend(_entry()) is None
     assert "GEMINI_API_KEY or GOOGLE_API_KEY is required" in caplog.text
+
+
+def test_gemini_sdk_allows_vertex_adc_without_api_key(monkeypatch):
+    from types import SimpleNamespace
+    from plugins.llm_gemini import gemini_sdk_client, gemini_sdk_common
+
+    seen = {}
+
+    def fake_http_options(**kwargs):
+        seen["http_options"] = kwargs
+        return kwargs
+
+    def fake_client(**kwargs):
+        seen["client"] = kwargs
+        return SimpleNamespace(**kwargs)
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", " true ")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "demo-proj")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-central1")
+    monkeypatch.setattr(gemini_sdk_common, "types", SimpleNamespace(HttpOptions=fake_http_options))
+    monkeypatch.setattr(gemini_sdk_client, "genai", SimpleNamespace(Client=fake_client))
+    client = provider.build_gemini_sdk(_entry("gemini_sdk"))
+    assert client.api_key == ""
+    _ = client._client
+    assert seen["client"]["api_key"] is None
+    assert seen["http_options"]["base_url"] is None

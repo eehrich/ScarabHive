@@ -42,7 +42,7 @@ class GeminiSDKClient(GeminiChat):
     def _client(self):
         """The SDK client, built on first use."""
         if self._sdk_client is None:
-            self._sdk_client = genai.Client(api_key=self.api_key,
+            self._sdk_client = genai.Client(api_key=self.api_key or None,
                                             http_options=sdk_options(self.base_url, self.verify))
         return self._sdk_client
 

@@ -33,7 +33,7 @@ def sdk_options(base_url: Optional[str], ssl_verify: Any = True, **more: Any) ->
     """The SDK's ``HttpOptions``, *more* of them included, for a model entry's *base_url*, whose last part
     names the API version."""
     endpoint, version = (base_url or DEFAULT_BASE_URL).rstrip("/"), None
-    if endpoint == DEFAULT_BASE_URL and os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "").lower() in ("true", "1"):
+    if endpoint == DEFAULT_BASE_URL and os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "").strip().lower() in ("true", "1"):
         endpoint = None  # Vertex has a host of its own, which the SDK knows
     elif versioned := re.fullmatch(r"(.+)/(v\d\w*)", endpoint):
         endpoint, version = versioned.groups()

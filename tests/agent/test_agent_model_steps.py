@@ -172,3 +172,53 @@ async def test_steps_handed_over_after_the_call_ended_are_not_kept(monkeypatch):
     await asyncio.wait_for(handed.wait(), 5)
     assert took == [], "steps handed over after the call ended were taken in"
     assert told == [False], "the model takes them for part of the history"
+
+
+async def test_model_steps_retry_stops_when_pre_llm_hook_ends_step(monkeypatch):
+    """When a model fails after recording tool steps and a pre-LLM hook ends the retry step (st.end),
+    _call_step_llm must return immediately instead of calling the fallback LLM."""
+    from agent_system.llm.models import LLMServerError
+    from agent_system.servers.agent.mixins.llm_loop.state import StepEnd
+
+    agent = _agent()
+    fallback_calls: list[Any] = []
+
+    class _FailingCli(_Cli):
+        async def chat_tools(self, messages, tools, **kwargs):
+            take = current_model_steps.get()
+            if take is not None:
+                take(_pair("cli_fail"))
+            raise LLMServerError("upstream failed", provider="test", model="cli")
+
+    class _FallbackLlm:
+        model = "test/fallback"
+
+        def supports_streaming(self):
+            return False
+
+        async def chat_tools(self, messages, tools, **kwargs):
+            fallback_calls.append(messages)
+            return {"assistant": {"role": "assistant", "content": "should not run"}}
+
+    agent.llm = _FailingCli()
+    monkeypatch.setattr(agent, "_take_fallback", lambda run, st: ("fb", _FallbackLlm()))
+    monkeypatch.setattr(agent, "_switch_to_fallback",
+                        lambda run, st, profile, client, swap_base=False: setattr(st, "current_llm", client))
+
+    hook_runs = []
+    real_pre_hooks = agent._run_pre_llm_hooks
+
+    async def stop_on_retry(run, st):
+        hook_runs.append(st.current_llm.model)
+        if st.current_llm.model == "test/fallback":
+            st.end = StepEnd.RUN
+            yield {"type": "error", "message": "stopped by hook"}
+            return
+        async for ev in real_pre_hooks(run, st):
+            yield ev
+
+    monkeypatch.setattr(agent, "_run_pre_llm_hooks", stop_on_retry)
+    events = [ev async for ev in agent.run_events("go", session_id="sess-stop-retry")]
+    assert "test/fallback" in hook_runs
+    assert fallback_calls == [], "fallback LLM ran even though _run_pre_llm_hooks ended the step"
+    assert any(ev.get("type") == "error" and ev.get("message") == "stopped by hook" for ev in events)

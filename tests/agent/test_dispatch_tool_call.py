@@ -500,7 +500,58 @@ class TestAnAgentByItsBareName:
         """One without a schema of its own (a state machine): its tool carries its name."""
         registry = ToolServerRegistry()
         plain = real_agent("plain", registry, _Model(), [], [])
+        plain._tool_visible = True
         registry.register("plain", plain)
         for blocked, denied in ((["plain/plain"], True), (["plain/plain_execute_task"], False)):
             agent = real_agent("boss", registry, _Model(), ["plain/*"], blocked)
             assert bool(agent.tool_dispatch_denial("plain", "plain")) is denied
+
+    async def test_hidden_agent_visibility_is_refused_by_dispatch(self, integration):
+        """An agent with visibility ui/private (_tool_visible=False) is refused even under tools.allowed=['*']."""
+        from plugins.basic_agent.server import BasicAgent
+
+        registry = ToolServerRegistry()
+        hidden = real_agent("hidden", registry, _Model(), [], [], cls=BasicAgent)
+        assert hidden._tool_visible is False
+        registry.register("hidden", hidden)
+        boss = real_agent("boss", registry, _Model(), ["*"], [])
+        assert boss.tool_dispatch_denial("hidden_execute_task", "hidden") is not None
+        assert boss.tool_dispatch_denial("hidden", "hidden") is not None
+        for name in ("hidden", "hidden_execute_task"):
+            with pytest.raises(ToolDispatchError, match="visibility restricted"):
+                await boss.dispatch_tool_call(name, {"task": "go"})
+        assert hidden.llm.requests == []
+
+    async def test_dispatch_hook_cancelled_error_from_token_is_handled(self, boss, monkeypatch):
+        """A pre_tool_call or post_tool_call hook raising CancelledError from our token does not crash dispatch."""
+        import asyncio
+        from agent_system.core.cancellation import CancellationToken
+
+        agent, helper_model = boss(["helper/*"])
+        token = CancellationToken("run")
+
+        async def pre_cancel(tool_call, **_context):
+            token.cancel()
+            raise asyncio.CancelledError()
+
+        monkeypatch.setattr(agent._hook_manager, "wants_hooks", lambda _kind: True)
+        monkeypatch.setattr(agent._hook_manager, "execute_pre_tool_hooks", pre_cancel)
+        with pytest.raises(ToolDispatchError, match="Request cancelled"):
+            await agent.dispatch_tool_call("helper_execute_task", {"task": "go"},
+                                           hook_source="tool_script", cancellation_token=token)
+        assert helper_model.requests == []
+
+        token2 = CancellationToken("run2")
+
+        async def pre_ok(tool_call, **_context):
+            return tool_call["arguments"], None
+
+        async def post_cancel(tool_call, result, **_context):
+            token2.cancel()
+            raise asyncio.CancelledError()
+
+        monkeypatch.setattr(agent._hook_manager, "execute_pre_tool_hooks", pre_ok)
+        monkeypatch.setattr(agent._hook_manager, "execute_post_tool_hooks", post_cancel)
+        result = await agent.dispatch_tool_call("helper_execute_task", {"task": "go"},
+                                                hook_source="tool_script", cancellation_token=token2)
+        assert isinstance(result, dict) and len(helper_model.requests) == 1

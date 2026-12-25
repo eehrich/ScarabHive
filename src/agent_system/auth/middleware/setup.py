@@ -16,7 +16,7 @@ from agent_system.auth.middleware.rate_limit import RateLimitMiddleware
 from agent_system.auth.middleware.session_renewal import SessionRenewalMiddleware
 
 if TYPE_CHECKING:
-    from agent_system.config import AuthConfig
+    from agent_system.config.models.auth import AuthConfig
 
 logger = logging.getLogger(__name__)
 

@@ -117,7 +117,7 @@ def load_settings(config_path: Optional[str] = None, *, reload: bool = False,
     cfg_path = _checked_master(config_path, required=reload)
     environ = None
     if reload:
-        environ = {**os.environ, **environment_at_restart(str(cfg_path), strict=True)}
+        environ = {**os.environ, **environment_at_restart(str(cfg_path), remember=False, strict=True)}
     else:
         # before the ${VAR} expansion, which takes the credentials from the environment
         for secrets_path in secrets_files(cfg_path):
@@ -135,9 +135,10 @@ def load_settings(config_path: Optional[str] = None, *, reload: bool = False,
 
     cfg = _validated(data, cfg_path, skipped)
     if environ is not None:
+        secrets_files(cfg_path, remember=True)
         _take_over_secrets(environ)
-    environment.user_store = cfg.auth.database_path
-    if not reload:  # both wait for the restart; until then the running archive's path is the private one
+    if not reload:  # all wait for the restart; until then the running paths stay the private ones
+        environment.user_store = cfg.auth.database_path
         environment.session_archive = str(cfg.session_archive.archive_path or "")
         process_limits.use_loaded(cfg.processes.memory_limit_gb)
     return cfg

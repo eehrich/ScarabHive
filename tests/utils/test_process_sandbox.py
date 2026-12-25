@@ -911,6 +911,23 @@ class TestPrivatePlacesAreHidden:
         kept = {params[name] for name in params if name.startswith("PRIVATE_ANCESTOR_") and name in profile[fixed:]}
         assert {str(places["install"] / "config"), str(data), str(places["install"])} <= kept
 
+    def test_seatbelt_pins_symlinks_on_the_way_to_private_places(self, places, tmp_path, monkeypatch):
+        from agent_system.utils import path_sandbox
+
+        hop = places["install"] / "data_link"
+        monkeypatch.setattr(path_sandbox, "links_on", lambda p: [hop] if "sessions" in str(p) else [])
+        monkeypatch.setattr(sandbox_seatbelt, "_kernel_path", lambda p: str(p))
+        monkeypatch.setattr(sandbox_seatbelt, "_case_sensitive_ancestor", lambda p: None)
+        argv = list(sandbox_seatbelt._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(
+            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path / "ws"), CMD, None, {}).argv)
+        profile = argv[argv.index("-p") + 1]
+        deny = profile.index("(deny file-read* file-write*")
+        fixed = profile.index("(deny file-write*\n", deny)
+        params = {argv[i + 1].split("=", 1)[0]: argv[i + 1].split("=", 1)[1]
+                  for i, a in enumerate(argv) if a == "-D"}
+        kept = {params[name] for name in params if name.startswith("PRIVATE_ANCESTOR_") and name in profile[fixed:]}
+        assert str(hop) in kept
+
 
 class TestAMaskCannotBeSlippedOff:
     """The masks go by path, computed for each command: a command that moves the folder above a private place, or

@@ -1680,3 +1680,52 @@ async def test_client_passes_media_and_sanitizes_pre_request_notice(instance):
     assert [m["kind"] for m in params["_media"]] == ["image", "audio"]
     # Pre-request debugger notice replaces raw base64 with a size placeholder.
     assert seen_pre[0]["payload"]["_media"][0]["data"].endswith("b64 chars>")
+
+
+async def test_close_awaits_last_words_before_recording_steps(instance):
+    """When a run is cancelled mid-flight and stopped twice, _ModelCall._close awaits last_words()
+    before calling _steps_written() so tool steps flushed during cancellation are captured in history."""
+    from agent_system.core.cancellation import CancellationToken
+    from agent_system.core.request_context import current_model_steps
+
+    started = asyncio.Event()
+    cancel_entered = asyncio.Event()
+    release_cancel = asyncio.Event()
+    steps_ref = []
+
+    server = instance(done("unused"))
+
+    async def hanging_run(params):
+        steps_ref.append(params["_steps"])
+        params["_on_started"]("r-cancel")
+        started.set()
+        await asyncio.Event().wait()
+
+    async def cancel_run(params):
+        cancel_entered.set()
+        await release_cancel.wait()
+        steps_ref[0].append({"name": "files_read", "arguments": {"path": "a.txt"}, "text": "hello", "media": []})
+        return {"status": "success", "run_id": "r-cancel", "state": "cancelled"}
+
+    server.cc_run_task = hanging_run
+    server.cc_cancel_run = cancel_run
+
+    recorded = []
+    tok = CancellationToken("cancel-steps")
+    step_tok = current_model_steps.set(lambda msgs: (recorded.extend(msgs), True)[1])
+    try:
+        task = asyncio.create_task(client().chat_tools(MESSAGES, [], cancellation_token=tok))
+        await asyncio.wait_for(started.wait(), 5)
+        tok.cancel()
+        await asyncio.wait_for(cancel_entered.wait(), 5)
+        # Second cancel interrupts _stop's await; _close must await last_words() before _steps_written().
+        task.cancel()
+        await asyncio.sleep(0.02)
+        release_cancel.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+    finally:
+        current_model_steps.reset(step_tok)
+
+    assert len(recorded) == 2 and [m.role for m in recorded] == ["assistant", "tool"]
+    assert recorded[1].name == "files_read"

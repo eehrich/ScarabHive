@@ -203,3 +203,19 @@ async def test_the_one_chunk_of_a_batch_answer_carries_its_usage_and_ending():
     answer = {"assistant": {"content": "cut"}, "usage": USAGE, "finish_reason": "length"}
     client, _ = make_client(answer, fallback=False)
     assert [chunk async for chunk in client.chat_tools_streaming(MESSAGES, [])] == [{"type": "final", **answer}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload,match", [
+    ({"assistant": {"role": "assistant", "content": ""}, "finish_reason": "content_filter",
+      "refusal": "unsafe"}, "content filter"),
+    ({"assistant": {"role": "assistant", "content": "", "error": {"type": "upstream", "message": "bad upstream"}},
+      "finish_reason": "error"}, "bad upstream"),
+    ({"assistant": {"role": "assistant", "content": ""}, "finish_reason": "length"}, "no text before the end"),
+])
+async def test_batch_chat_raises_on_error_content_filter_and_empty_length(payload, match):
+    from agent_system.llm.models import LLMServerError
+
+    client, _ = make_client(payload, fallback=False)
+    with pytest.raises(LLMServerError, match=match):
+        await client.chat(MESSAGES)

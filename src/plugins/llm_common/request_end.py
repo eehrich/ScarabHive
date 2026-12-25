@@ -11,6 +11,8 @@ import logging
 import time
 from typing import Any, Callable, Optional
 
+from .api_keys import shown_url
+
 __all__ = ["RequestReport", "ending_error"]
 
 logger = logging.getLogger(__name__)
@@ -68,7 +70,7 @@ class RequestReport:
                 **(self._extra() if self._extra else {})}
 
     async def start(self, url: str, payload: Any) -> None:
-        self.url = url
+        self.url = shown_url(url)
         self._started_at = time.time()
         await self.client._notify_pre_request({**self._info(), "payload": payload})
 

@@ -67,6 +67,138 @@ _LINK_TAGS = frozenset(getattr(stat, name) for name in ("IO_REPARSE_TAG_SYMLINK"
                        if hasattr(stat, name))
 
 
+#: First-observed canonical target for each configured private path. If a symlink along a private
+#: path is later replaced (e.g. ``rm data && mkdir data``), the original real target stays private.
+_first_files: dict[str, str] = {}
+_first_folders: dict[str, str] = {}
+_first_secret_links: dict[str, tuple[str, ...]] = {}
+
+
+def _clear_windows_readonly(path: str) -> None:
+    """Clear FILE_ATTRIBUTE_READONLY on *path* itself without following reparse points (Windows)."""
+    if os.name != "nt":
+        return
+    import ctypes
+    k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    attrs = k32.GetFileAttributesW(path)
+    if attrs != 0xFFFFFFFF and (attrs & 0x1):
+        k32.SetFileAttributesW(path, attrs & ~0x1)
+
+
+def _verbatim_path(path: Path | str) -> str:
+    text = os.path.abspath(str(path))
+    if os.name != "nt" or text.startswith("\\\\?\\"):
+        return text
+    return f"\\\\?\\UNC{text[1:]}" if text.startswith("\\\\") else f"\\\\?\\{text}"
+
+
+def _remove_link(path: str) -> None:
+    """Remove a symlink or NTFS junction without following it or descending into its target."""
+    if os.name != "nt":
+        os.unlink(path)
+        return
+    try:
+        os.rmdir(path)
+    except (NotADirectoryError, PermissionError, OSError):
+        _clear_windows_readonly(path)
+        try:
+            os.rmdir(path)
+        except OSError:
+            os.unlink(path)
+
+
+def remove_tree_no_follow(path: Path | str, *, ignore_errors: bool = False) -> None:
+    """Delete *path* and everything inside it without ever following symlinks or NTFS junctions.
+
+    Safe across Python 3.11+ on Windows (where ``shutil.rmtree`` followed directory junctions) and
+    handles read-only files/junctions and long paths (``\\\\?\\``).
+    """
+    target = _verbatim_path(path)
+
+    def _run(fn, arg: str) -> None:
+        try:
+            fn(arg)
+        except FileNotFoundError:
+            return
+        except OSError:
+            if ignore_errors:
+                return
+            raise
+
+    def _make_parent_writable(child_path: str) -> None:
+        parent = os.path.dirname(child_path)
+        if parent and _within(os.path.normcase(parent), os.path.normcase(target)):
+            os.chmod(parent, 0o700)
+
+    def _unlink_file(file_path: str) -> None:
+        try:
+            os.unlink(file_path)
+        except PermissionError:
+            if os.name == "nt":
+                _clear_windows_readonly(file_path)
+            else:
+                _make_parent_writable(file_path)
+            os.unlink(file_path)
+
+    def _rmdir(dir_path: str) -> None:
+        try:
+            os.rmdir(dir_path)
+        except PermissionError:
+            if os.name == "nt":
+                _clear_windows_readonly(dir_path)
+            else:
+                _make_parent_writable(dir_path)
+            os.rmdir(dir_path)
+
+    if not os.path.lexists(target):
+        return
+    if is_link(target):
+        _run(_remove_link, target)
+        return
+    if not os.path.isdir(target):
+        _run(_unlink_file, target)
+        return
+
+    stack: list[tuple[str, bool]] = [(target, False)]
+    while stack:
+        current, ready = stack.pop()
+        if ready:
+            _run(_rmdir, current)
+            continue
+        try:
+            with os.scandir(current) as it:
+                entries = list(it)
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            if os.name != "nt":
+                try:
+                    os.chmod(current, 0o700)
+                    with os.scandir(current) as it:
+                        entries = list(it)
+                except OSError:
+                    if ignore_errors:
+                        continue
+                    raise
+            else:
+                if ignore_errors:
+                    continue
+                raise
+        except OSError:
+            if ignore_errors:
+                continue
+            raise
+        stack.append((current, True))
+        for entry in entries:
+            entry_path = entry.path
+            if is_link(entry):
+                _run(_remove_link, entry_path)
+            elif entry.is_dir(follow_symlinks=False):
+                stack.append((entry_path, False))
+            else:
+                _run(_unlink_file, entry_path)
+
+
 def is_link(path: Path | str | os.DirEntry[str]) -> bool:
     """Whether ``path`` itself is a symlink or a junction; False when it is not there."""
     try:  # Windows answers for an entry of a listing from the listing
@@ -229,6 +361,48 @@ def _parsed_places(text: str) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     return tuple(map(Path, folders)), tuple(map(Path, files))
 
 
+def _user_stores(users_db: Path | None = None) -> tuple[Path, ...]:
+    """The configured user store plus any canonical path latched when the store was opened."""
+    from agent_system.auth import database
+
+    primary = private_places()[1] if users_db is None else users_db
+    extra = getattr(database._db, "_canonical_path", None) if database._db is not None else None
+    if extra is not None and str(extra) != str(primary):
+        return (primary, Path(extra))
+    return (primary,)
+
+
+def _latched_folder(place: Path) -> tuple[str, ...]:
+    canon = _canonical(place)
+    if not canon:
+        return ()
+    first = _first_folders.setdefault(str(place), canon)
+    return (canon,) if first == canon else (canon, first)
+
+
+def _latched_file(place: Path) -> tuple[str, ...]:
+    canon = _canonical(place)
+    if not canon:
+        return ()
+    first = _first_files.setdefault(str(place), canon)
+    return (canon,) if first == canon else (canon, first)
+
+
+def _latched_secret_links(secrets: Path) -> tuple[str, ...]:
+    key = str(secrets)
+    prior = list(_first_secret_links.get(key, ()))
+    current: list[str] = []
+    for name in _names_in(secrets):
+        entry = secrets / name
+        if credential_name(name) and is_link(entry):
+            if canon := _canonical(entry):
+                current.append(canon)
+    merged = tuple(dict.fromkeys((*prior, *current)))
+    if merged or key in _first_secret_links:
+        _first_secret_links[key] = merged
+    return merged
+
+
 def private_names() -> frozenset[str]:
     """The names the private places go by, as configured and as resolved, for might_be_private: worked out once per
     state of the settings they come from, and read once per walk -- looking whether those changed costs more than
@@ -236,31 +410,66 @@ def private_names() -> frozenset[str]:
     from agent_system.auth import database
     from agent_system.config import environment
 
-    return _names_for((PROJECT_ROOT, str(data_path()), os.environ.get("AGENT_SESSION_STORAGE_PATH"),
+    base = _names_for((PROJECT_ROOT, str(data_path()), os.environ.get("AGENT_SESSION_STORAGE_PATH"),
                        os.environ.get("CODING_CLI_DATA_ROOT"), os.environ.get(HANDED_ON_ENV),
-                       getattr(database._db, "db_path", None), environment.user_store, environment.session_archive,
+                       getattr(database._db, "db_path", None), getattr(database._db, "_canonical_path", None),
+                       environment.user_store, environment.session_archive,
                        tuple(environment._named_files), tuple(environment._other_files)))
+    secrets, users_db, folders = private_places()
+    latched: list[str] = []
+    for place in (secrets, *folders):
+        if target := _first_folders.get(str(place)):
+            latched.append(os.path.basename(target).lower())
+    for place in (*_user_stores(users_db), *private_files()):
+        if target := _first_files.get(str(place)):
+            latched.append(os.path.basename(target).lower())
+            for suffix in _DB_COMPANIONS:
+                latched.append(os.path.basename(target + suffix).lower())
+    for target in _latched_secret_links(secrets):
+        latched.append(os.path.basename(target).lower())
+    return base | frozenset(latched) if latched else base
 
 
 @functools.lru_cache(maxsize=8)
 def _names_for(settings: tuple[object, ...]) -> frozenset[str]:
     _, users_db, folders = private_places()
-    places = [str(place) for place in (*folders, *private_files(), users_db)]
-    stores = [str(users_db), _canonical(users_db) or str(users_db)]  # one auth keeps under a name of its own
+    stores_list = list(_user_stores())
+    places = [str(place) for place in (*folders, *private_files(), *stores_list)]
+    stores = [s for u in stores_list for s in (str(u), _canonical(u) or str(u))]  # one auth keeps under a name of its own
     return frozenset(os.path.basename(p).lower() for p in (
         *places, *(_canonical(p) or p for p in places), *(s + suffix for s in stores for suffix in _DB_COMPANIONS)))
 
 
 def _private_files() -> tuple[str, ...]:
-    """private_files, canonical."""
-    return tuple(c for c in (_canonical(f) for f in private_files()) if c)
+    """private_files, canonical (including first-observed symlink targets)."""
+    secrets = private_places()[0]
+    found: list[str] = []
+    for f in private_files():
+        found.extend(_latched_file(f))
+    found.extend(_latched_secret_links(secrets))
+    return tuple(dict.fromkeys(found))
+
+
+def _private_user_stores() -> tuple[str, ...]:
+    found: list[str] = []
+    for store in _user_stores():
+        found.extend(_latched_file(store))
+    return tuple(dict.fromkeys(found))
 
 
 def _private_places() -> tuple[str, str, tuple[str, ...]]:
-    """private_places, canonical."""
+    """private_places, canonical (including first-observed canonical targets if a symlink was replaced)."""
     secrets, users_db, folders = private_places()
-    return (_canonical(secrets) or "", _canonical(users_db) or "",
-            tuple(c for c in (_canonical(f) for f in folders) if c))
+    secret_targets = _latched_folder(secrets)
+    canon_secrets = secret_targets[0] if secret_targets else ""
+    canon_users = (_latched_file(users_db) or ("",))[0]
+    all_folders: list[str] = []
+    if len(secret_targets) > 1:
+        # Replaced secrets directory: protect the original canonical folder wholesale.
+        all_folders.extend(secret_targets[1:])
+    for f in folders:
+        all_folders.extend(_latched_folder(f))
+    return canon_secrets, canon_users, tuple(dict.fromkeys(all_folders))
 
 
 def private_folders() -> tuple[str, ...]:
@@ -303,13 +512,14 @@ def is_secret(path: Path | str) -> bool:
     parts = below.split(os.sep)
     first = 1 if os.name == "nt" else len(parts) - 1
     parent, name = os.path.split(drive + os.sep.join([*parts[:first], *map(_bare, parts[first:])]))
-    secrets, users_db, folders = _private_places()
-    secrets, users_db, folders = _folded(secrets), _folded(users_db), tuple(map(_folded, folders))
+    secrets, _, folders = _private_places()
+    secrets, folders = _folded(secrets), tuple(map(_folded, folders))
+    user_stores = tuple(map(_folded, _private_user_stores()))
     cleaned = os.path.join(parent, name)
     return ((parent == secrets and credential_name(name))
             or (_installation_env(name) and parent == _folded(_canonical(PROJECT_ROOT) or "")
                 and not os.path.isdir(cleaned))  # a virtual environment may be called .env
-            or any(cleaned == users_db + suffix for suffix in _DB_COMPANIONS)
+            or any(cleaned == store + suffix for store in user_stores for suffix in _DB_COMPANIONS)
             or any(cleaned == file or (parent == os.path.dirname(file) and _copy_of(name, os.path.basename(file)))
                    for file in map(_folded, _private_files()))
             or any(_within(cleaned, folder) for folder in folders))
@@ -321,9 +531,10 @@ def holds_secrets(directory: Path | str) -> bool:
     full = _canonical(directory)
     if full is None:
         return False
-    secrets, users_db, folders = _private_places()
+    secrets, _, folders = _private_places()
+    user_stores = _private_user_stores()
     return any(_within(_folded(place), _folded(full))
-               for place in (secrets, os.path.dirname(users_db), *folders,
+               for place in (secrets, *(os.path.dirname(s) for s in user_stores), *folders,
                              *(os.path.dirname(file) for file in _private_files())))
 
 

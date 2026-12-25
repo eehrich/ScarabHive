@@ -29,8 +29,10 @@ from .places import is_git_dir
 #: as far as ``git status`` would.
 _HARMLESS = re.compile(
     r"core\.(autocrlf|eol|safecrlf|symlinks|filemode|ignorecase|precomposeunicode|protectntfs|protecthfs|trustctime"
-    r"|checkstat|bigfilethreshold|sparsecheckout|sparsecheckoutcone|excludesfile|attributesfile|longpaths"
+    r"|checkstat|bigfilethreshold|sparsecheckout|sparsecheckoutcone|longpaths"
     r"|checkroundtripencoding|untrackedcache|fscache|preloadindex)|index\..*")
+#: Path settings taken over only from the user's or system's config, never from the repository's own config.
+_USER_PATHS = frozenset({"core.excludesfile", "core.attributesfile"})
 #: What only the repository can say of itself.
 _FORMAT = re.compile(r"core\.repositoryformatversion|extensions\.objectformat")
 _FILTER = re.compile(r"filter\.(.*)\.(clean|smudge|process)", re.S)
@@ -155,6 +157,7 @@ class ReadOnlyView:
         self.top, self._run = top, run
         self._asked: dict[Path, bool] = {}
         real, self._common = git_directories(top)
+        safe_git.check_repo_config_includes(top, git_dir=real, common_dir=self._common)
         self.index = real / "index"
         # LANGUAGE: its warnings are read (``work_tree.status``).
         self._real = safe_git.environment(base, **safe_git.LOCAL, LANGUAGE="C", GIT_LITERAL_PATHSPECS="1",
@@ -162,8 +165,18 @@ class ReadOnlyView:
         head = self._ask(self._real, "rev-parse", "-q", "--verify", "HEAD", ok=(0, 1)).stdout
         #: The commit checked out; None before the first one.
         self.head = head.decode().strip() or None
-        self._settings = safe_git.parse_settings(text(self._ask(
-            self._real, *safe_git.LIST_SETTINGS, limit=safe_git.MOST_SETTINGS).stdout))
+        no_includes = safe_git.parse_settings(text(self._ask(
+            self._real, *safe_git.LIST_SETTINGS_NO_INCLUDES, limit=safe_git.MOST_SETTINGS).stdout))
+        if remote_inc := safe_git.remote_include_paths(no_includes, top):
+            raise GitRefused(f"{top} includes a config on another machine: {', '.join(remote_inc.values())}")
+        self._settings = (
+            safe_git.parse_settings(text(self._ask(
+                self._real, *safe_git.LIST_SETTINGS, limit=safe_git.MOST_SETTINGS).stdout))
+            if safe_git.has_includes(no_includes) else no_includes
+        )
+        for setting in self._settings:
+            if setting.is_the_repositorys and setting.key in _USER_PATHS and setting.value:
+                _here(top, setting.value, top)
 
         (place / "refs").mkdir(parents=True)
         (place / "info").mkdir()
@@ -176,7 +189,9 @@ class ReadOnlyView:
                 shutil.copyfile(rules, place / name)
         (place / "config").write_bytes(b"".join(
             _config_line(s) for s in self._settings
-            if _HARMLESS.fullmatch(s.key) or (s.is_the_repositorys and _FORMAT.fullmatch(s.key))))
+            if _HARMLESS.fullmatch(s.key)
+            or (not s.is_the_repositorys and s.key in _USER_PATHS)
+            or (s.is_the_repositorys and _FORMAT.fullmatch(s.key))))
         (place / "none").touch()
         self._env = self._real | {
             "GIT_DIR": str(place), "GIT_INDEX_FILE": str(self.index), "GIT_OBJECT_DIRECTORY": str(self._common / "objects"),
@@ -273,7 +288,12 @@ class ReadOnlyView:
         home = Path(self._real.get("HOME") or Path.home())
         users = Path(self._real.get("XDG_CONFIG_HOME") or home / ".config") / "git" / "attributes"
         if named and named.value:
-            users = home / named.value[2:] if named.value.startswith("~/") else self.top / named.value
+            if named.value.startswith("~/"):
+                users = home / named.value[2:]
+            elif named.is_the_repositorys:
+                users = _here(self.top, named.value, self.top)
+            else:
+                users = self.top / named.value
         systems = None
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             systems = _systems_attributes(self._run)

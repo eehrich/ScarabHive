@@ -105,7 +105,7 @@ class AnthropicAnswer:
             block["thinking"] = (block.get("thinking") or "") + delta["thinking"]
             return [{"type": "thinking_delta", "delta": delta["thinking"]}]
         if kind == "signature_delta":
-            block["signature"] = delta["signature"]
+            block["signature"] = (block.get("signature") or "") + delta["signature"]
         elif kind == "input_json_delta":
             self._inputs[index] = self._inputs.get(index, "") + delta["partial_json"]
         return []

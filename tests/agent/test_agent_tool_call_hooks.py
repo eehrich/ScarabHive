@@ -757,3 +757,33 @@ class TestCallsThatNeverRan:
         assert probe.received == [] and len(audit.pre_calls) == 2, "fixture: the stop came too early or too late"
         assert audit.post_contexts == [], "a call that never ran was logged as one that ran"
         assert [event["type"] for event in events].count("tool_cancelled") == 2
+
+    async def test_truncated_empty_string_arguments_rejected_with_json_parse_error(self):
+        """An empty arguments string (e.g. a stream cut before JSON arrived) is rejected, never run as {}."""
+        empty_call = {"id": "call_cut", "type": "function",
+                      "function": {"name": "probe_echo", "arguments": ""}}
+        probe, model, events = await _run([empty_call])
+        assert probe.received == []
+        assert model.tool_results()[0]["type"] == "JSONParseError"
+        assert any(e.get("type") == "tool_error" for e in events)
+
+    async def test_token_cancelled_error_in_pre_and_post_tool_hooks(self, hooks):
+        """CancelledError raised by a hook on a cancelled token is converted cleanly rather than crashing the step."""
+        def cancel_pre(context):
+            context.cancellation_token.cancel()
+            raise asyncio.CancelledError()
+
+        await hooks("tch.cancel_pre", _Hook(pre=cancel_pre), types=(HookType.PRE_TOOL_CALL,))
+        probe, _, events = await _run([_call("call_1", "one")])
+        assert probe.received == []
+        assert any(e.get("type") == "tool_cancelled" for e in events)
+
+    async def test_token_cancelled_error_in_post_tool_hook_keeps_result(self, hooks):
+        def cancel_post(context):
+            context.cancellation_token.cancel()
+            raise asyncio.CancelledError()
+
+        await hooks("tch.cancel_post", _Hook(post=cancel_post), types=(HookType.POST_TOOL_CALL,))
+        probe, _, events = await _run([_call("call_1", "one")])
+        assert len(probe.received) == 1
+        assert any(e.get("type") == "tool_result" for e in events)

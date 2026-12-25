@@ -185,14 +185,31 @@ async def test_a_session_is_one_runs_whichever_agent_runs_it():
 
 
 async def test_another_agents_writer_is_no_run():
-    """An append or an opening through another agent's tracker is over in a moment, and no reason to refuse a run;
-    nor does a run of another agent keep an opening from reading the session."""
+    """An append or an opening through another agent's tracker is waited for (not refused, and not bypassed),
+    while a run of another agent still lets an opening read/check ownership."""
     one, other = SessionTracker(), SessionTracker()
     assert await one.acquire_session_lock("shared", "write_1", writer=True)
-    assert await other.acquire_session_lock("shared", "run_1", timeout=1.0)
 
+    waiting_run = asyncio.ensure_future(other.acquire_session_lock("shared", "run_1", timeout=2.0))
+    await asyncio.sleep(0.05)
+    assert not waiting_run.done(), "cross-agent run must wait for the writer instead of running concurrently"
     await one.release_session_lock("shared", "write_1")
+    assert await waiting_run is True
+
     assert await one.acquire_session_lock("shared", "open_1", writer=True)
+    await one.release_session_lock("shared", "open_1")
+    await other.release_session_lock("shared", "run_1")
+
+
+async def test_cross_agent_writers_serialize_instead_of_overlapping():
+    one, other = SessionTracker(), SessionTracker()
+    assert await one.acquire_session_lock("shared", "write_1", writer=True)
+    waiting_writer = asyncio.ensure_future(other.acquire_session_lock("shared", "write_2", timeout=2.0, writer=True))
+    await asyncio.sleep(0.05)
+    assert not waiting_writer.done(), "second writer on another agent must wait for the first writer"
+    await one.release_session_lock("shared", "write_1")
+    assert await waiting_writer is True
+    await other.release_session_lock("shared", "write_2")
 
 
 async def test_a_write_over_the_api_is_refused_while_another_agent_runs_the_session():

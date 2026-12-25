@@ -199,11 +199,16 @@ def _seatbelt_privacy(sandbox: "ProcessSandbox") -> tuple[str, list[str]]:
     for i, folder in enumerate(dict.fromkeys(_kernel_path(f) for f in folders)):
         params += ["-D", f"PRIVATE_DIR_{i}={folder}"]
         rules.append(f'    (subpath (param "PRIVATE_DIR_{i}"))')
-    # A rule by path holds only while the path does: renaming config/ or data/ (or any directory above) would carry the
-    # files out from under it (``mv config c2; cat c2/local.env``). So those directories themselves may not be renamed,
-    # removed or changed; creating files in them stays allowed.
-    anchors = (_kernel_path(secrets), *(_kernel_path(store.parent) for store in stores),
-               *(_kernel_path(f) for f in folders))
+    # A rule by path holds only while the path does: renaming config/ or data/ (or any directory or symlink above)
+    # would carry the files out from under it (``mv config c2; cat c2/local.env``). So those directories and any
+    # symlink leading to a private place may not be renamed, removed or changed; creating files in them stays allowed.
+    from .path_sandbox import links_on
+
+    anchors = [_kernel_path(secrets), *(_kernel_path(store.parent) for store in stores),
+               *(_kernel_path(f) for f in folders)]
+    for place in (secrets, *stores, *folders):
+        for link in links_on(place):
+            anchors.append(os.path.join(_kernel_path(link.parent), link.name))
     above = dict.fromkeys(str(p) for anchor in anchors for p in (Path(anchor), *Path(anchor).parents))
     fixed = []
     for i, directory in enumerate(above):

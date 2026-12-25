@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import weakref
 from datetime import datetime, timezone
@@ -66,6 +67,7 @@ class UserDatabase:
     def __init__(self, db_path: Optional[Path] = None):
         """Opens the file ``user_db_path(db_path)`` and creates it, or what it lacks."""
         self.db_path = user_db_path(db_path)
+        self._canonical_path = Path(os.path.realpath(self.db_path))
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
         self._use_wal()

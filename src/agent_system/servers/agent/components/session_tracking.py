@@ -7,6 +7,7 @@ tracker in session_tree.py.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
@@ -19,6 +20,11 @@ from .session_tree import (  # noqa: F401 - public here as before: plugins and t
     _append_watches, _children, _parent_held, _trackers, a_run_has, callers_session, held_below,
     message_waits_for, session_chain, sessions_below, unwatch_appended_sessions, watch_appended_sessions,
 )
+
+
+#: Per-task active opening serials so concurrent open_for_run calls on the same session each read their own token.
+_task_openings: contextvars.ContextVar[Optional[Dict[tuple[int, str], int]]] = contextvars.ContextVar(
+    "_task_openings", default=None)
 
 
 def is_volatile_note(msg: object) -> bool:
@@ -105,8 +111,10 @@ class SessionTracker(SessionLocks):
         self._started: set[str] = set()
         # Sessions that held messages in this process: only such a one is empty on purpose
         self._held: set[str] = set()
-        # When a request last opened a session for a run of its own (mark_opened): a serial number
-        self._openings: Dict[str, int] = {}
+        # Active openings per session (mark_opened): a set of serial tokens so overlapping openings and withdrawals
+        # cannot orphan a session in memory.
+        self._openings: Dict[str, set[int]] = {}
+        self._last_opening: Dict[str, int] = {}
         self._opening_serial = 0
         # Who collects the messages appended to a session (watch_appends): one list per watcher
         self._append_watchers: dict[str, list[list[ChatMessage]]] = {}
@@ -271,6 +279,7 @@ class SessionTracker(SessionLocks):
         self._started.discard(session_id)
         self._held.discard(session_id)
         self._openings.pop(session_id, None)
+        self._last_opening.pop(session_id, None)
         # The sessions of the agents this agent's runs on it called as tools (Agent.tool_session_id) go with it, from
         # whichever agent's tracker, and theirs in turn with them. One whose lock somebody holds goes once that is
         # over: a run that outlived its caller's, or a write that reads the session back to save it.
@@ -283,40 +292,52 @@ class SessionTracker(SessionLocks):
             else:
                 tracker.discard_session(child)
 
-    def mark_opened(self, session_id: str) -> None:
+    def mark_opened(self, session_id: str) -> int:
         """A request opened the session for a run of its own (SessionService.open_for_run) -- also one that left
         the tracker as it was, because a run of this agent had it: that request runs on what the tracker holds
         once its run gets the session lock, so nobody may drop the session from here meanwhile (last_opened)."""
         self._opening_serial += 1
-        self._openings[session_id] = self._opening_serial
+        serial = self._opening_serial
+        self._openings.setdefault(session_id, set()).add(serial)
+        self._last_opening[session_id] = serial
+        cur = dict(_task_openings.get() or {})
+        cur[(id(self), session_id)] = serial
+        _task_openings.set(cur)
+        return serial
 
     def last_opened(self, session_id: str) -> Optional[int]:
-        """The serial number of the session's last opening (mark_opened), None when it was not opened since it
-        came into the tracker. Another number than the one a request saw after its own opening: somebody opened
-        it since."""
-        return self._openings.get(session_id)
+        """The serial number of this task's active opening of *session_id*, or else the session's last opening
+        (mark_opened), None when it was not opened since it came into the tracker."""
+        own = (_task_openings.get() or {}).get((id(self), session_id))
+        if own is not None and own in self._openings.get(session_id, ()):
+            return own
+        return self._last_opening.get(session_id)
 
     def forget_if_untouched(self, session_id: str, opening: Optional[int], holder: Optional[str] = None) -> bool:
         """Drop a stored session once its run is settled (discard_session); the next run reads it from disk. True
         when it went.
 
-        Not one another request of this process has opened since ``opening`` (what last_opened said after the
-        caller's own opening, or before its run), even if that run has not begun: it will run on what the tracker
-        holds (open_for_run), and on an empty one its save would replace the conversation. Nor one another run has
-        right now (its lock; ``holder``: the caller's own request id, whose lock does not count)."""
+        Not one another request of this process still has open (mark_opened), even if that run has not begun: it
+        will run on what the tracker holds (open_for_run), and on an empty one its save would replace the
+        conversation. Nor one another run has right now (its lock; ``holder``: the caller's own request id, whose
+        lock does not count)."""
+        active = self._openings.get(session_id)
+        if opening is not None and active is not None:
+            active.discard(opening)
+            if not active:
+                self._openings.pop(session_id, None)
         locked, owner = self.check_session_locked(session_id)
-        if self.last_opened(session_id) != opening or (locked and owner != holder):
+        if self._openings.get(session_id) or (locked and owner != holder):
             return False
         self.discard_session(session_id)
         return True
 
-    def withdraw_opening(self, session_id: str, opening: Optional[int], before: Optional[int]) -> None:
-        """The run of *opening* will not take place. A session somebody else opened first (``before``: what last_opened
-        said ahead of this opening) stays, and is theirs to forget once they are done; any other one goes."""
-        if before is None:
-            self.forget_if_untouched(session_id, opening)
-        elif self._openings.get(session_id) == opening:
-            self._openings[session_id] = before
+    def withdraw_opening(self, session_id: str, opening: Optional[int], before: Optional[int] = None) -> None:
+        """The run of *opening* will not take place. Removes *opening* and discards the session if no other
+        opening or lock remains."""
+        if opening is None:
+            return
+        self.forget_if_untouched(session_id, opening)
 
     def watch_appends(self, session_id: str) -> list[ChatMessage]:
         """A list that collects every message appended to the session from now on until unwatch_appends: beside

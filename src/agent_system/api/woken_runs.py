@@ -41,6 +41,9 @@ class _Waker:
         self.loop = loop
         self.ready = asyncio.Event()
         self.turns: set[asyncio.Future] = set()   # held: the loop's weak reference is not all that keeps them
+        self._active_runs: set[asyncio.Future] = set()  # turns that already started a BackgroundJob
+        self._holds: dict[asyncio.Future, tuple[SessionPresence, str, str]] = {}
+        self._closed = False
         #: The app's own context, a copy of which each turn starts in: what the ringer's carries (its run, its
         #: tool call, its caller's profile) is not the turn's.
         self.context = contextvars.copy_context()
@@ -49,7 +52,7 @@ class _Waker:
         """From notify(), on whichever thread rang, with this process holding the session for the turn in
         ``presence``: "" when the turn is taken, else why not."""
         stop = app_state.shutdown_event
-        if stop is not None and stop.is_set():
+        if self._closed or (stop is not None and stop.is_set()):
             return SHUTTING_DOWN
         # Raises once the loop is closed; notify() then drops the hold and reports it.
         self.loop.call_soon_threadsafe(self._start, presence, session_id, user_id, depth,
@@ -57,21 +60,40 @@ class _Waker:
         return ""
 
     def _start(self, presence: SessionPresence, session_id: str, user_id: str, depth: int) -> None:
+        if self._closed:
+            presence.release(session_id, user_id)
+            return
         turn = asyncio.ensure_future(self._turn(presence, session_id, user_id, depth))
         self.turns.add(turn)
-        turn.add_done_callback(self.turns.discard)
+        self._holds[turn] = (presence, session_id, user_id)
+        turn.add_done_callback(self._done)
+
+    def _done(self, turn: asyncio.Future) -> None:
+        self.turns.discard(turn)
+        self._active_runs.discard(turn)
+        # If cancelled before _turn entered its try/finally, its finally never ran -- release the hold here.
+        hold = self._holds.pop(turn, None)
+        if hold is not None:
+            hold[0].release(hold[1], hold[2])
 
     async def _turn(self, presence: SessionPresence, session_id: str, user_id: str, depth: int) -> None:
+        task = asyncio.current_task()
         try:
             await self.ready.wait()
             woken_at(depth)   # this task's context: the turn's tool calls and their work inherit it
-            await run_woken_turn(self.app, presence, session_id, user_id)
+            await run_woken_turn(
+                self.app, presence, session_id, user_id,
+                on_run_started=(lambda: self._active_runs.add(task)) if task is not None else None,
+            )
         except Exception:
             logger.exception("Woken turn of session %s failed", session_id)
             # Nobody is on the way for the input any more: without its marker, letting go below does not wake
             # the session again into the same failure. The input waits in its store for the next run.
             presence.take_pending(session_id, user_id)
         finally:
+            if task is not None:
+                self._holds.pop(task, None)
+                self._active_runs.discard(task)
             presence.release(session_id, user_id)   # the hold notify() handed over
 
 
@@ -98,14 +120,28 @@ def _closed(presence: SessionPresence, session_id: str, user_id: str, depth: int
 _closed.refuses_all = True   # type: ignore[attr-defined]  # notify(): no session goes to agent-cli instead
 
 
-def close() -> None:
-    """The app has ended: nobody is woken in this process any more, and none in a process of its own either."""
+def close() -> list[asyncio.Future]:
+    """The app has ended: nobody is woken in this process any more, and none in a process of its own either.
+    Cancels pre-job woken turns (waiting for ready / session lock) so they release their SessionPresence holds,
+    while leaving already-started jobs to receive clean SHUTDOWN cancellation from stop_runs. Returns all
+    in-flight turn tasks so shutdown can await them within the shutdown window."""
     global _waker
     set_local_waker(_closed)
-    _waker = None
+    old, _waker = _waker, None
+    if old is None:
+        return []
+    old._closed = True
+    turns = list(old.turns)
+    for turn in turns:
+        if turn not in old._active_runs:
+            turn.cancel()
+    return turns
 
 
-async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, user_id: str) -> None:
+async def run_woken_turn(
+    app: Any, presence: SessionPresence, session_id: str, user_id: str, *,
+    on_run_started: Any = None,
+) -> None:
     """The turn a wake starts, on the agent and model the session ran on -- the choice
     ``agent-cli run --woken`` makes (cli_utils/session_defaults) -- as a job of this process.
 
@@ -132,6 +168,8 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
     stored_agent, stored_llm = await load_session_settings(manager, user_id, session_id)
     usable_agent, usable_llm = usable_session_defaults(stored_agent, stored_llm, config)
     agent_name = choose_agent_name(None, usable_agent, default_agent_name(config) or ctx.agent.name)
+    llm_override: Any = None
+    run: Any = None
     try:
         agent, _, _ = get_agent_with_overrides(ctx, agent_name, requester=user_id)
         llm_profile = choose_llm_profile(None, usable_llm, stored_agent, agent.name,
@@ -148,10 +186,19 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
         run = ApiRun(agent=agent, user_id=user_id, request_id=short_id(), session_id=session_id, task=None,
                      llm_choice={"profile": llm_profile, "params": llm_params, "tiers": llm_tiers},
                      llm_override=llm_override, llm_profile_info=llm_profile_info, attended=True)
+        llm_override = None  # owned by run from here on
         await run.open()
     except HTTPException as refused:
+        if llm_override is not None:
+            from agent_system.llm.factory import close_client
+            await close_client(llm_override)
         # The agent is gone or the user may not run it: the turn would be refused anyway.
         raise RuntimeError(f"agent '{agent_name}' cannot run it: {refused.detail}") from None
+    except BaseException:
+        if llm_override is not None:
+            from agent_system.llm.factory import close_client
+            await close_client(llm_override)
+        raise
 
     tracker = agent._session_tracker
     await run.claim()
@@ -168,6 +215,8 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
             logger.info("Woken turn of %s: the input was taken already", session_id)
             return
         await run.begin()
+        if on_run_started is not None:
+            on_run_started()
         # The job has not run yet, nothing was awaited since. It is told that input waits: what rang for it is
         # delivered (take_for_wake).
         run.task = wake_message(presence.take_for_wake(session_id, user_id))
@@ -178,3 +227,4 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
             await tracker.release_session_lock(session_id, run.request_id)
         if run.job is None:
             run.leave()
+            await run.close_llm()

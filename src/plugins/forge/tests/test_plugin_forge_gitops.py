@@ -647,3 +647,22 @@ def test_a_way_to_the_platform_the_clone_names_itself_is_refused(platform, key):
     assert gitops.rewrites(url, None, clone) == []
     sh(clone, "config", key, "somewhere")
     assert "somewhere" in str(gitops.rewrites(url, None, clone))
+
+
+def test_repo_local_excludesfile_and_unc_include_are_refused(tmp_path):
+    clone = tmp_path / "repo"
+    clone.mkdir()
+    sh(clone, "init", "-q")
+    sh(clone, "config", "user.email", "t@e.com")
+    sh(clone, "config", "user.name", "t")
+    commit(clone, "a.txt", "a\n")
+
+    sh(clone, "config", "core.excludesfile", "/etc/hosts")
+    with pytest.raises(gitops.ForgeError, match="core.excludesfile"):
+        gitops._refuse_traps(clone)
+    sh(clone, "config", "--unset", "core.excludesfile")
+    sh(clone, "config", "include.path", r"\\attacker\share\evil.cfg")
+    with pytest.raises(gitops.ForgeError, match="remote path"):
+        gitops._refuse_traps(clone)
+    with pytest.raises(gitops.ForgeError, match="remote path"):
+        gitops.git(clone, "rev-parse", "HEAD")

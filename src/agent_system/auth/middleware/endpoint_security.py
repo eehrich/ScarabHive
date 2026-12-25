@@ -25,7 +25,7 @@ from agent_system.auth.threads import look_up
 
 if TYPE_CHECKING:
     from agent_system.auth.models import TokenData
-    from agent_system.config import AuthConfig
+    from agent_system.config.models.auth import AuthConfig
 
 logger = logging.getLogger(__name__)
 

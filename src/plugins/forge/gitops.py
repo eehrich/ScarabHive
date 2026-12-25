@@ -117,7 +117,14 @@ def auth_env(clone_url: str, user: str, token: str, ca_bundle: str = "", *, veri
 
 def _settings(path: Path, env: Optional[dict] = None) -> list[safe_git.Setting]:
     try:
-        return safe_git.parse_settings(git(path, *safe_git.LIST_SETTINGS, env=env))
+        safe_git.check_repo_config_includes(path)
+        no_includes = safe_git.parse_settings(git(path, *safe_git.LIST_SETTINGS_NO_INCLUDES, env=env, _checked=True))
+        if remote_inc := safe_git.remote_include_paths(no_includes, path):
+            raise safe_git.GitRefused(
+                f"repository config includes a remote path: {', '.join(remote_inc.values())}")
+        if not safe_git.has_includes(no_includes):
+            return no_includes
+        return safe_git.parse_settings(git(path, *safe_git.LIST_SETTINGS, env=env, _checked=True))
     except safe_git.GitRefused as exc:
         raise ForgeError(f"{path}: {exc}") from exc
 
@@ -127,7 +134,7 @@ def _refuse_traps(path: Path) -> None:
     link in its git directory has git write where it leads."""
     settings = _settings(path)
     try:
-        why = safe_git.why_not_written(path, git(path, *safe_git.DIRECTORIES), settings)
+        why = safe_git.why_not_written(path, git(path, *safe_git.DIRECTORIES, _checked=True), settings)
     except OSError as exc:
         raise ForgeError(f"the git directory of {path} cannot be looked through: {exc}") from exc
     if why:
@@ -175,7 +182,12 @@ _OVER_THE_NETWORK = frozenset({"fetch", "lfs", "push"})
 
 
 def git(path: Optional[Path], *args: str, env: Optional[dict] = None, timeout: float = 120,
-        ok: tuple[int, ...] = (0,)) -> str:
+        ok: tuple[int, ...] = (0,), _checked: bool = False) -> str:
+    if path is not None and not _checked:
+        try:
+            safe_git.check_repo_config_includes(path)
+        except safe_git.GitRefused as exc:
+            raise ForgeError(f"{path}: {exc}") from exc
     if path is not None and args[0] in safe_git.STARTING:
         _refuse_traps(path)
     # The work tree by name: the clone's core.worktree could have a checkout write its files anywhere.

@@ -82,6 +82,7 @@ class AnthropicPayload:
         # The images of tool results: a turn has to begin with all its results, so they follow the whole run of them.
         images: list[dict[str, Any]] = []
         replays = reasoning_replay_flags(messages, self.reasoning_details_mode)
+        allow_image = check_vision_support(self.capabilities) if self.capabilities is not None else True
         for msg, replay in zip(messages, replays, strict=True):
             if msg.role != "tool" and images:
                 turns += images
@@ -94,7 +95,8 @@ class AnthropicPayload:
                     "content": strip_cache_breakpoints(content_as_text(msg.content))}]})
                 if shown := self._shown(msg):
                     images.append(shown)
-            elif content := self._assistant(msg, replay) if msg.role == "assistant" else _content(msg):
+            elif content := self._assistant(msg, replay) if msg.role == "assistant" else _content(
+                    msg, allow_image=allow_image):
                 turns.append({"role": msg.role if msg.role in ("assistant", DEVELOPER) else "user", "content": content})
         turns += images
 
@@ -143,12 +145,12 @@ def _text(msg: ChatMessage) -> str:
     return strip_cache_breakpoints(msg.get_text_content())
 
 
-def _content(msg: ChatMessage) -> Any:
+def _content(msg: ChatMessage, *, allow_image: bool = True) -> Any:
     """What a person or the run said; empty for nothing at all, which the API refuses."""
     if not isinstance(msg.content, list):
         return _text(msg) if _text(msg).strip() else ""
     parts = []
-    for part in anthropic_utils.normalize_content_list(msg.content):
+    for part in anthropic_utils.normalize_content_list(msg.content, allow_image=allow_image):
         if part.get("type") == "text":
             part = {**part, "text": strip_cache_breakpoints(part["text"])}
             if not part["text"].strip():

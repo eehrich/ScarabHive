@@ -238,9 +238,25 @@ class ScarabHiveBackend(RunTranscript):
         if not profile:
             tiers = current_llm_tiers.get()
             tier = settled_tier(ADVANCED if advanced else None, own_tier(config), tiers)
-            wanted = tier_profiles(config, tier, tiers) or [(config.default_llm_profile, {}, "")]
-            profile, picked, _ = wanted[0]
-            params = {**picked, **(params or {})}
+            candidates = list(tier_profiles(config, tier, tiers))
+            default_profile = config.default_llm_profile
+            if not any(cand[0] == default_profile for cand in candidates):
+                candidates.append((default_profile, {}, ""))
+            last_error: Optional[Exception] = None
+            last_profile = default_profile
+            for cand_profile, picked, _ in candidates:
+                merged = {**picked, **(params or {})}
+                try:
+                    return override_for_profile(self.system_config, config, cand_profile, merged)
+                except Exception as exc:
+                    last_error = exc
+                    last_profile = cand_profile
+                    logger.warning("stategraph: %s cannot build tier LLM profile %r with %s: %s",
+                                   agent.name, cand_profile, merged, exc)
+            if isinstance(last_error, UnknownLLMProfile):
+                raise ActivityError("config", f"{agent.name}: LLM profile {last_profile!r} is not configured") from None
+            raise ActivityError("config", f"{agent.name}: no LLM for profile {last_profile!r} with {params or {}}: "
+                                          f"{last_error}") from last_error
         try:
             return override_for_profile(self.system_config, config, profile, params)
         except UnknownLLMProfile:
@@ -342,6 +358,12 @@ class ScarabHiveBackend(RunTranscript):
                 work.add_done_callback(release)
             else:
                 release()
+            if llm[0] is not None:
+                from agent_system.llm.factory import close_client
+                if work is not None and not work.done():
+                    work.add_done_callback(lambda _t, c=llm[0]: asyncio.ensure_future(close_client(c)))
+                else:
+                    await close_client(llm[0])
 
     @staticmethod
     async def _answer(agent: Any, instance_id: str, message: str, request_id: str, advanced: bool,
@@ -428,26 +450,32 @@ class ScarabHiveBackend(RunTranscript):
                                                 ("skills", self._skills(target, skills))) if value}
         service = self._sessions(target)
         llm = self._llm_for(target, advanced, llm_profile, llm_params)  # refused before an instance exists
-        budget = (self.nesting or {}).get("depth_budget")
-        if budget is not None and budget < 1:  # the SAM above the run granted no level below its caller
-            raise ActivityError("config", f"{agent}: the caller of this run has no sub-agent level left below it "
-                                          f"(depth_budget {budget}); the SAM above it limits max_nesting_depth")
         try:
-            created = await service.session_manager.create_session(
-                user_id=self.user_id or "anonymous", title=f"{agent} ({act.path})", agent_name=target.name,
-                llm_profile=getattr(target.agent_config, "default_llm_profile", None) or "normal",
-                parent_session_id=self.session_id)  # a sub-session: not in the user's session list
-            if self.nesting:  # one level below the run's caller, where its SAM would have put it: a SAM the
-                created["depth"] = int(self.nesting.get("depth") or 1) + 1  # instance calls counts on from there
-                if budget is not None:
-                    created["depth_budget"] = budget - 1
-            if grants:  # kept with the instance: a continue runs with them
-                created.setdefault("metadata", {}).update(grants)
-            if self.nesting or grants:
-                await service.session_manager.save_session(created)
-        except Exception as exc:
-            raise ActivityError("agent_failed", f"{agent}: its session could not be created: {exc}") from exc
-        instance = created["session_id"]
+            budget = (self.nesting or {}).get("depth_budget")
+            if budget is not None and budget < 1:  # the SAM above the run granted no level below its caller
+                raise ActivityError("config", f"{agent}: the caller of this run has no sub-agent level left below it "
+                                              f"(depth_budget {budget}); the SAM above it limits max_nesting_depth")
+            try:
+                created = await service.session_manager.create_session(
+                    user_id=self.user_id or "anonymous", title=f"{agent} ({act.path})", agent_name=target.name,
+                    llm_profile=getattr(target.agent_config, "default_llm_profile", None) or "normal",
+                    parent_session_id=self.session_id)  # a sub-session: not in the user's session list
+                if self.nesting:  # one level below the run's caller, where its SAM would have put it: a SAM the
+                    created["depth"] = int(self.nesting.get("depth") or 1) + 1  # instance calls counts on from there
+                    if budget is not None:
+                        created["depth_budget"] = budget - 1
+                if grants:  # kept with the instance: a continue runs with them
+                    created.setdefault("metadata", {}).update(grants)
+                if self.nesting or grants:
+                    await service.session_manager.save_session(created)
+            except Exception as exc:
+                raise ActivityError("agent_failed", f"{agent}: its session could not be created: {exc}") from exc
+            instance = created["session_id"]
+        except BaseException:
+            if llm[0] is not None:
+                from agent_system.llm.factory import close_client
+                await close_client(llm[0])
+            raise
         text = await self._run_agent(act, target, service, instance_id=instance, message=task, advanced=advanced,
                                      variables=vars, new=True, llm=llm, grants=grants)
         return text, instance

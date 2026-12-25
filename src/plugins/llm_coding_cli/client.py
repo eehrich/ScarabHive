@@ -280,11 +280,11 @@ class _ModelCall:
 
     async def _close(self, error: Optional[BaseException]) -> None:
         """Write the runs' steps into the history and report the last run's end."""
-        self._steps_written()
         try:
             if self._answer is None:
                 self._answer = await self._runs.last_words()
         finally:
+            self._steps_written()
             if self._report is not None and not self._report.ended:
                 if error is None:
                     await self._report_end(None)

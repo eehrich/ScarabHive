@@ -156,6 +156,23 @@ def test_after_the_api_has_ended_nobody_is_woken_in_a_process_of_its_own_either(
     assert store.pending(session_id, USER)
 
 
+async def test_woken_runs_close_cancels_waiting_turns_and_releases_presence(store):
+    import asyncio
+    from agent_system.api import woken_runs
+
+    session_id = _session(store)
+    woken_runs.install(SimpleNamespace())
+    assert store.notify(session_id, USER) == ("woke_session", "")
+    await asyncio.sleep(0)  # let call_soon_threadsafe schedule _turn waiting on ready.wait()
+    assert store.status(session_id, USER) == "running"
+
+    closing = woken_runs.close()
+    assert len(closing) == 1
+    await asyncio.gather(*closing, return_exceptions=True)
+    assert store.status(session_id, USER) is None
+    assert store.pending(session_id, USER)
+
+
 @pytest.mark.parametrize("cli_refuses, api_refuses, route", [
     (False, False, "here"),
     # The CLI's own session on a gated agent: agent-cli trusts the local operator, this process does not.
@@ -220,3 +237,50 @@ def test_the_api_runs_a_turn_in_a_context_of_its_own(store):
 
     asyncio.run(scenario())
     assert seen == ["fresh"]
+
+
+def test_woken_runs_close_cancels_pre_job_turns_but_spares_active_jobs(store, monkeypatch):
+    """woken_runs.close() cancels pre-job turns (releasing SessionPresence holds) while leaving already-started
+    jobs to receive clean SHUTDOWN cancellation from stop_runs."""
+    from agent_system.api import woken_runs
+
+    started = asyncio.Event()
+    finish_active = asyncio.Event()
+    active_cancelled = []
+
+    async def fake_run(app, presence, sid, user_id, *, on_run_started=None):
+        if on_run_started is not None:
+            on_run_started()
+        started.set()
+        try:
+            await finish_active.wait()
+        except asyncio.CancelledError:
+            active_cancelled.append(True)
+            raise
+
+    monkeypatch.setattr(woken_runs, "run_woken_turn", fake_run)
+
+    async def scenario():
+        woken_runs.install(SimpleNamespace())
+        # Turn 1: active job (ready is set so it enters fake_run and calls on_run_started)
+        woken_runs.ready()
+        sid_active = _session(store)
+        assert store.notify(sid_active, USER) == ("woke_session", "")
+        await asyncio.wait_for(started.wait(), 5)
+
+        # Turn 2: queued pre-job turn (ready cleared so it blocks at ready.wait())
+        woken_runs._waker.ready.clear()
+        sid_waiting = _session(store)
+        assert store.notify(sid_waiting, USER) == ("woke_session", "")
+        await asyncio.sleep(0.02)
+
+        closing = woken_runs.close()
+        await asyncio.sleep(0.02)
+        assert not store.held_here(sid_waiting, USER), "pre-job hold was not released on close()"
+        assert active_cancelled == [], "active job was hard-cancelled before stop_runs"
+
+        finish_active.set()
+        await asyncio.gather(*closing, return_exceptions=True)
+        assert not store.held_here(sid_active, USER)
+
+    asyncio.run(scenario())

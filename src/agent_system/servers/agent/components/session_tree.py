@@ -94,6 +94,12 @@ def run_holding(session_id: str) -> Optional[str]:
                  if session_id in tracker._session_lock_owners and not tracker.held_by_a_writer(session_id)), None)
 
 
+def writer_holding(session_id: str) -> Optional[SessionTracker]:
+    """The tracker currently holding *session_id* for a non-run write (writer=True), or None."""
+    return next((tracker for tracker in list(_trackers)
+                 if session_id in tracker._session_lock_owners and tracker.held_by_a_writer(session_id)), None)
+
+
 def _parent_held(metadata: dict) -> bool:
     """Whether the session a child session runs below is still in its agent's tracker."""
     parent, agent_name = metadata.get("parent_session_id"), metadata.get("parent_agent")

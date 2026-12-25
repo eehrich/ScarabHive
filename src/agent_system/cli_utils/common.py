@@ -205,8 +205,8 @@ _PHASE_COLOURS = {"start": "36", "progress": "34", "end": "32", "error": "31"}
 
 def format_status_event(event: Any, stream: Any = None) -> str:
     """One status event as a line for *stream*: an error red, a warning yellow, else its phase in colour."""
-    phase = event.phase.value if hasattr(event.phase, "value") else str(event.phase)
-    text = f"{event.server}: {event.message}"
+    phase = printable(event.phase.value if hasattr(event.phase, "value") else str(event.phase))
+    text = printable(f"{event.server}: {event.message}")
     level = getattr(event, "level", None)
     if phase == "error" or level == "error":
         return colorize(f"[{phase}] {text}", "31", stream)
@@ -259,6 +259,7 @@ def local_time(value: Any, pattern: str = "%Y-%m-%d %H:%M") -> str:
 
 def format_error(message: str) -> str:
     """*message* as the error line for stderr, red where stderr takes colour."""
+    message = printable(message, multiline=True)
     if not message.lower().startswith("error"):
         message = f"ERROR: {message}"
     return colorize(message, "31", sys.stderr)

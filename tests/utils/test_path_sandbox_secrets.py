@@ -468,3 +468,149 @@ def test_a_case_variant_is_a_secret_on_macos(install, monkeypatch, spelling):
 def test_a_case_variant_is_another_file_on_linux(install, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     assert not is_secret(install.parent / "CONFIG" / "local.env")
+
+
+def test_replaced_symlink_keeps_original_private_target_secret(tmp_path, monkeypatch):
+    """If a symlink along a private path (e.g. data -> real_data) is replaced with a fresh folder,
+    path_sandbox must still treat the originally observed target as secret."""
+    monkeypatch.setattr(path_sandbox, "_first_files", {})
+    monkeypatch.setattr(path_sandbox, "_first_folders", {})
+    monkeypatch.setattr(path_sandbox, "_first_secret_links", {})
+
+    real_data = tmp_path / "real_data"
+    (real_data / "sessions").mkdir(parents=True)
+    (real_data / "users.db").write_text("db", encoding="utf-8")
+    link_data = tmp_path / "data"
+
+    used_real_link = False
+    try:
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(real_data), str(link_data))
+        else:
+            os.symlink(real_data, link_data)
+        used_real_link = True
+    except OSError:
+        link_data.mkdir(exist_ok=True)
+
+    monkeypatch.setattr(path_sandbox, "private_places", lambda: (
+        tmp_path / "config", link_data / "users.db", (link_data / "sessions",)))
+    monkeypatch.setattr(path_sandbox, "private_files", lambda: ())
+
+    real_canon = path_sandbox._canonical
+    if not used_real_link:
+        def redirected(p):
+            s = str(p)
+            if s.startswith(str(link_data)):
+                return real_canon(str(real_data) + s[len(str(link_data)):])
+            return real_canon(p)
+        monkeypatch.setattr(path_sandbox, "_canonical", redirected)
+
+    assert is_secret(real_data / "sessions" / "s1.json")
+    assert is_secret(real_data / "users.db")
+
+    # Replace the link with an empty directory
+    if used_real_link:
+        if os.name == "nt":
+            os.rmdir(link_data)
+        else:
+            os.unlink(link_data)
+        link_data.mkdir()
+    else:
+        monkeypatch.setattr(path_sandbox, "_canonical", real_canon)
+
+    assert is_secret(real_data / "sessions" / "s1.json")
+    assert is_secret(real_data / "users.db")
+    assert holds_secrets(real_data)
+
+
+def test_user_database_canonical_path_stays_secret_after_link_replacement(tmp_path, monkeypatch):
+    from agent_system.auth import database
+
+    monkeypatch.setattr(path_sandbox, "_first_files", {})
+    monkeypatch.setattr(path_sandbox, "_first_folders", {})
+    monkeypatch.setattr(path_sandbox, "_first_secret_links", {})
+
+    real_data = tmp_path / "real_auth"
+    real_data.mkdir()
+    link_data = tmp_path / "auth_link"
+    used_real_link = False
+    try:
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(real_data), str(link_data))
+        else:
+            os.symlink(real_data, link_data)
+        used_real_link = True
+    except OSError:
+        link_data.mkdir(exist_ok=True)
+
+    real_realpath = os.path.realpath
+    if not used_real_link:
+        monkeypatch.setattr(
+            os.path, "realpath",
+            lambda p: str(real_data / "users.db") if Path(p) == link_data / "users.db" else real_realpath(p),
+        )
+    db = database.UserDatabase(link_data / "users.db")
+    monkeypatch.setattr(database, "_db", db)
+
+    # Replace symlink BEFORE path_sandbox ever inspected it
+    if used_real_link:
+        if os.name == "nt":
+            os.rmdir(link_data)
+        else:
+            os.unlink(link_data)
+        link_data.mkdir()
+    else:
+        monkeypatch.setattr(os.path, "realpath", real_realpath)
+
+    assert is_secret(real_data / "users.db")
+    assert is_secret(real_data / "users.db-wal")
+
+
+def test_remove_tree_no_follow_preserves_link_target(tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    precious = outside / "keep.txt"
+    precious.write_text("safe", encoding="utf-8")
+
+    tree = tmp_path / "tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "ro.txt").write_text("x", encoding="utf-8")
+    os.chmod(tree / "sub" / "ro.txt", 0o444)
+    nested = tree / "sub" / "linked"
+    try:
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(nested))
+        else:
+            os.symlink(outside, nested)
+    except OSError:
+        # Environment blocks creating reparse points: simulate a directory junction entry via is_link
+        nested.mkdir(exist_ok=True)
+        (nested / "inside.txt").write_text("must-not-descend", encoding="utf-8")
+        real_is_link = path_sandbox.is_link
+        removed_links = []
+
+        def fake_is_link(p):
+            candidate = p.path if isinstance(p, os.DirEntry) else str(p)
+            if os.path.normcase(candidate.removeprefix("\\\\?\\")) == os.path.normcase(str(nested)):
+                return True
+            return real_is_link(p)
+
+        def fake_remove_link(p):
+            removed_links.append(p)
+            # Clear the simulated link directory only after verifying its child was untouched
+            assert (nested / "inside.txt").read_text(encoding="utf-8") == "must-not-descend"
+            (nested / "inside.txt").unlink()
+            os.rmdir(nested)
+
+        monkeypatch.setattr(path_sandbox, "is_link", fake_is_link)
+        monkeypatch.setattr(path_sandbox, "_remove_link", fake_remove_link)
+        path_sandbox.remove_tree_no_follow(tree)
+        assert not tree.exists() and len(removed_links) == 1
+        return
+
+    path_sandbox.remove_tree_no_follow(tree)
+    assert not tree.exists()
+    assert precious.read_text(encoding="utf-8") == "safe"

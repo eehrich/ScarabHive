@@ -327,11 +327,22 @@ class ApiRun:
     _refused: bool = False
     _unsaved: bool = False          # the tracker has the only copy of the conversation
 
+    async def close_llm(self) -> None:
+        """Close the per-run LLM override client once, if one was created."""
+        client, self.llm_override = self.llm_override, None
+        if client is not None:
+            from agent_system.llm.factory import close_client
+            await close_client(client)
+
     async def open(self) -> None:
         """Read the session, or start a new one (open_session_for_run's 403 and 503)."""
         self._opened_before = self.agent._session_tracker.last_opened(self.session_id)
-        exists = await open_session_for_run(
-            self.agent, self.user_id, self.session_id, self.llm_choice["profile"], self.llm_choice)
+        try:
+            exists = await open_session_for_run(
+                self.agent, self.user_id, self.session_id, self.llm_choice["profile"], self.llm_choice)
+        except BaseException:
+            await self.close_llm()
+            raise
         self._opening = self.agent._session_tracker.last_opened(self.session_id)
         if exists:
             self.title = None
@@ -345,6 +356,7 @@ class ApiRun:
                 raise HTTPException(status_code=409, detail=refusal)
         except BaseException:
             self.leave()
+            await self.close_llm()
             raise
 
     async def begin(self, runner: Optional[Callable[[], Any]] = None, *, mirror: bool = False) -> None:
@@ -359,10 +371,12 @@ class ApiRun:
         except DuplicateRequestIdError:
             logger.warning("Refused duplicate request_id=%s: a job is already running under it", self.request_id)
             self.leave()
+            await self.close_llm()
             raise HTTPException(status_code=409, detail="request_id is already running -- reconnect instead of "
                                                         "starting a second run")
         except BaseException:
             self.leave()
+            await self.close_llm()
             raise
         # Not before: under a refused duplicate's id the entry is the running one's
         register_request_user(self.request_id, self.user_id)
@@ -403,7 +417,10 @@ class ApiRun:
             self.outcome.take(failed)
             yield failed
         finally:
-            await self._save()
+            try:
+                await self._save()
+            finally:
+                await self.close_llm()
 
     def _saw(self, event: dict) -> None:
         """Before an event goes on. The run waits at it meanwhile, so no save of the run comes before the title."""
@@ -441,6 +458,11 @@ class ApiRun:
             self._withdraw()
         elif not self._unsaved:
             self.agent._session_tracker.forget_if_untouched(self.session_id, self._opening, self.request_id)
+        if self.llm_override is not None:
+            try:
+                asyncio.get_running_loop().create_task(self.close_llm())
+            except RuntimeError:
+                pass
 
     async def ended(self) -> None:
         """Until the run is over and settled. Whoever waits here takes the run along when cancelled."""

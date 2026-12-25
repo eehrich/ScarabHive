@@ -3415,3 +3415,30 @@ def test_what_a_worktrees_repository_names_does_not_run_and_the_work_is_committe
     git_worktree.changes(tree, made.git_dir, made.base)
     git_worktree.remove_worktree(repo, tree, "run")
     assert not ran.exists()
+
+
+def test_git_worktree_refuses_unc_include_and_drops_entry_without_following_links(tmp_path, monkeypatch):
+    from plugins.coding_cli import git_worktree
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@e.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True)
+    (repo / "a.txt").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "include.path", r"\\attacker\share\evil.cfg"], check=True)
+
+    with pytest.raises(git_worktree.GitError, match="remote path"):
+        git_worktree.git(repo, "status")
+    with pytest.raises(git_worktree.GitError, match="remote path"):
+        git_worktree.git(repo, "rev-parse", "HEAD")
+
+    # _drop_worktree_entry uses remove_tree_no_follow rather than shutil.rmtree
+    called = []
+    monkeypatch.setattr(git_worktree, "remove_tree_no_follow", lambda p, **kw: called.append(Path(p)))
+    fake_wt = tmp_path / "wt"
+    fake_wt.mkdir()
+    git_worktree._drop_worktree_entry(repo, fake_wt)
+    assert fake_wt in called

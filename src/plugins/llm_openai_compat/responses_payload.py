@@ -176,8 +176,10 @@ class ResponsesPayloadMixin:
         else:
             self._apply_cache_blocks(payload["input"], resolved_key)
         # After the markers, which have to tell a note from the conversation.
+        from plugins.llm_common.api_keys import shown_url
+
         place_developer_notes(payload["input"], getattr(self.capabilities, "developer_role", None), default=DEVELOPER,
-                              route=f"the Responses API at {self.base_url}", text_type="input_text")
+                              route=f"the Responses API at {shown_url(self.base_url)}", text_type="input_text")
         if converted_tools:
             payload["tools"] = converted_tools
             payload["tool_choice"] = "auto"

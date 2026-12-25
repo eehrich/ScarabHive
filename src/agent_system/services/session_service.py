@@ -222,10 +222,14 @@ class SessionService:
             if not await tracker.acquire_session_lock(session_id, opener, timeout=5.0, writer=True):
                 # Marked before the look-up waits: the run that has the session may end meanwhile, and what
                 # settles it drops a session nobody has opened since (SessionTracker.forget_if_untouched).
-                tracker.mark_opened(session_id)
-                owner = await self.session_manager.find_session_owner_async(session_id)
-                if owner is not None and owner != sanitize_user_id(user_id):
-                    raise SessionPermissionError(f"User {user_id} doesn't own session {session_id}")
+                opening = tracker.mark_opened(session_id)
+                try:
+                    owner = await self.session_manager.find_session_owner_async(session_id)
+                    if owner is not None and owner != sanitize_user_id(user_id):
+                        raise SessionPermissionError(f"User {user_id} doesn't own session {session_id}")
+                except BaseException:
+                    tracker.withdraw_opening(session_id, opening)
+                    raise
                 return True
         try:
             return await self._open(agent, tracker, user_id, session_id, llm_profile, in_use, llm_choice)
