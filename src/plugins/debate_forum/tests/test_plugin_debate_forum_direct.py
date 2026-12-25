@@ -62,6 +62,7 @@ def _server(db, config):
     srv.name = "debate_forum"
     srv.db = db
     srv.min_message_length = 50
+    srv._init_schema_mixin()   # a call looks up the declared tools
     srv.system_config = config
     return srv
 

@@ -7,7 +7,6 @@ transport, no mocks of the client. Also: the error types the agent server's
 profile fallback needs, stream_restart, closing, timeouts and usage.
 """
 import asyncio
-import inspect
 import json
 
 import google.genai  # noqa: F401 -- its first import can outlast the time limits below
@@ -210,7 +209,7 @@ async def test_a_stream_the_caller_abandons_is_reported_and_closed_at_once(make)
         gen = client.chat_tools_streaming(MESSAGES, [])
         assert (await gen.__anext__())["type"] == "content_delta"
         await gen.aclose()
-        assert inspect.getasyncgenstate(inner[0]) == inspect.AGEN_CLOSED
+        assert inner[0].ag_frame is None, "still open"   # inspect.getasyncgenstate needs Python 3.12
     assert [info["error"] for info in hooks.post] == ["stream abandoned by the caller"]
 
 

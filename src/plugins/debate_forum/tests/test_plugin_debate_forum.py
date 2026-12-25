@@ -38,13 +38,14 @@ def mock_server_config() -> MagicMock:
 
 @pytest.fixture
 def server(db: DebateForumDB, mock_system_config: MagicMock, mock_server_config: MagicMock) -> DebateForumServer:
-    """DebateForumServer with test DB (bypasses SchemaBasedToolServer schema loading)."""
+    """DebateForumServer with test DB (no plugin and no real configuration)."""
     srv = DebateForumServer.__new__(DebateForumServer)
     srv.name = "debate_forum"
     srv.system_config = mock_system_config
     srv.server_config = mock_server_config
     srv.db = db
     srv.min_message_length = 50
+    srv._init_schema_mixin()   # a call looks up the declared tools
     return srv
 
 
