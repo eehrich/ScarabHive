@@ -71,7 +71,7 @@ class _Worker:
 
     def __init__(self):
         self.hold: asyncio.Event | None = None   # set: the answer after the read waits for it
-        self.aborts = False   # set: its answer starts as an aborted run's does, which makes the run failed
+        self.aborts = False   # set: its answer starts as an aborted run's text does
         self.waiting = asyncio.Event()   # set once it waits for *hold*
 
     def supports_streaming(self):
@@ -256,9 +256,9 @@ async def test_a_poll_of_a_job_still_running_hands_over_no_answer_and_is_not_mar
 
 
 @pytest.mark.parametrize("task, read", [("fetch the page and report", True), ("just report", False)])
-async def test_a_failed_runs_answer_read_from_the_stored_state_is_marked_too(world, task, read):
-    """An answer that starts with "Error:" makes the run failed, and a poll of the stored state hands it over as
-    the run's error: the sub-agent's own words, from whatever it read."""
+async def test_an_answer_that_begins_like_an_error_is_an_answer_and_marked_in_the_stored_state_too(world, task, read):
+    """How a run ended says its last event, not its text: a poll of the stored state hands the sub-agent's own
+    words over as its result, marked when it read something."""
     world.worker.aborts = True
 
     async def create(messages):
@@ -273,9 +273,9 @@ async def test_a_failed_runs_answer_read_from_the_stored_state_is_marked_too(wor
 
     caller = await world.run(create, poll, poll_stored)
     stored = caller.answers()["stored"]
-    assert stored["status"] == "failed" and stored["error"].startswith("Error: "), stored
+    assert stored["status"] == "completed" and stored["result"].startswith("Error: "), stored
     if read:
-        assert stored["error"] == f"Error: the page says: {PAGE}", "the answer was changed"
+        assert stored["result"] == f"Error: the page says: {PAGE}", "the answer was changed"
         assert f"{SAM}, which read src_fetch" in _marked(stored), stored
     else:
         assert "untrusted" not in stored, stored

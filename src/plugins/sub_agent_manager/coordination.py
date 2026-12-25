@@ -194,8 +194,8 @@ class JobCoordination:
                 job_status = sub_agent.get("status") if isinstance(sub_agent, dict) else sub_agent.status
                 if isinstance(sub_agent, dict) and sub_agent.get("ending_unread"):
                     await self._hand_over(manager, parent_session_id, instance_id)
-                # Its "error" can be the sub-agent's own answer ("Error: ..." makes a run failed): counted as
-                # the answer is, when it is the transcript's last one -- not a cancel's or an exception's text.
+                # In an older record the "error" can be the sub-agent's own answer (one beginning with "Error:"
+                # made the run failed): counted as the answer is, when it is the transcript's last one.
                 said = sub_agent.get("error") if isinstance(sub_agent, dict) else getattr(sub_agent, "error", None)
                 if said:
                     await transcript.stored_result(
