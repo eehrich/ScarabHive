@@ -969,7 +969,7 @@
     const parts = [plain('Last ' + seen + ' exchange(s) of session ' + S.currentSessionId + ':')];
     messages.slice(start).forEach(function (msg) {
       const text = messageText(msg).trim();
-      if (msg.role === 'user') {
+      if (msg.role === 'user' && !msg.injected_by) {
         if (!text) return;
         parts.push(plain('\n› ' + text));
       } else if (msg.role === 'assistant') {
@@ -982,9 +982,9 @@
         (msg.tool_calls || []).forEach(function (call) {
           parts.push(plain(toolCallLines(call, false).join('\n')));
         });
-      } else if (msg.role === 'developer') {
-        // Not a turn anybody took -- the run putting something in front of the
-        // model. Same line the terminal prints (tests/cli/test_chat_render_parity.py).
+      } else if (msg.role === 'developer' || msg.role === 'user') {
+        // Not a turn anybody took -- the run or a hook putting something in front of
+        // the model. Same line the terminal prints (tests/cli/test_chat_render_parity.py).
         const line = noteLine(msg);
         if (!line) return;
         parts.push(plain('\n' + line));

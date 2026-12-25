@@ -1,14 +1,10 @@
 """What the chat talks to: the agent, its LLM profile and thinking level, its tools and skills.
 
-/model and /think switch the client the next turn runs on (_build_profile and
-_use_profile, which /resume uses as well to put a session back on its own
-LLM), /agent switches the agent and with it the session, /tools and /skills
-say what that agent really has, and /context what its prompt, its tools and
-the conversation make of the window. The skills are also what a /word the
-REPL does not know may run (_available_skills, _expand_skill).
-
-One module per topic of commands: repl.py's command table points each
-command at its handler here (_on_<command>).
+/model and /think switch the client the next turn runs on, /agent the agent
+and with it the session, /tools and /skills say what that agent really has,
+and /context what its prompt, its tools and the conversation make of the
+window. The skills are also what a /word the REPL does not know may run.
+repl.py's command table points each command at its handler (_on_<command>).
 """
 from __future__ import annotations
 
@@ -31,7 +27,7 @@ from agent_system.llm.model_tiers import (
     parse_tier_choice,
     tier_label,
 )
-from . import context, interruptible
+from . import context, display, interruptible
 
 if TYPE_CHECKING:
     from .context import _ChatContext
@@ -45,31 +41,15 @@ def _build_profile(ctx: "_ChatContext", wanted: str,
                    params: Optional[dict] = None) -> tuple[Any, str]:
     """(client, label) for LLM profile *wanted*; raises if it cannot be built.
 
-    The switch ``--llm`` performs, with the ``--llm-params`` of this chat
-    applied to the new profile the way the command line applies them: a
-    ``thinking_level=max`` typed at the start must not vanish on /model.
-    Changes nothing, so an interrupt while it builds leaves the chat as it was.
-    *params* instead of the chat's own: what a resumed session ran with.
+    The switch ``--llm`` performs, with *params* (None: the chat's own) applied
+    to the new profile. Changes nothing, so an interrupt while it builds leaves
+    the chat as it was.
     """
     from ...llm.factory import override_for_profile
 
     return override_for_profile(getattr(ctx.agent, "system_config", None),
                                 getattr(ctx.agent, "agent_config", None),
                                 wanted, (ctx.llm_params if params is None else params) or None)
-
-
-def _use_profile(ctx: "_ChatContext", wanted: str,
-                 built: Optional[tuple[Any, str]] = None) -> None:
-    """Point the chat at LLM profile *wanted* (built here unless *built*)."""
-    client, label = built or _build_profile(ctx, wanted)
-    ctx.llm_override = client
-    ctx.llm_profile = wanted
-    ctx.llm_profile_info = label
-    tracker = getattr(ctx.agent, "_session_tracker", None)
-    if tracker is not None:
-        # Same three keys the bootstrap writes; the turn loop reads them for
-        # tool context, and the session record is what a later resume reads.
-        tracker.set_session_metadata(ctx.session_id, context._session_metadata(ctx))
 
 
 def _set_thinking(ctx: "_ChatContext", payload: str) -> bool:
@@ -98,25 +78,18 @@ def _set_thinking(ctx: "_ChatContext", payload: str) -> bool:
     if params == ctx.llm_params:
         print(f"Thinking: already {current or 'default'}.")
         return False
-    own = getattr(getattr(ctx.agent, "agent_config", None), "default_llm_profile", None)
-    built = None
-    if params or ctx.llm_profile != own:
+    built = (None, None)
+    if params or ctx.llm_profile != context._own_profile(ctx):
         try:
             built = _build_profile(ctx, ctx.llm_profile, params)
         except Exception as e:
             # The old client is still good; a failed switch must not end the chat.
             logger.error("Could not set thinking level %s: %s", wanted, e, exc_info=True)
-            print(f"Could not set thinking to '{wanted}': {e}")
+            display._say(f"Could not set thinking to '{wanted}': {e}")
             return False
-    ctx.llm_params = params
-    if built is not None:
-        _use_profile(ctx, ctx.llm_profile, built)
-    else:
-        ctx.llm_override = None
-        ctx.llm_profile_info = None
-        tracker = getattr(ctx.agent, "_session_tracker", None)
-        if tracker is not None:
-            tracker.set_session_metadata(ctx.session_id, context._session_metadata(ctx))
+    client, label = built
+    context._choose_llm(ctx, client, ctx.llm_profile, label, params=params)
+    context._note_the_llm(ctx)
     print(f"Thinking: {params.get('thinking_level') or 'default'}   (from the next message on)")
     return True
 
@@ -148,9 +121,7 @@ def _set_tier(ctx: "_ChatContext", tier: str, wanted: str) -> bool:
         return False
     ctx.llm_tiers = {**{name: kept for name, kept in ctx.llm_tiers.items() if name != tier},
                      **({} if choice is None else {tier: choice})}
-    tracker = getattr(ctx.agent, "_session_tracker", None)
-    if tracker is not None:
-        tracker.set_session_metadata(ctx.session_id, context._session_metadata(ctx))
+    context._note_the_llm(ctx)
     print(f"{tier.capitalize()} tier: {tier_label(choice)}   (for sub-agents, from the next message on)")
     return True
 
@@ -160,7 +131,7 @@ def _switch_model(ctx: "_ChatContext", payload: str) -> bool:
 
     The next turn reads ctx.llm_override, and the choice goes into the
     session metadata so continuing the session later starts on it again
-    (commands/run.py: stored_session_settings reads it back) -- the caller writes
+    (session_defaults.load_session_settings reads it back) -- the caller writes
     the record at once.
     """
     profiles = _llm_profiles(ctx)
@@ -193,37 +164,29 @@ def _switch_model(ctx: "_ChatContext", payload: str) -> bool:
         return False
 
     try:
-        _use_profile(ctx, wanted)
+        client, label = _build_profile(ctx, wanted)
     except Exception as e:
         # The old client is still good; a failed switch must not end the chat.
         logger.error("Could not switch LLM profile to %s: %s", wanted, e, exc_info=True)
-        print(f"Could not switch to '{wanted}': {e}")
+        display._say(f"Could not switch to '{wanted}': {e}")
         print(f"Staying on {ctx.llm_label()}.")
         return False
 
+    context._choose_llm(ctx, client, wanted, label)
+    context._note_the_llm(ctx)
     print(f"LLM: {ctx.llm_profile_info}   (from the next message on)")
     return True
 
 
 def _agent_names(ctx: "_ChatContext") -> list[str]:
-    """Agents this configuration defines -- the factory's own gate, not a copy.
-
-    Reading it a second time here is how a listing and its factory drift
-    apart: /agent would offer a name that the factory then rejects.
-    """
+    """The agents this configuration defines, as the factory judges them: /agent offers no name it rejects."""
     from ...servers.agent.entry import agent_entry_names
 
     return agent_entry_names(getattr(ctx.agent, "system_config", None))
 
 
 def _agent_for(ctx: "_ChatContext", name: str) -> Any:
-    """The agent object for *name*, through the one factory
-    (servers/agent/entry.py). Raises NotAnAgent.
-
-    Not a second copy of it: that one applies the MERGED server config, and
-    the copy this chat would grow instead is how an agent ends up with a
-    quietly downgraded max_steps.
-    """
+    """The agent object for *name*, through the one factory (servers/agent/entry.py). Raises NotAnAgent."""
     from ...servers.agent.entry import entry_agent
 
     config: Any = getattr(ctx.agent, "system_config", None)
@@ -234,12 +197,9 @@ def _agent_for(ctx: "_ChatContext", name: str) -> Any:
 def _switch_agent(ctx: "_ChatContext", payload: str) -> bool:
     """Show or change the agent this chat talks to; True if it changed.
 
-    A switch ALWAYS starts a new session, and that is the whole difficulty:
-    a session carries the agent it ran with (cli_utils/session_defaults.py),
-    so continuing this one under another agent would run it with foreign
-    tools and a foreign prompt, and the next save would write the new name
-    over its record. The caller does the session part -- holding the new one
-    before letting the old one go.
+    A switch always starts a new session, which is the caller's part: continued
+    under another agent, this one would run with foreign tools and a foreign
+    prompt, and the next save would write the new name over its record.
     """
     wanted = payload.strip()
     names = _agent_names(ctx)
@@ -268,45 +228,32 @@ def _switch_agent(ctx: "_ChatContext", payload: str) -> bool:
         agent = _agent_for(ctx, wanted)
     except Exception as e:
         logger.error("Could not switch to agent %s: %s", wanted, e, exc_info=True)
-        print(f"Could not switch to '{wanted}': {e}")
+        display._say(f"Could not switch to '{wanted}': {e}")
         print(f"Staying on {ctx.entry_name}.")
         return False
 
     ctx.agent = agent
     ctx.entry_name = wanted
-    # The new agent's own LLM, not the one the old one was switched to: a
-    # /model choice belongs to the agent it was made for, and the override
-    # would keep answering for an agent that never asked for it. That also
-    # ends a --llm given on the command line, which is worth saying: the
-    # banner would otherwise name a profile nobody chose here.
+    # A /model choice belongs to the agent it was made for, --llm on the
+    # command line included: the new one answers on its own.
     if ctx.llm_override is not None:
         print(f"({ctx.llm_profile_info or ctx.llm_profile} no longer applies -- "
               f"{wanted} answers on its own profile; /model and /think switch it)")
     if ctx.llm_tiers:
         print("(the models chosen for the sub-agents no longer apply; /model worker, /model advanced set them)")
-    ctx.llm_override = None
-    ctx.llm_params = {}
-    ctx.llm_tiers = {}
-    ctx.llm_profile_info = None
-    ctx.llm_profile = (getattr(getattr(agent, "agent_config", None),
-                               "default_llm_profile", None) or ctx.llm_profile)
+    # Not into the metadata: the session open here is still the old agent's.
+    context._choose_llm(ctx, None, context._own_profile(ctx) or ctx.llm_profile, None, params={}, tiers={})
     try:
         ctx.plugin_commands = list(collect_plugin_commands(agent))
     except Exception as e:  # noqa: BLE001 - a broken schema must not end the chat
         logger.error("Could not collect the commands of %s: %s", wanted, e, exc_info=True)
-        print(f"({wanted} has no plugin commands here: {e})")
+        display._say(f"({wanted} has no plugin commands here: {e})")
         ctx.plugin_commands = []
     return True
 
 
 async def _show_tools(ctx: "_ChatContext", renderer: ChatRenderer, payload: str) -> None:
-    """List the tools the agent REALLY has, grouped by server.
-
-    Asking the model instead is unreliable: it answers from the names in its
-    schema, so "do you have tavily_search" gets a No when the tool is called
-    tavily_search_web_search. This reads the same filtered schema the model is
-    given, so the answer is the ground truth.
-    """
+    """List the tools the agent really has, grouped by server: from the filtered schema its model is given."""
     lister = getattr(ctx.agent, "_list_usable_tools_with_details", None)
     if lister is None:
         print("This agent cannot report its tools.")
@@ -315,7 +262,7 @@ async def _show_tools(ctx: "_ChatContext", renderer: ChatRenderer, payload: str)
         tools = await lister({})
     except Exception as e:
         logger.error("Failed to list tools: %s", e, exc_info=True)
-        print(f"Could not list tools: {e}")
+        display._say(f"Could not list tools: {e}")
         return
     if not tools:
         print("This agent has no tools (tools.allowed is empty = deny-all).")
@@ -330,8 +277,6 @@ async def _show_tools(ctx: "_ChatContext", renderer: ChatRenderer, payload: str)
             print(f"No tool matches '{payload}'.")
             return
 
-    # Grouped by the server prefix, which is how they are configured -- the
-    # rule lives in chat_commands so the browser shows the same list.
     groups = group_tools_by_server(tools, _server_names(ctx))
 
     total = sum(len(v) for _, v in groups)
@@ -395,7 +340,7 @@ def _expand_skill(ctx: "_ChatContext", name: str, arguments: str) -> Optional[st
         return invoke(skill, arguments)
     except (OSError, UnicodeDecodeError) as e:
         # A SKILL.md re-saved in another encoding mid-chat is still listed.
-        print(f"Could not read skill '{name}': {e}")
+        display._say(f"Could not read skill '{name}': {e}")
         return None
 
 
@@ -430,8 +375,7 @@ def _show_skills(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
     renderer.commit()
 
 
-#: What each part of the window is called on screen, biggest-first order is
-#: decided by the numbers, not by this.
+#: What each part of the window is called on screen.
 _CONTEXT_LABELS = {
     "tool_results": "tool results",
     "answers": "answers",
@@ -445,15 +389,10 @@ _CONTEXT_LABELS = {
 async def _show_context(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
     """What fills the context window of this session.
 
-    Two blocks that are never mixed: what the provider COUNTED on the last
-    call (the usage tracker has it, including the window it was counted
-    against), and what this conversation holds NOW, estimated per kind. A
-    category worked out as "measured minus estimated" would look exact and
-    carry the error of both.
-
-    The split is the point. "42k of 200k" says the window is filling; only
-    the split says the tool results are doing it, and that is the one the
-    person can act on -- /undo, /new, or a narrower tool.
+    Two blocks that are never mixed: what the provider counted on the last
+    call, and what the conversation holds now, estimated per kind. A category
+    worked out as "measured minus estimated" would look exact and carry the
+    error of both.
     """
     messages = context._session_messages(ctx)
     prompt, tools = "", []
@@ -466,15 +405,13 @@ async def _show_context(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
                      "read -- they are missing below)")
 
     last = measured_context(ctx.agent, ctx.session_id)
-    # The window the NEXT call runs against. The measured line brings its own:
-    # /model changes the model and with it the size, and one share against the
-    # other would state a fill that is not true.
+    # The window the next call runs against. The measured line brings its own:
+    # /model changes the size, and a share against the other one is not true.
     window = live_context_window(ctx.agent, ctx.llm_override)
     breakdown = context_breakdown(messages, system_prompt=prompt, tools=tools)
 
-    # Everything through the renderer, and committed at the end: a bare print
-    # lands on the row the live region redraws and is invisible to its offset
-    # arithmetic, so the next turn paints over this output.
+    # Through the renderer and committed at the end: a bare print is invisible
+    # to the live region's arithmetic, and the next turn paints over it.
     renderer.println(
         f"Context of {ctx.session_id} ({ctx.entry_name} on {ctx.llm_label()}):")
     for note in notes:
@@ -502,8 +439,6 @@ def _print_context_lines(renderer: ChatRenderer, breakdown: dict, window: int) -
     parts = sorted(breakdown["parts"].items(), key=lambda kv: -kv[1]["tokens"])
     width = max((len(_CONTEXT_LABELS.get(name, name)) for name, _ in parts), default=0)
     for name, part in parts:
-        # Nothing in it, no line: an agent with no tools does not need a row
-        # saying so, and a fresh session would otherwise list three zeroes.
         if not part["tokens"]:
             continue
         counted = part["count"]
@@ -520,13 +455,16 @@ def _print_context_lines(renderer: ChatRenderer, breakdown: dict, window: int) -
 
 def _on_agent(repl: _Repl, payload: str) -> None:
     ctx = repl.ctx
-    if not _switch_agent(ctx, payload):
-        return
-    # The agent's commands change with it, and the session
-    # does too: one belongs to the agent that ran it.
-    repl.plugin_commands = ctx.plugin_commands
-    print(f"Agent: {ctx.entry_name}   LLM: {ctx.llm_label()}")
-    print(f"New session: {context._open_fresh_session(ctx, repl.editor)}")
+    left = dict(vars(ctx))
+    try:
+        if _switch_agent(ctx, payload):
+            print(f"Agent: {ctx.entry_name}   LLM: {ctx.llm_label()}")
+            print(f"New session: {context._open_fresh_session(ctx, repl.editor)}")
+    finally:
+        # A Ctrl-C before the new session is open takes the switch back whole: left on the old session, the
+        # new agent, which knows nothing of it, would write its next save over that conversation.
+        if ctx.session_id == left["session_id"]:
+            vars(ctx).update(left)
 
 
 def _on_think(repl: _Repl, payload: str) -> None:
@@ -536,8 +474,7 @@ def _on_think(repl: _Repl, payload: str) -> None:
 
 def _on_model(repl: _Repl, payload: str) -> None:
     if _switch_model(repl.ctx, payload) and not repl.ctx.was_new_session:
-        # The record is what `--session <id>` starts on; waiting
-        # for the next turn's save lost the switch on /exit.
+        # At once: the record is what `--session <id>` starts on, and after /exit no turn saves it.
         context._save_now(repl.loop, repl.ctx)
 
 

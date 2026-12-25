@@ -7,9 +7,11 @@ line and must stand on its own. Thinking is a counter line, not a token flood.
 import asyncio
 import builtins
 import io
+import itertools
 import json
 import logging
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -18,41 +20,30 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_system.cli_utils.chat import (
-    _ASCII_SYMBOLS,
-    _KeyReader,
-    _PromptEditor,
+from agent_system.chat_commands import PluginCommand, parse_chat_command, suggest_command
+from agent_system.cli_utils.chat import ChatRenderer, run_chat_turn
+from agent_system.cli_utils.chat.agent_setup import _show_skills, _show_tools, _switch_model
+from agent_system.cli_utils.chat.context import (
     _WAKE_POLL_S,
-    WAKE_TASK,
     _WokenAtThePrompt,
-    _build_prompt_editor,
-    _compose_in_editor,
-    _copy_last_answer,
-    _copy_to_clipboard,
-    _editor_command,
-    _editor_needs_a_terminal,
+    _history_seed,
     _take_wake_mark,
     _watch_for_wake,
-    _history_seed,
-    _poll_typed_input,
-    ChatRenderer,
-    _accumulate_usage,
-    _call_pricing_key,
-    _format_usage,
-    _read_input,
-    _handle_vars,
-    _show_history,
-    _show_costs,
-    _show_skills,
-    _show_tools,
-    _switch_model,
-    _show_last,
-    _restore_logging,
-    _silence_stdout_logging,
-    run_chat_turn,
-    suggest_command,
 )
-from agent_system.chat_commands import parse_chat_command
+from agent_system.cli_utils.chat.display import _ASCII_SYMBOLS, _restore_logging, _silence_stdout_logging
+from agent_system.cli_utils.chat.prompt_input import (
+    _PromptEditor,
+    _build_prompt_editor,
+    _compose_in_editor,
+    _editor_command,
+    _editor_needs_a_terminal,
+    _read_input,
+)
+from agent_system.cli_utils.chat.sessions import _handle_vars
+from agent_system.cli_utils.chat.token_usage import _accumulate_usage, _call_pricing_key, _format_usage, _show_costs
+from agent_system.cli_utils.chat.transcript import _copy_last_answer, _copy_to_clipboard, _show_history, _show_last
+from agent_system.cli_utils.chat.typeahead import _KeyReader, _poll_typed_input
+from agent_system.core.session_presence import WAKE_TASK, SessionBusy
 from agent_system.tools.status import StatusEvent, StatusPhase, status_bus
 from agent_system.utils.text import display_width
 
@@ -612,7 +603,8 @@ class TestTurnRobustness:
 
     def test_exploding_turn_returns_an_error_instead_of_killing_the_repl(self):
         import asyncio
-        from agent_system.cli_utils.chat import _ChatContext, _execute_turn
+        from agent_system.cli_utils.chat.context import _ChatContext
+        from agent_system.cli_utils.chat.turn import _execute_turn
 
         ctx = _ChatContext(
             agent=_ExplodingAgent(), entry_name="t", session_service=None,
@@ -632,7 +624,8 @@ class TestTurnRobustness:
     def test_a_turn_takes_the_models_the_chat_holds(self):
         """The chat's own pick as the normal tier, and its sub-agents' (model_tiers.run_tiers)."""
         import asyncio
-        from agent_system.cli_utils.chat import _ChatContext, _execute_turn
+        from agent_system.cli_utils.chat.context import _ChatContext
+        from agent_system.cli_utils.chat.turn import _execute_turn
 
         seen = []
 
@@ -946,7 +939,7 @@ class TestMultilineInput:
 def pt_prompt(tmp_path, monkeypatch):
     """A real prompt_toolkit prompt, driven by keystrokes over a pipe.
 
-    The readers are the production ones (_build_line_readers), only the
+    The readers are the production ones (_build_prompt_editor), only the
     terminal underneath is swapped -- create_app_session redirects whatever
     is built inside it to the pipe and a DummyOutput.
     """
@@ -1120,12 +1113,14 @@ class _RecordingEditor:
 
 def drive_chat_repl(monkeypatch, lines, initial_task=None, turn_probe=None,
                     editor=None, resume=None, skills=(), plugin_commands=(),
-                    was_new_session=False, show_status=False, **run_kwargs):
+                    was_new_session=False, show_status=False, session_service=None,
+                    tracker=None, **run_kwargs):
     """Run the real run_chat_loop over *lines* against fakes, return the editor. *skills* None: the real lookup.
 
     Module level so that anything touching the REPL's own dispatch can use it,
     not only the history tests -- a command wired into the loop and tested
     only through its handler is a command nobody has ever seen dispatched.
+    With a *session_service* the chat saves through it (and resumes, for ``resume="real"``).
     """
     import agent_system.cli_utils.chat as chat
 
@@ -1135,7 +1130,7 @@ def drive_chat_repl(monkeypatch, lines, initial_task=None, turn_probe=None,
     # it is called BEFORE the session id changes -- which is the bug.
     messages = {"s1": [_user_message("frage aus s1")],
                 "s2": [_user_message("frage aus s2")]}
-    tracker = SimpleNamespace(
+    tracker = tracker or SimpleNamespace(
         get_session_messages=lambda sid: messages.get(sid, []),
         # It really WRITES. setdefault kept the old list for a known id, so a
         # cut driven through the REPL did nothing and passed anyway.
@@ -1164,7 +1159,8 @@ def drive_chat_repl(monkeypatch, lines, initial_task=None, turn_probe=None,
     async def _saved(ctx):
         return True
 
-    monkeypatch.setattr(chat.context, "_save_session", _saved)
+    if session_service is None:
+        monkeypatch.setattr(chat.context, "_save_session", _saved)
     monkeypatch.setattr(chat.repl.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(chat.repl.sys.stdout, "isatty", lambda: True, raising=False)
 
@@ -1172,12 +1168,13 @@ def drive_chat_repl(monkeypatch, lines, initial_task=None, turn_probe=None,
         ctx.session_id = session_id
         return True
 
-    monkeypatch.setattr(chat.sessions, "_resume_session", resume or _resumed)
+    if resume != "real":
+        monkeypatch.setattr(chat.sessions, "_resume_session", resume or _resumed)
 
     loop = asyncio.new_event_loop()
     try:
         chat.run_chat_loop(
-            agent=agent, entry_name="a", session_service=None,
+            agent=agent, entry_name="a", session_service=session_service,
             session_user="u", session_id="s1", was_new_session=was_new_session,
             llm_profile="p", show_status=show_status, loop=loop,
             initial_task=initial_task, **run_kwargs)
@@ -1308,12 +1305,54 @@ class TestPipedInputFromPowerShell:
             loop.close()
         assert turns == [], f"/exit behind a BOM was sent to the model: {turns!r}"
 
+    def test_a_first_task_runs_before_the_pipe_delivers_anything(self, monkeypatch, capsys):
+        """The mark was looked for before the banner: with a pipe kept open the chat showed nothing and ran nothing."""
+        import agent_system.cli_utils.chat as chat
+
+        read_end, write_end = os.pipe()
+        writer = os.fdopen(write_end, "wb")
+        gave_up = threading.Event()
+
+        def give_up():
+            gave_up.set()
+            writer.close()
+
+        seen = []
+
+        def turn(loop, ctx, task, renderer, editor=None):
+            seen.append((task, gave_up.is_set(), "Chat with a" in capsys.readouterr().out))
+            writer.close()
+            return {}
+
+        async def saved(**kwargs):
+            return True
+
+        monkeypatch.setattr(chat.repl.sys, "stdin", io.TextIOWrapper(os.fdopen(read_end, "rb"), encoding="utf-8"))
+        monkeypatch.setattr(chat.repl.sys.stdout, "isatty", lambda: False, raising=False)
+        monkeypatch.setattr(chat.repl, "collect_plugin_commands", lambda agent_: [])
+        monkeypatch.setattr(chat.turn, "_execute_turn", turn)
+        agent = SimpleNamespace(_session_tracker=SimpleNamespace(get_session_messages=lambda sid: []),
+                                agent_config=None, llm=SimpleNamespace(model="m"))
+        loop = asyncio.new_event_loop()
+        timer = threading.Timer(3, give_up)
+        timer.start()
+        try:
+            chat.run_chat_loop(
+                agent=agent, entry_name="a", session_service=SimpleNamespace(save_session=saved), session_user="u",
+                session_id="s1", was_new_session=False, llm_profile="p", show_status=False, loop=loop,
+                initial_task="first")
+        finally:
+            timer.cancel()
+            loop.close()
+
+        assert seen == [("first", False, True)]
+
     def test_only_the_leading_mark_goes(self, monkeypatch):
         import agent_system.cli_utils.chat as chat
 
         piped = _pipe("\ufeffa\ufeffb\n".encode("utf-8"), "utf-8")
         monkeypatch.setattr(chat.prompt_input.sys, "stdin", piped)
-        chat._skip_piped_bom()
+        chat.prompt_input._skip_piped_bom()
         assert chat.prompt_input.sys.stdin.readline() == "a\ufeffb\n"
 
     def test_the_mark_goes_without_utf8_mode_too(self, monkeypatch):
@@ -1323,7 +1362,7 @@ class TestPipedInputFromPowerShell:
 
         piped = _pipe("\ufeff/compact\n".encode("utf-8"), "cp1252")
         monkeypatch.setattr(chat.prompt_input.sys, "stdin", piped)
-        chat._skip_piped_bom()
+        chat.prompt_input._skip_piped_bom()
         assert chat.prompt_input.sys.stdin.readline() == "/compact\n"
 
     def test_a_pipe_without_the_mark_keeps_its_encoding(self, monkeypatch):
@@ -1332,7 +1371,7 @@ class TestPipedInputFromPowerShell:
 
         piped = _pipe("K\xe4se\n".encode("cp1252"), "cp1252")
         monkeypatch.setattr(chat.prompt_input.sys, "stdin", piped)
-        chat._skip_piped_bom()
+        chat.prompt_input._skip_piped_bom()
         assert chat.prompt_input.sys.stdin.readline() == "K\xe4se\n"
 
     def test_a_stray_byte_does_not_end_the_chat(self, monkeypatch):
@@ -1342,7 +1381,7 @@ class TestPipedInputFromPowerShell:
 
         piped = _pipe(b"\xef\xbb\xbfK\xe4se\n", "utf-8")
         monkeypatch.setattr(chat.prompt_input.sys, "stdin", piped)
-        chat._skip_piped_bom()
+        chat.prompt_input._skip_piped_bom()
         assert chat.prompt_input.sys.stdin.readline() == "K\ufffdse\n"
 
 
@@ -1491,7 +1530,7 @@ class TestSwitchModel:
         which is how `--llm-params` reached this test while the constructor
         that has to carry them was never run once.
         """
-        from agent_system.cli_utils.chat import _ChatContext
+        from agent_system.cli_utils.chat.context import _ChatContext
 
         profiles = {
             "profile_a": SimpleNamespace(description="the cheap one"),
@@ -1681,7 +1720,7 @@ class TestThinkCommand:
         return ctx
 
     def test_a_level_reaches_the_client_and_the_session(self, monkeypatch, capsys):
-        from agent_system.cli_utils.chat import _set_thinking
+        from agent_system.cli_utils.chat.agent_setup import _set_thinking
 
         self._patch_factory(monkeypatch)
         ctx, tracker = self._ctx()
@@ -1696,7 +1735,7 @@ class TestThinkCommand:
             "params on the agent's own profile were recorded as a picked profile")
 
     def test_default_on_the_agents_own_profile_gives_the_agent_its_own_client_back(self, monkeypatch):
-        from agent_system.cli_utils.chat import _set_thinking
+        from agent_system.cli_utils.chat.agent_setup import _set_thinking
 
         self._patch_factory(monkeypatch)
         ctx, tracker = self._ctx(llm_params={"thinking_level": "max"})
@@ -1710,7 +1749,7 @@ class TestThinkCommand:
         assert tracker.metadata["s1"]["llm_choice"] == {"profile": None, "params": {}, "tiers": {}}
 
     def test_default_on_a_picked_profile_keeps_the_profile(self, monkeypatch):
-        from agent_system.cli_utils.chat import _set_thinking
+        from agent_system.cli_utils.chat.agent_setup import _set_thinking
 
         self._patch_factory(monkeypatch)
         ctx, _ = self._ctx(current="profile_b", llm_params={"thinking_level": "max"})
@@ -1723,7 +1762,7 @@ class TestThinkCommand:
         assert not ctx.llm_override.params
 
     def test_a_picked_profile_is_recorded_as_the_choice(self, monkeypatch):
-        from agent_system.cli_utils.chat import _switch_model
+        from agent_system.cli_utils.chat.agent_setup import _switch_model
 
         self._patch_factory(monkeypatch)
         ctx, tracker = self._ctx()
@@ -1734,7 +1773,7 @@ class TestThinkCommand:
         assert tracker.metadata["s1"]["llm_choice"]["profile"] == "profile_b"
 
     def test_an_unknown_level_changes_nothing(self, monkeypatch, capsys):
-        from agent_system.cli_utils.chat import _set_thinking
+        from agent_system.cli_utils.chat.agent_setup import _set_thinking
 
         self._patch_factory(monkeypatch)
         ctx, tracker = self._ctx()
@@ -1812,7 +1851,7 @@ class TestTheChatSavesItsParams:
         ctx = _completion_ctx(monkeypatch, session_service=_Service(),
                               llm_params={"thinking_level": "high"})
 
-        assert await chat._save_session(ctx) is True
+        assert await chat.context._save_session(ctx) is True
         assert seen["llm_choice"] == {"profile": None, "params": {"thinking_level": "high"}, "tiers": {}}
 
 
@@ -1844,6 +1883,32 @@ class TestPromptEditorWiring:
         assert continuation is bindings
         # The main prompt has them too, merged with its own (Tab takes a suggested reply).
         assert bindings in main.registries
+
+    @pytest.mark.skipif(os.name != "nt", reason="Ctrl-Z is bound on Windows only")
+    @pytest.mark.parametrize("keys, sent", [
+        ("\x1b[200~a long message\x1b[201~\x1aanother\n", "another"),   # undo, of a paste here
+        ("a long message\x12\x1a\n\n", "a long message"),   # in a Ctrl-R search, whose own line is empty
+    ])
+    def test_ctrl_z_does_not_leave_over_a_written_line(self, pt_prompt, keys, sent):
+        editor = _build_prompt_editor([])
+        pt_prompt.send_text(keys)
+        assert editor.read("> ") == sent
+
+    @pytest.mark.skipif(os.name != "nt", reason="Ctrl-Z is bound on Windows only")
+    def test_ctrl_z_on_an_empty_line_ends_the_input(self, pt_prompt):
+        editor = _build_prompt_editor([])
+        pt_prompt.send_text("\x1a")
+        with pytest.raises(EOFError):
+            editor.read("> ")
+
+    def test_the_line_begun_during_the_turn_goes_on_at_the_prompt(self, pt_prompt):
+        """It was printed as "(unsent: ...)" and the rest of the sentence became a message of its own."""
+        editor = _build_prompt_editor([])
+        editor.draft = "please check the l"
+        pt_prompt.send_text("ogs\n")
+        assert editor.read("> ") == "please check the logs"
+        pt_prompt.send_text("thanks\n")
+        assert editor.read("> ") == "thanks", "the draft came back"
 
 
 class TestRecalledMultilineInput:
@@ -1884,6 +1949,16 @@ class TestHistorySeed:
             self._Message("user", "zweite"),
         ])
         assert _history_seed(ctx) == ["erste", "zweite"]
+
+    def test_only_what_the_person_typed(self):
+        """A follow-up a hook sent, and the block another wrote in front of the task, were offered for sending."""
+        from agent_system.llm.models import ChatMessage
+
+        ctx = self._ctx([
+            ChatMessage(role="user", content="NOTE\n---\nfix it", prefixed_by={"some_hook": "NOTE\n---\n"}),
+            ChatMessage(role="user", content="Check your work.", injected_by="some_hook"),
+        ])
+        assert _history_seed(ctx) == ["fix it"]
 
     def test_blank_and_repeated_messages_drop_out(self):
         ctx = self._ctx([
@@ -2032,7 +2107,7 @@ class _AgentWithHistory:
 
 
 def _ctx_with(messages):
-    from agent_system.cli_utils.chat import _ChatContext
+    from agent_system.cli_utils.chat.context import _ChatContext
     return _ChatContext(
         agent=_AgentWithHistory(messages), entry_name="a", session_service=None,
         session_user="u", session_id="s1", was_new_session=False,
@@ -2084,6 +2159,15 @@ class TestHistoryCommand:
         text = out.getvalue()
         assert "[note: okf] Concepts:" in text
         assert "concept 39" not in text, "the whole block was printed"
+
+    def test_what_a_hook_wrote_under_the_role_user_is_a_note(self):
+        """A scripted follow-up read as something the person had typed."""
+        follow_up = _Msg("user", "Check your work.")
+        follow_up.injected_by = "some_hook"
+        r, out = _renderer()
+        _show_history(_ctx_with([*_TURN[:2], follow_up, _Msg("assistant", "geprüft")]), r, "1")
+        assert "[note: some_hook] Check your work." in out.getvalue()
+        assert out.getvalue().count("› ") == 1
 
     def test_empty_session_says_so(self, capsys):
         r, _t = _renderer()
@@ -2195,6 +2279,164 @@ class TestHistoryShowsWhatTheAgentWasSent:
         assert "No agent exchanges" in capsys.readouterr().out
 
 
+#: What a terminal acts on: a cursor move, the clipboard (OSC 52), a bell, the one-byte CSI, a bidi override.
+_ACTS = "a\x1b[4Ab \x1b]52;c;cm0=\x07c\x9b2Kd\u202ee"
+_SHOWN = "a[4Ab ]52;c;cm0=c2Kde"
+
+
+def _fails(*args, **kwargs):
+    raise OSError(_ACTS)
+
+
+async def _fails_later(*args, **kwargs):
+    raise OSError(_ACTS)
+
+
+def _too_big(*args, **kwargs):
+    from agent_system.utils.multimodal_processor import AttachmentRejected
+    raise AttachmentRejected("too big")
+
+
+def _answers(value):
+    async def answer(*args, **kwargs):
+        return value
+
+    return answer
+
+
+#: name: (what is typed, what is replaced in the chat's modules, what the context gets).
+_FOREIGN_WORDS = {
+    "model": ("/model deep", {"agent_setup._build_profile": _fails}, {}),
+    "think": ("/think high", {"agent_setup._build_profile": _fails}, {}),
+    "agent": ("/agent writer", {"agent_setup._agent_for": _fails}, {}),
+    "agent_commands": ("/agent writer", {"agent_setup._agent_for": lambda ctx, name: ctx.agent,
+                                         "agent_setup.collect_plugin_commands": _fails}, {}),
+    "tools": ("/tools", {}, {}),
+    "skill": ("/teach me", {"agent_setup._skill_registry": _fails}, {}),
+    "resume_last": ("/resume", {}, {}),
+    "title": ("/title x", {}, {}),
+    "resume": ("/resume s2", {"sessions.session_defaults": _answers((None, None))}, {}),
+    "resume_agent": ("/resume s2", {"sessions.session_defaults": _answers((_ACTS, None))}, {}),
+    "resume_llm": ("/resume s2", {"sessions.session_defaults": _answers((None, "deep")),
+                                  "agent_setup._build_profile": _fails}, {}),
+    "resume_busy": ("/resume s2", {"context.presence_for": lambda config: SimpleNamespace(
+        hold=lambda *args, **kwargs: (_ for _ in ()).throw(SessionBusy("s2", _ACTS)))}, {}),
+    "attach": ("/attach x.png", {"sessions.sort_attachments": lambda paths: ({}, [_ACTS])}, {}),
+    "attach_list": ("/attach", {}, {"attachments": [_ACTS]}),
+    "attach_gone": ("a question", {"sessions.sort_attachments": lambda paths: ({}, [_ACTS])}, {"attachments": ["x"]}),
+    "attach_fails": ("a question", {"sessions.sort_attachments": lambda paths: ({}, []),
+                                    "agent_system.utils.multimodal_processor.message_with_attachments": _fails}, {"attachments": ["x"]}),
+    "attach_refused": (f"pasted {_ACTS}", {
+        "sessions.sort_attachments": lambda paths: ({}, []),
+        "agent_system.utils.multimodal_processor.message_with_attachments": _too_big}, {"attachments": ["x"]}),
+    "undo": ("/undo", {}, {}),
+    "rewind_list": ("/rewind", {}, {}),
+    "rewind": ("/rewind 1", {}, {}),
+    "export": ("/export never-written.md", {"transcript.atomic_write_text": _fails}, {}),
+    "copy": ("/copy", {"transcript._copy_to_clipboard": lambda text: _ACTS}, {}),
+    "costs": ("/costs", {"token_usage._usage_tracker": lambda ctx: SimpleNamespace(
+        session_tree=_answers([]), get_statistics=_fails)}, {}),
+    "edit": ("/edit", {"prompt_input._editor_needs_a_terminal": lambda: False,
+                       "prompt_input._editor_command": lambda: ["ed"],
+                       "prompt_input.subprocess.run": lambda *args, **kwargs: None,
+                       "prompt_input._read_back": _fails}, {}),
+    "turn": ("a question", {"turn.run_chat_turn": _fails}, {}),
+}
+
+
+class TestTextFromElsewhereIsOnlyShown:
+    """Status rows, narration, tool traffic, plugin output: an escape in one of them moved the cursor, and with it
+    rewrote what stood above -- the command of an open approval too."""
+
+    @pytest.mark.parametrize("show", [
+        lambda r: r.handle_status(_ev(message=_ACTS)),
+        lambda r: r.handle_status(_ev(message=_ACTS, phase=StatusPhase.END)),
+        lambda r: r.narration(_ACTS),
+        lambda r: r.error_line(_ACTS),
+        lambda r: _show_last(_ctx_with([_Msg("user", "x"), _Msg("assistant", "", tool_calls=[
+            {"function": {"name": "t", "arguments": json.dumps({"command": _ACTS})}}])]), r),
+        lambda r: _show_history(_ctx_with([_Msg("user", _ACTS), _Msg("assistant", "y")]), r, "1"),
+    ], ids=["status", "status_end", "narration", "error", "last", "history"])
+    @pytest.mark.parametrize("ansi", [True, False])
+    def test_nothing_in_it_reaches_the_terminal(self, show, ansi):
+        r, out = _renderer(ansi=ansi, width=200)
+        show(r)
+        shown = out.getvalue()
+        assert _SHOWN in shown, ascii(shown)
+        assert not set("\x07\x9b\u202e") & set(shown) and "\x1b[4A" not in shown and "\x1b]" not in shown, ascii(shown)
+
+    def test_what_a_plugin_command_answers(self, capsys):
+        import agent_system.cli_utils.chat as chat
+        from agent_system.chat_commands import PluginCommand
+
+        async def answer(*args, **kwargs):
+            return _ACTS + "\n\tsecond line"
+
+        loop = asyncio.new_event_loop()
+        try:
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(chat.repl, "run_plugin_command", answer)
+                command = PluginCommand(plugin="p", name="look", summary="", tool="p_look")
+                chat.repl._run_plugin_command(loop, _ctx_with([]), [command], command.qualified, "")
+        finally:
+            loop.close()
+        assert capsys.readouterr().out == _SHOWN + "\n\tsecond line\n"
+
+    @pytest.mark.parametrize("command, line", [
+        (lambda chat, ctx: chat.sessions._set_session_title(ctx, ""), "Title: "),
+        (lambda chat, ctx: chat.sessions._resume_last_session(ctx, "s1"), "Resuming s2 -- "),
+    ], ids=["title", "resume"])
+    def test_a_title_printed_past_the_renderer(self, monkeypatch, capsys, command, line):
+        import agent_system.cli_utils.chat as chat
+
+        async def resume(ctx, session_id):
+            return True
+
+        monkeypatch.setattr(chat.sessions, "_resume_session", resume)
+        ctx = _completion_ctx(monkeypatch, session_title=_ACTS, session_manager=SimpleNamespace(
+            resolve_session_ref=_own_id, list_root_sessions=_sessions_of([{"session_id": "s2", "title": _ACTS}])))
+        asyncio.run(command(chat, ctx))
+
+        assert line + _SHOWN + "\n" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("case", _FOREIGN_WORDS)
+    def test_what_a_command_says_with_words_from_elsewhere(self, monkeypatch, capsys, case):
+        """An error's text, a file's name, what another process wrote into its lock."""
+        import agent_system.cli_utils.chat as chat
+
+        line, replaced, extra = _FOREIGN_WORDS[case]
+        ctx = _completion_ctx(monkeypatch, session_service=SimpleNamespace(load_and_restore_session=_fails_later), **extra)
+        ctx.session_manager = SimpleNamespace(resolve_session_ref=_own_id, list_root_sessions=_fails_later,
+                                              rename_session=_fails_later)
+        vars(ctx.agent._session_tracker).update(
+            get_session_messages=lambda sid: [_Msg("user", "q"), _Msg("assistant", "a")],
+            set_session_messages=_fails if case == "undo" else lambda sid, messages: None)
+        ctx.agent._list_usable_tools_with_details = _fails_later
+        monkeypatch.setattr("agent_system.file_rewind.file_rewinder", lambda: SimpleNamespace(
+            checkpoints=_answers({"text": _ACTS}), rewind=_answers({"text": _ACTS, "status": "rewound"})))
+        monkeypatch.setattr(chat.agent_setup, "_available_skills", lambda ctx: ["teach"])
+        monkeypatch.setattr(chat.context, "_save_now", lambda loop, ctx: True)
+        for name, stand_in in replaced.items():
+            monkeypatch.setattr(name if name.startswith("agent_system.") else f"{chat.__name__}.{name}", stand_in)
+        loop = asyncio.new_event_loop()
+        try:
+            chat.repl._handle_line(SimpleNamespace(
+                ctx=ctx, loop=loop, renderer=ChatRenderer(ansi=False), editor=None, prompt="> ", skill_names=[],
+                pending=[]), line, None)
+        finally:
+            loop.close()
+
+        shown = "".join(capsys.readouterr())
+        assert _SHOWN in shown, ascii(shown)
+        assert not set("\x1b\x07\x9b\u202e") & set(shown), ascii(shown)
+
+    def test_what_an_error_nobody_expected_says(self, monkeypatch, capsys):
+        drive_chat_repl(monkeypatch, ["a question"], turn_probe=_fails)
+
+        err = capsys.readouterr().err
+        assert "Turn failed: " + _SHOWN in err and not set("\x1b\x07\x9b\u202e") & set(err), ascii(err)
+
+
 class TestToolTrafficRendering:
     def test_history_keeps_tool_traffic_to_one_line_each(self):
         """The raw JSON dump of a 5000-char newString made /history unreadable."""
@@ -2279,7 +2521,7 @@ class _ToolAgent:
 
 
 def _tool_ctx(agent):
-    from agent_system.cli_utils.chat import _ChatContext
+    from agent_system.cli_utils.chat.context import _ChatContext
     return _ChatContext(
         agent=agent, entry_name="coder", session_service=None,
         session_user="u", session_id="s", was_new_session=False,
@@ -2485,6 +2727,66 @@ class TestKeyReaderBuffer:
         r.enabled = True
         assert r.poll() == ["ok \U0001F600"]
 
+    @pytest.mark.parametrize("keys, typed", [
+        ("voil\xe0 un caf\xe9", "voil\xe0 un caf\xe9"),
+        ("\xe8 gi\xe0", "\xe8 gi\xe0"),           # nothing waits behind it
+        ("a\xe0Hb\xe0\x8dc", "abc"),             # arrow up, and with Ctrl
+        ("a\x00;b\x00", "ab"),                   # F1
+    ])
+    def test_the_letter_that_also_announces_a_key(self, monkeypatch, keys, typed):
+        """getwch() announces an arrow key with "\xe0", which is a letter as well: every "\xe0" typed or pasted was
+        dropped, with the character behind it."""
+        import agent_system.cli_utils.chat as chat
+        msvcrt = pytest.importorskip("msvcrt")
+
+        waiting = list(keys)
+        monkeypatch.setattr(chat.typeahead.os, "name", "nt")
+        monkeypatch.setattr(msvcrt, "kbhit", lambda: bool(waiting))
+        monkeypatch.setattr(msvcrt, "getwch", lambda: waiting.pop(0))
+
+        r = _KeyReader(active=False)
+        r.enabled = True
+        assert r.poll() == []
+        assert r.buffer == typed
+
+    def test_what_was_typed_before_the_turn_is_not_thrown_away(self, monkeypatch):
+        """tty.setcbreak() flushes unread input by default."""
+        import agent_system.cli_utils.chat as chat
+
+        used = []
+        termios = SimpleNamespace(TCSADRAIN="drain", TCSAFLUSH="flush", tcgetattr=lambda fd: ["attributes"],
+                                  tcsetattr=lambda fd, when, attributes: None)
+        monkeypatch.setitem(sys.modules, "termios", termios)
+        monkeypatch.setitem(sys.modules, "tty", SimpleNamespace(
+            setcbreak=lambda fd, when=termios.TCSAFLUSH: used.append(when)))
+        monkeypatch.setattr(chat.typeahead.sys, "stdin",
+                            SimpleNamespace(encoding="utf-8", fileno=lambda: 99, isatty=lambda: True))
+        monkeypatch.setattr(chat.typeahead.os, "name", "posix")
+
+        reader = _KeyReader()
+        assert reader.enabled, "fixture: the reader did not start"
+        assert used == ["drain"]
+
+    def test_a_ctrl_c_right_after_the_terminal_was_switched_puts_it_back(self, monkeypatch):
+        """Nobody had the reader yet to close it: the shell stayed without echo."""
+        import agent_system.cli_utils.chat as chat
+
+        def switched(fd, when=None):
+            raise KeyboardInterrupt
+
+        put_back = []
+        monkeypatch.setitem(sys.modules, "termios", SimpleNamespace(
+            TCSADRAIN="drain", tcgetattr=lambda fd: ["attributes"],
+            tcsetattr=lambda fd, when, attributes: put_back.append(attributes)))
+        monkeypatch.setitem(sys.modules, "tty", SimpleNamespace(setcbreak=switched))
+        monkeypatch.setattr(chat.typeahead.sys, "stdin",
+                            SimpleNamespace(encoding="utf-8", fileno=lambda: 99, isatty=lambda: True))
+        monkeypatch.setattr(chat.typeahead.os, "name", "posix")
+
+        with pytest.raises(KeyboardInterrupt):
+            _KeyReader()
+        assert put_back == [["attributes"]]
+
     def test_arrow_keys_do_not_leak_their_escape_body(self):
         """Only the ESC byte was skipped before, so "[A" landed in the text."""
         r = self._reader("ab\x1b[Acd\x1b[3~ef")
@@ -2602,6 +2904,14 @@ class TestInputRow:
         plain = drawn.replace("\x1b[36m", "").replace("\x1b[0m", "").replace("\r\x1b[K", "")
         assert display_width(plain) <= 29
 
+    def test_long_input_shows_the_end_that_is_being_typed(self):
+        """It showed the beginning: the same row whatever was typed or deleted."""
+        r, out = _renderer(width=30)
+        r.set_input_row("» please have a look at the parser and the t\u754cests")
+        plain = out.getvalue().replace("\x1b[36m", "").replace("\x1b[0m", "").replace("\r\x1b[K", "")
+        assert plain.startswith("» …") and plain.endswith("and the t\u754cests"), plain
+        assert display_width(plain) <= 29
+
     def test_non_ansi_mode_has_no_input_row(self):
         r, out = _renderer(ansi=False)
         r.set_input_row("» abc")
@@ -2642,7 +2952,7 @@ class _InjectAgent:
 
 
 def _inject_ctx(agent):
-    from agent_system.cli_utils.chat import _ChatContext
+    from agent_system.cli_utils.chat.context import _ChatContext
     return _ChatContext(
         agent=agent, entry_name="a", session_service=None, session_user="u",
         session_id="s", was_new_session=False, llm_profile="p",
@@ -2737,6 +3047,69 @@ class TestTypeAheadPoller:
 
         assert agent.injected == []
         assert state.get("typed_queue") == ["erste zeile", "zweite zeile"]
+
+    def _turn_with_a_line_typed(self, monkeypatch, story):
+        """One real turn in which a line is typed; *story* is the session once the run has ended."""
+        import agent_system.cli_utils.chat as chat
+        from agent_system.llm.models import ChatMessage
+
+        class _Answers(_InjectAgent):
+            _session_tracker = SimpleNamespace(
+                get_session_messages=lambda sid: [ChatMessage(**fields) for fields in story])
+
+            async def run_events(self, task, request_id=None, **kwargs):
+                yield {"type": "start", "request_id": request_id}
+                while not self.injected:
+                    await asyncio.sleep(0.01)
+                yield {"type": "final", "summary": "done"}
+
+        agent = _Answers()
+        monkeypatch.setattr(chat.typeahead, "_KeyReader", lambda active: _ScriptedReader([("also the logs", "")]))
+        loop = asyncio.new_event_loop()
+        try:
+            result = chat.turn._execute_turn(loop, _inject_ctx(agent), "do it", _renderer(width=200)[0])
+        finally:
+            loop.close()
+        assert agent.injected, "fixture: the line never went into the run"
+        return result
+
+    @pytest.mark.parametrize("behind, unanswered", [
+        ([{"role": "user", "content": "also the logs"}], True),
+        ([{"role": "user", "content": "also the logs"}, {"role": "assistant", "content": "done, logs too"}], False),
+        ([{"role": "user", "content": "a note", "injected_by": "some_hook"}], False),
+    ])
+    def test_a_line_that_came_behind_the_answer_is_known(self, monkeypatch, behind, unanswered):
+        result = self._turn_with_a_line_typed(monkeypatch, [
+            {"role": "user", "content": "do it"}, {"role": "assistant", "content": "done"}, *behind])
+        assert result["summary"] == "done" and result["unanswered"] is unanswered
+
+    def test_the_person_is_told_that_the_answer_was_not_to_the_last_line(self, monkeypatch, capsys):
+        """The line was promised an answer at the run's next step, and none came."""
+        drive_chat_repl(monkeypatch, ["do it", "and again"], turn_probe=lambda loop, ctx, task, renderer, editor=None:
+                        {"summary": "done", "unanswered": task == "do it"})
+        assert capsys.readouterr().out.count("had already answered when your message arrived") == 1
+
+    def test_a_half_typed_line_waits_at_the_next_prompt(self, monkeypatch, capsys):
+        editor = drive_chat_repl(monkeypatch, ["do it"], turn_probe=lambda loop, ctx, task, renderer, editor=None:
+                                 {"summary": "done", "typed_partial": "check the "})
+        assert editor.draft == "check the "
+        assert "unsent" not in capsys.readouterr().out
+
+    def test_a_half_typed_line_goes_on_in_a_turn_that_follows_at_once(self, monkeypatch):
+        """A queued line starts the next turn without a prompt in between."""
+        import agent_system.cli_utils.chat as chat
+
+        monkeypatch.setattr(chat.typeahead, "_KeyReader", lambda active: _ScriptedReader([]))
+        editor = _RecordingEditor([])
+        editor.draft = "check the "
+        loop = asyncio.new_event_loop()
+        try:
+            result = chat.turn._execute_turn(
+                loop, _inject_ctx(_FakeAgent([{"type": "final", "summary": "done"}, {"type": "end"}])),
+                "queued", _renderer()[0], editor)
+        finally:
+            loop.close()
+        assert (result["typed_partial"], editor.draft) == ("check the ", "")
 
     async def test_rejected_injection_is_also_kept(self):
         agent = _InjectAgent(accept=False)
@@ -2926,14 +3299,14 @@ class TestContextCommand:
         """
         import agent_system.cli_utils.chat as chat
 
-        ctx = chat._ChatContext(
+        ctx = chat.context._ChatContext(
             agent=agent, entry_name="a", session_service=None, session_user="u",
             session_id="sess-1", was_new_session=False, llm_profile="p",
             llm_override=None, llm_profile_info=None, show_status=True)
         renderer, out = _renderer(width=200)
         loop = asyncio.new_event_loop()
         try:
-            loop.run_until_complete(chat._show_context(ctx, renderer))
+            loop.run_until_complete(chat.agent_setup._show_context(ctx, renderer))
         finally:
             loop.close()
         printed = capsys.readouterr().out if capsys is not None else ""
@@ -3049,7 +3422,7 @@ class TestCostsCommand:
     to read the tracker -- the only place that sees every call in the process."""
 
     def _ctx(self, agent, session_manager=None):
-        from agent_system.cli_utils.chat import _ChatContext
+        from agent_system.cli_utils.chat.context import _ChatContext
         return _ChatContext(
             agent=agent, entry_name="a", session_service=None, session_user="u",
             session_id="sess-1", was_new_session=False, llm_profile="p",
@@ -3419,6 +3792,49 @@ def _interrupt_soon(loop):
     loop.call_soon(_raise)
 
 
+def _counted_holds(monkeypatch) -> dict:
+    """How often the chat holds each session (context._hold_session, _release_session), counted into the result."""
+    holds: dict = {}
+    context = chat_module().context
+    monkeypatch.setattr(context, "_hold_session",
+                        lambda ctx, sid: holds.update({sid: holds.get(sid, 0) + 1}) or True)
+    monkeypatch.setattr(context, "_release_session",
+                        lambda ctx, sid: holds.update({sid: holds.get(sid, 0) - 1}))
+    return holds
+
+
+def _hit_at_every_line(build, run, check, counts):
+    """Run ``run(build())`` with a Ctrl-C at the first line of the chat's code for which *counts(function)* holds,
+    then at the second, ... until one round gets through unhurt; ``check(state)`` looks at what each left. Returns
+    the number of rounds.
+
+    A signal lands between any two bytecodes: what must not be left half done has to survive all of them.
+    """
+    package = os.path.dirname(chat_module().__file__)
+    for step in itertools.count(1):
+        state, lines, hit = build(), itertools.count(1), []
+
+        def trace(frame, event, arg):
+            if not frame.f_code.co_filename.startswith(package):
+                return None
+            if event == "line" and counts(frame.f_code.co_name) and next(lines) == step:
+                hit.append(frame.f_lineno)
+                raise KeyboardInterrupt
+            return trace
+
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            run(state)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            sys.settrace(before)
+        check(state)
+        if not hit:
+            return step
+
+
 class TestCtrlCOutsideATurn:
     """One Ctrl-C during /sessions, /resume, /vars, /tools or the answer's
     formatting ended the chat with a traceback; the save left behind finished
@@ -3472,6 +3888,47 @@ class TestCtrlCOutsideATurn:
         assert held == ["s2"]
         assert released == ["s2", "s1"], "the hold taken for the load leaked"
 
+    def test_a_resume_cut_off_after_its_switch_is_taken_back_whole(self, monkeypatch, capsys):
+        """The chat said "(/resume cancelled)", stayed on the session it had switched to and let go of the hold on
+        exactly that one."""
+        import agent_system.cli_utils.chat as chat
+
+        async def hit_at_the_end(ctx, session_id):
+            ctx.session_id = session_id
+            ctx.llm_profile = "the session's own"
+            raise KeyboardInterrupt
+
+        released, turns = [], []
+        monkeypatch.setattr(chat.context, "_hold_session", lambda ctx, sid: True)
+        monkeypatch.setattr(chat.context, "_release_session", lambda ctx, sid: released.append(sid))
+        drive_chat_repl(monkeypatch, ["/resume s2", "danach"], resume=hit_at_the_end,
+                        turn_probe=lambda loop, ctx, task, renderer, editor=None:
+                        turns.append((ctx.session_id, ctx.llm_profile)) or {})
+
+        assert turns == [("s1", "p")]
+        assert released == ["s2", "s1"]
+        assert "(/resume cancelled)" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("line, handler, said", [
+        ("/sessions 5", ("sessions", "_list_sessions"), "/sessions failed: no index"),
+        ("/history", ("transcript", "_show_history"), "/history failed: no index"),
+    ], ids=["async", "sync"])
+    def test_a_command_that_fails_does_not_end_the_chat(self, monkeypatch, capsys, line, handler, said):
+        """A turn that raises is reported and the prompt comes back; a command that raised left the chat with a
+        traceback, and what was queued went with it."""
+        import agent_system.cli_utils.chat as chat
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("no index")
+
+        monkeypatch.setattr(getattr(chat, handler[0]), handler[1], broken)
+        turns = []
+        drive_chat_repl(monkeypatch, [line, "danach"],
+                        turn_probe=lambda loop, ctx, task, renderer, editor=None: turns.append(task) or {})
+
+        assert turns == ["danach"], "the chat ended with the command"
+        assert said in capsys.readouterr().err
+
     def test_a_ctrl_c_during_the_save_lets_it_finish(self, monkeypatch, capsys):
         import agent_system.cli_utils.chat as chat
 
@@ -3488,7 +3945,7 @@ class TestCtrlCOutsideATurn:
         ctx.was_new_session = True
         loop = asyncio.new_event_loop()
         try:
-            assert chat._save_now(loop, ctx) is True
+            assert chat.context._save_now(loop, ctx) is True
         finally:
             loop.close()
 
@@ -3553,7 +4010,7 @@ class TestWhatACtrlCStops:
                 return {"summary": "fertig", "cancelled": False, "errors": []}
 
             turn = loop.create_task(finished_turn())
-            result = chat_module()._cancel_turn(
+            result = chat_module().turn._cancel_turn(
                 loop, _inject_ctx(None), turn, {}, ChatRenderer(ansi=False))
         finally:
             loop.close()
@@ -3575,7 +4032,7 @@ class TestWhatACtrlCStops:
             # that is the path that leaves the task behind. A timeout would
             # not -- wait_for cancels and AWAITS the task itself.
             loop.call_soon(_raise_interrupt)
-            chat._cancel_turn(loop, _inject_ctx(None), turn, {},
+            chat.turn._cancel_turn(loop, _inject_ctx(None), turn, {},
                               ChatRenderer(ansi=False))
 
             assert turn.done(), "the cancelled turn is still pending on the loop"
@@ -3609,7 +4066,7 @@ class TestWhatACtrlCStops:
             if already_over:
                 with pytest.raises(KeyboardInterrupt):
                     loop.run_until_complete(turn)   # as _execute_turn sees it
-            chat._cancel_turn(loop, _inject_ctx(None), turn, {}, ChatRenderer(ansi=False))
+            chat.turn._cancel_turn(loop, _inject_ctx(None), turn, {}, ChatRenderer(ansi=False))
 
             assert turn.done(), "fixture: the turn did not end"
             assert not asyncio.all_tasks(loop), "a waiter is still pending on the loop"
@@ -3637,7 +4094,7 @@ class TestWhatACtrlCStops:
         try:
             turn = loop.create_task(asyncio.sleep(10))
             loop.call_soon(_raise_interrupt)   # runs before the cancel's first step
-            chat._cancel_turn(loop, _inject_ctx(_Agent()), turn, {"request_id": "r1"},
+            chat.turn._cancel_turn(loop, _inject_ctx(_Agent()), turn, {"request_id": "r1"},
                               ChatRenderer(ansi=False))
         finally:
             loop.close()
@@ -3667,7 +4124,7 @@ class TestWhatACtrlCStops:
                               or records[-1])
         try:
             turn = loop.create_task(asyncio.sleep(10))
-            chat._cancel_turn(loop, _inject_ctx(_Agent()), turn, {"request_id": "r1"},
+            chat.turn._cancel_turn(loop, _inject_ctx(_Agent()), turn, {"request_id": "r1"},
                               ChatRenderer(ansi=False))
         finally:
             loop.close()
@@ -3702,7 +4159,7 @@ class TestWhatACtrlCStops:
         try:
             turn = loop.create_task(asyncio.sleep(10))
             state = {"usage": {"prompt_tokens": 500}}
-            result = chat._cancel_turn(loop, _inject_ctx(None), turn, state,
+            result = chat.turn._cancel_turn(loop, _inject_ctx(None), turn, state,
                                        ChatRenderer(ansi=False))
         finally:
             loop.close()
@@ -3773,8 +4230,8 @@ class TestSessionTitle:
         ctx.session_title = "Mein Titel"
         loop = asyncio.new_event_loop()
         try:
-            chat._save_now(loop, ctx)
-            chat._save_now(loop, ctx)
+            chat.context._save_now(loop, ctx)
+            chat.context._save_now(loop, ctx)
         finally:
             loop.close()
 
@@ -3827,7 +4284,7 @@ class TestResumeBringsTheSessionAlong:
     def _ctx(self, monkeypatch, stored_agent, stored_llm, current="profile_a", stored_params=None,
              record_extra=None, own=None):
         import agent_system.llm.factory as factory
-        from agent_system.cli_utils.chat import _ChatContext
+        from agent_system.cli_utils.chat.context import _ChatContext
 
         monkeypatch.setattr(
             factory, "create_llm_from_profile",
@@ -3883,7 +4340,7 @@ class TestResumeBringsTheSessionAlong:
         return ctx, loads
 
     async def test_a_session_of_another_agent_is_refused(self, monkeypatch, capsys):
-        from agent_system.cli_utils.chat import _resume_session
+        from agent_system.cli_utils.chat.sessions import _resume_session
 
         ctx, loads = self._ctx(monkeypatch, "writer", "profile_a")
 
@@ -3907,7 +4364,7 @@ class TestResumeBringsTheSessionAlong:
         monkeypatch.setattr(chat.context, "_hold_session", lambda ctx, sid: held.append(sid) or True)
         monkeypatch.setattr(chat.context, "_release_session", lambda ctx, sid: released.append(sid))
 
-        assert await chat._resume_into(ctx, "Der Blitter", "s1") is True
+        assert await chat.sessions._resume_into(ctx, "Der Blitter", "s1") is True
 
         assert loads == ["s2"], "the title was taken for an id of its own"
         assert ctx.session_id == "s2"
@@ -3919,7 +4376,7 @@ class TestResumeBringsTheSessionAlong:
         assert "newest of 3 with this title" in out, out
 
     async def test_it_continues_on_its_own_llm(self, monkeypatch):
-        from agent_system.cli_utils.chat import _resume_session
+        from agent_system.cli_utils.chat.sessions import _resume_session
 
         ctx, loads = self._ctx(monkeypatch, "coder", "profile_b")
 
@@ -3932,7 +4389,7 @@ class TestResumeBringsTheSessionAlong:
     async def test_it_continues_with_its_own_llm_params(self, monkeypatch):
         """A thinking level set in the session (/think, the web chat's button) is the session's, like
         its profile -- on the same profile it was never applied: only a profile change rebuilt."""
-        from agent_system.cli_utils.chat import _resume_session
+        from agent_system.cli_utils.chat.sessions import _resume_session
 
         ctx, _ = self._ctx(monkeypatch, "coder", "profile_a", stored_params={"thinking_level": "high"})
 
@@ -3944,7 +4401,8 @@ class TestResumeBringsTheSessionAlong:
     async def test_a_session_nobody_picked_a_profile_for_runs_on_the_agents_own(self, monkeypatch, capsys):
         """llm_profile_override null: the session ran on the agent's own. Staying on this chat's /model
         pick wrote it into that record as the session's choice on the next save."""
-        from agent_system.cli_utils.chat import _llm_choice, _resume_session
+        from agent_system.cli_utils.chat.context import _llm_choice
+        from agent_system.cli_utils.chat.sessions import _resume_session
 
         ctx, _ = self._ctx(monkeypatch, "coder", "profile_a", current="profile_b",
                            record_extra={"llm_profile_override": None}, own="profile_a")
@@ -3960,7 +4418,7 @@ class TestResumeBringsTheSessionAlong:
     async def test_a_session_without_params_leaves_the_chat_its_own(self, monkeypatch):
         """`--llm-params` typed for this chat win over a session at startup; /resume dropped them for
         a session that has none -- every session from before."""
-        from agent_system.cli_utils.chat import _resume_session
+        from agent_system.cli_utils.chat.sessions import _resume_session
 
         ctx, _ = self._ctx(monkeypatch, "coder", "profile_a")
         ctx.llm_params = {"thinking_level": "max"}
@@ -3970,7 +4428,7 @@ class TestResumeBringsTheSessionAlong:
         assert ctx.llm_params == {"thinking_level": "max"}
 
     async def test_a_sessions_own_params_win_over_the_chats(self, monkeypatch):
-        from agent_system.cli_utils.chat import _resume_session
+        from agent_system.cli_utils.chat.sessions import _resume_session
 
         ctx, _ = self._ctx(monkeypatch, "coder", "profile_a", stored_params={"thinking_level": "low"})
         ctx.llm_params = {"thinking_level": "max"}
@@ -3982,7 +4440,7 @@ class TestResumeBringsTheSessionAlong:
 
     async def test_the_sub_agents_models_are_the_sessions(self, monkeypatch, capsys):
         """Its own, and none where it has none: the next save would write this chat's into its record."""
-        from agent_system.cli_utils.chat import _resume_session
+        from agent_system.cli_utils.chat.sessions import _resume_session
 
         chosen = {"worker": {"profile": "profile_b"}}
         ctx, _ = self._ctx(monkeypatch, "coder", "profile_a",
@@ -3997,7 +4455,7 @@ class TestResumeBringsTheSessionAlong:
 
     async def test_the_title_of_the_session_left_behind_does_not_follow(
             self, monkeypatch):
-        from agent_system.cli_utils.chat import _resume_session
+        from agent_system.cli_utils.chat.sessions import _resume_session
 
         ctx, _ = self._ctx(monkeypatch, "coder", None)
         ctx.session_title = "Titel der ersten Session"
@@ -4006,7 +4464,7 @@ class TestResumeBringsTheSessionAlong:
         assert ctx.session_title is None
 
     async def test_an_agent_the_config_forgot_does_not_block_it(self, monkeypatch):
-        from agent_system.cli_utils.chat import _resume_session
+        from agent_system.cli_utils.chat.sessions import _resume_session
 
         ctx, loads = self._ctx(monkeypatch, "retired_agent", None)
 
@@ -4020,7 +4478,7 @@ class TestResumeBringsTheSessionAlong:
         this chat's, and the first save writes that over its record -- the
         failed switch destroying the very choice it was honouring."""
         import agent_system.llm.factory as factory
-        from agent_system.cli_utils.chat import _resume_session
+        from agent_system.cli_utils.chat.sessions import _resume_session
 
         ctx, loads = self._ctx(monkeypatch, "coder", "profile_b")
 
@@ -4046,7 +4504,7 @@ class TestSkillsThatCannotRun:
             SimpleNamespace(name=name) for name in ("writer", "3d-print", "tools")])
         monkeypatch.setattr(chat.agent_setup, "_skill_registry", lambda ctx: registry)
 
-        assert chat._available_skills(None) == ["writer"]
+        assert chat.agent_setup._available_skills(None) == ["writer"]
 
     def test_a_skill_that_a_plugin_command_hides_is_not_offered(self, monkeypatch):
         import agent_system.cli_utils.chat as chat
@@ -4056,7 +4514,7 @@ class TestSkillsThatCannotRun:
         monkeypatch.setattr(chat.agent_setup, "_skill_registry", lambda ctx: registry)
         command = PluginCommand(plugin="ops", name="deploy", summary="", tool="ops_deploy")
 
-        assert chat._available_skills(SimpleNamespace(plugin_commands=[command])) == ["writer"]
+        assert chat.agent_setup._available_skills(SimpleNamespace(plugin_commands=[command])) == ["writer"]
 
     def test_a_skill_written_since_the_start_runs_by_its_name(self, monkeypatch, tmp_path):
         from agent_system.cli_utils.chat import agent_setup
@@ -4089,7 +4547,7 @@ class TestSkillsThatCannotRun:
 
         monkeypatch.setattr(skills, "invoke", unreadable)
 
-        assert chat._expand_skill(None, "writer", "") is None
+        assert chat.agent_setup._expand_skill(None, "writer", "") is None
         assert "Could not read skill 'writer'" in capsys.readouterr().out
 
 
@@ -4263,7 +4721,7 @@ class TestInterruptsInsideTheWork:
         original = chat.context._save_session
         chat.context._save_session = save_that_is_hit
         try:
-            assert chat._save_now(loop, ctx) is False
+            assert chat.context._save_now(loop, ctx) is False
         finally:
             chat.context._save_session = original
             loop.close()
@@ -4276,7 +4734,7 @@ class TestInterruptsInsideTheWork:
         traceback -- and what was queued still ran."""
         import agent_system.cli_utils.chat as chat
 
-        real_resolve = chat.resolve_chat_input
+        real_resolve = chat.repl.resolve_chat_input
         calls = []
 
         def resolve_hit_once(task, *args):
@@ -4300,7 +4758,7 @@ class TestInterruptsInsideTheWork:
     def test_queued_lines_do_not_run_after_it(self, monkeypatch):
         import agent_system.cli_utils.chat as chat
 
-        real_render = chat._render_answer
+        real_render = chat.turn._render_answer
         turns = []
 
         def render_hit(renderer, summary):
@@ -4326,7 +4784,7 @@ class TestInterruptsInsideTheWork:
         and a build that fails must not even load the session, or the next
         save writes this chat's profile over the record it just read."""
         import agent_system.llm.factory as factory
-        from agent_system.cli_utils.chat import _resume_session
+        from agent_system.cli_utils.chat.sessions import _resume_session
 
         ctx, loads = TestResumeBringsTheSessionAlong()._ctx(
             monkeypatch, "coder", "profile_b")
@@ -4342,6 +4800,225 @@ class TestInterruptsInsideTheWork:
         assert ctx.session_id == "s1"
         assert ctx.llm_profile == "profile_a"
 
+    def test_a_resume_is_whole_wherever_the_interrupt_lands(self, monkeypatch):
+        """Half of one is a session on the LLM of the one before it, written into its record by the next save -- or
+        on a session the chat has let go of."""
+        import agent_system.cli_utils.chat as chat
+
+        holds = _counted_holds(monkeypatch)
+        loop = asyncio.new_event_loop()
+        tiers = {"worker": {"profile": "profile_b"}}
+
+        def build():
+            holds.clear()
+            holds["s1"] = 1
+            ctx, _ = TestResumeBringsTheSessionAlong()._ctx(
+                monkeypatch, "coder", "profile_b", stored_params={"thinking_level": "low"},
+                record_extra={"llm_tiers": tiers})
+            return SimpleNamespace(ctx=ctx, loop=loop, editor=None)
+
+        ends = []
+
+        def check(repl):
+            ctx = repl.ctx
+            ends.append((ctx.session_id, ctx.llm_profile, getattr(ctx.llm_override, "model", None),
+                         ctx.llm_params, ctx.llm_tiers))
+            assert ends[-1] in [("s1", "profile_a", None, {}, {}),
+                                ("s2", "profile_b", "model-of-profile_b", {"thinking_level": "low"}, tiers)]
+            assert holds.get(ctx.session_id, 0) >= 1, f"the chat let go of the session it is on: {holds}"
+
+        try:
+            _hit_at_every_line(build, lambda repl: chat.sessions._on_resume(repl, "s2"), check,
+                               counts=lambda function: function != "_run_interruptible")
+        finally:
+            loop.close()
+        assert {end[0] for end in ends} == {"s1", "s2"}, "fixture: the interrupts did not go through the switch"
+
+    @pytest.mark.parametrize("hit_in", ["_claim_and_run", "_cancel_turn", "_cancel_gracefully"])
+    def test_a_turn_hit_outside_its_run_leaves_nothing_behind(self, monkeypatch, hit_in):
+        """A Ctrl-C while the turn was set up, or a second one before its cancel was under way: the chat said
+        "(interrupted)", and the turn ran on inside the next prompt -- a billed call and an answer nobody saw. The
+        key reader stayed open: on POSIX a shell without echo."""
+        import agent_system.cli_utils.chat as chat
+        from agent_system.core.request_context import run_is_attended
+
+        class _Reader(_ScriptedReader):
+            def __init__(self, active):
+                super().__init__([])
+                readers.append(self)
+
+        readers, asked = [], []
+        monkeypatch.setattr(chat.typeahead, "_KeyReader", _Reader)
+        monkeypatch.setattr(chat.turn, "_CANCEL_GRACE_S", 0.1)
+        in_the_set_up = hit_in == "_claim_and_run"
+
+        class _Agent:
+            def __init__(self):
+                self.stopped = asyncio.Event()
+
+            async def run_events(self, task, request_id=None, **kwargs):
+                asked.append(request_id)
+                if not in_the_set_up:
+                    _interrupt_soon(loop)
+                    await self.stopped.wait()
+                yield {"type": "final", "summary": "da"}
+
+            async def cancel_request(self, request_id):
+                self.stopped.set()
+                return True
+
+        loop = asyncio.new_event_loop()
+
+        def run(ctx):
+            chat.turn._execute_turn(loop, ctx, "frage", ChatRenderer(ansi=True, out=io.StringIO()))
+
+        def check(ctx):
+            running = asyncio.all_tasks(loop)
+            assert not running, f"still on the loop, to run in the next prompt: {running}"
+            assert not readers or readers[-1].enabled is False, "the key reader was never closed"
+            assert not any(run_is_attended(request_id) for request_id in asked)
+
+        try:
+            rounds = _hit_at_every_line(
+                lambda: asked.clear() or _inject_ctx(_Agent()), run, check,
+                counts=lambda function: function == hit_in and not (in_the_set_up and asked))
+        finally:
+            loop.close()
+        assert rounds > 2 and asked, "fixture: the interrupts did not go through the function"
+
+    def test_a_ctrl_c_at_the_end_of_a_turn_keeps_nothing_of_what_it_took(self, monkeypatch):
+        """One in the way out left the claim on the session, the attended mark or the key reader behind, whatever stood
+        behind the line it hit, and the finished answer was not shown."""
+        import agent_system.cli_utils.chat as chat
+        from agent_system.core.request_context import run_is_attended
+
+        class _Reader(_ScriptedReader):
+            def __init__(self, active):
+                super().__init__(["half a line"])
+                taken["reader"] = self
+
+        class _Agent:
+            async def run_events(self, task, **kwargs):
+                await asyncio.sleep(0)   # the poller's first look at the keys
+                yield {"type": "final", "summary": "da"}
+
+        def to_its_result(*args):
+            try:
+                return real(*args)
+            finally:
+                taken["over"] = True
+
+        def claim(ctx, request_id):
+            taken["id"] = request_id
+            return SimpleNamespace(release=lambda *args: taken["released"].append(args))
+
+        def run(ctx):
+            taken["result"] = chat.turn._execute_turn(loop, ctx, "frage", ChatRenderer(ansi=True, out=io.StringIO()))
+
+        def check(ctx):
+            assert taken["released"] == [("s", "u")], "the claim on the session was not let go exactly once"
+            assert not run_is_attended(taken["id"])
+            assert taken["reader"].enabled is False, "the key reader was never closed"
+            assert not asyncio.all_tasks(loop)
+            results.append(taken.get("result"))
+
+        taken, results = {}, []
+        real = chat.turn._claim_and_run
+        monkeypatch.setattr(chat.turn, "_claim_and_run", to_its_result)
+        monkeypatch.setattr(chat.typeahead, "_KeyReader", _Reader)
+        monkeypatch.setattr(chat.context, "_claim_turn", claim)
+        loop = asyncio.new_event_loop()
+        try:
+            _hit_at_every_line(lambda: taken.clear() or taken.update(released=[]) or _inject_ctx(_Agent()), run, check,
+                               counts=lambda function: "over" in taken)
+        finally:
+            loop.close()
+        shown = [result for result in results if result]
+        assert len(results) > 20, "fixture: the interrupts did not go through the end of the turn"
+        assert all(result["summary"] == "da" and result["typed_partial"] == "half a line" for result in shown), shown
+        assert len(shown) >= len(results) * 2 / 3, "the answer went with the Ctrl-C"
+        assert [bool(result.get("interrupted")) for result in shown] == [True] * (len(shown) - 1) + [False]
+
+    @pytest.mark.parametrize("again", range(6), ids=lambda rounds: f"again-{rounds}-rounds-later" if rounds else "once")
+    def test_the_loop_is_fit_for_its_next_run_whichever_round_a_ctrl_c_ends(self, monkeypatch, caplog, again):
+        """The task that finished in that round had its stop() still on the loop: the save after the turn ended at once
+        ("Event loop stopped before Future completed"), or the next prompt, and with it the chat."""
+        import agent_system.cli_utils.chat as chat
+
+        class _Agent:
+            async def run_events(self, task, **kwargs):
+                await asyncio.sleep(0)
+                yield {"type": "final", "summary": "da"}
+
+            async def cancel_request(self, request_id):
+                return True
+
+        async def save_session(**kwargs):
+            await asyncio.sleep(0)
+            return True
+
+        async def listing():
+            for _ in range(3):
+                await asyncio.sleep(0)
+
+        monkeypatch.setattr(chat.typeahead, "_KeyReader", lambda active: _ScriptedReader([]))
+        for nth in itertools.count(1):
+            loop, rounds, hits, at_work = asyncio.new_event_loop(), itertools.count(1), [], [True]
+
+            def each_round():
+                if not at_work:
+                    return
+                loop.call_soon(each_round)
+                now = next(rounds)
+                if now in (nth, nth + again):
+                    hits.append(now)
+                    raise KeyboardInterrupt
+
+            ctx = _inject_ctx(_Agent())
+            ctx.session_service = SimpleNamespace(save_session=save_session)
+            loop.call_soon(each_round)
+            for work in (lambda: chat.turn._execute_turn(loop, ctx, "frage", ChatRenderer(ansi=False, out=io.StringIO())),
+                         lambda: chat.context._save_now(loop, ctx),
+                         lambda: chat.interruptible._run_interruptible(loop, listing(), "/sessions")):
+                try:
+                    work()
+                except KeyboardInterrupt:
+                    pass   # the REPL's: "(interrupted)"
+            at_work.clear()
+            try:
+                assert loop.run_until_complete(asyncio.sleep(0, "fit")) == "fit"
+                assert not asyncio.all_tasks(loop), f"round {nth}: still on the loop {asyncio.all_tasks(loop)}"
+                # a run inside the turn's own teardown
+                assert not [log for log in caplog.records if log.levelno >= logging.WARNING], f"round {nth}: {caplog.text}"
+            finally:
+                loop.close()
+            if not hits:
+                break
+        assert nth > 12, "fixture: the interrupts did not go through the turn, its save and a command"
+
+    def test_a_turn_that_breaks_lets_go_of_its_run(self):
+        """Left to the garbage collector, the run kept its session locked, and the next turn was refused."""
+        closed = []
+
+        class _Agent:
+            async def run_events(self, task, **kwargs):
+                try:
+                    yield {"type": "thinking_complete",
+                           "assistant": {"content": "ich lese", "tool_calls": [{"function": {"name": "t"}}]}}
+                finally:
+                    closed.append(asyncio.current_task())
+
+        class _Broken(ChatRenderer):
+            def narration(self, text):
+                raise RuntimeError("cannot be drawn")
+
+        async def turn():
+            with pytest.raises(RuntimeError, match="cannot be drawn"):
+                await run_chat_turn(_Agent(), "frage", "s1", _Broken(ansi=False, out=io.StringIO()))
+            assert closed == [asyncio.current_task()]
+
+        asyncio.run(turn())
+
 
 class TestWhatSurvivesAReseed:
     def test_the_repl_marks_every_line_it_did_not_send(self, monkeypatch):
@@ -4350,9 +5027,9 @@ class TestWhatSurvivesAReseed:
         afterwards got one of the two wrong whichever rule it used."""
         import agent_system.cli_utils.chat as chat
 
-        command = chat.PluginCommand(plugin="context_engineer", name="compact",
-                                     summary="", tool="context_engineer_compact",
-                                     argument="keep")
+        command = PluginCommand(plugin="context_engineer", name="compact",
+                                summary="", tool="context_engineer_compact",
+                                argument="keep")
         monkeypatch.setattr(chat.repl, "_run_plugin_command",
                             lambda loop, ctx, commands, qualified, payload: None)
         monkeypatch.setattr(chat.agent_setup, "_expand_skill", lambda ctx, name, payload: "skill text")
@@ -4388,11 +5065,10 @@ class TestTypedAheadCarryingACommand:
         """Collected once in the loop; the poller needs them to tell a plugin
         command from a message. Never passed on, it read every one of them as
         a message -- and billed it."""
-        import agent_system.cli_utils.chat as chat
 
-        command = chat.PluginCommand(plugin="context_engineer", name="compact",
-                                     summary="", tool="context_engineer_compact",
-                                     argument="keep")
+        command = PluginCommand(plugin="context_engineer", name="compact",
+                                summary="", tool="context_engineer_compact",
+                                argument="keep")
         seen = []
         drive_chat_repl(monkeypatch, ["frage"], plugin_commands=[command],
                         turn_probe=lambda loop, ctx, task, renderer, editor=None:
@@ -4405,11 +5081,10 @@ class TestTypedAheadCarryingACommand:
         deliberately does not. Reading the line with the smaller function
         sent the spelling that help prints to the model, as a billed
         message."""
-        import agent_system.cli_utils.chat as chat
 
         agent = _InjectAgent()
         ctx = _inject_ctx(agent)
-        ctx.plugin_commands = [chat.PluginCommand(
+        ctx.plugin_commands = [PluginCommand(
             plugin="context_engineer", name="compact", summary="",
             tool="context_engineer_compact", argument="keep")]
         reader = _ScriptedReader([("/context_engineer:compact", "")])
@@ -4486,7 +5161,7 @@ class TestWorkThatGotThroughAsTheInterruptLanded:
 
         loop = asyncio.new_event_loop()
         try:
-            assert chat._run_interruptible(loop, work(), "/sessions") == (True, "ergebnis")
+            assert chat.interruptible._run_interruptible(loop, work(), "/sessions") == (True, "ergebnis")
         finally:
             loop.close()
 
@@ -4510,6 +5185,27 @@ class TestWorkThatGotThroughAsTheInterruptLanded:
 
         assert seen == ["s2"], "the chat was told its resume had been cancelled"
         assert released[:1] == ["s1"], "it let go of the session it switched TO"
+
+    def test_a_rewind_the_interrupt_ended_is_not_waited_for(self, monkeypatch, capsys):
+        """It hung until the next Ctrl-C: the loop does not stop for a task that ended with a KeyboardInterrupt."""
+        waited_too_long = []
+
+        def give_up():
+            waited_too_long.append(True)
+            raise KeyboardInterrupt
+
+        class _Rewinder:
+            async def rewind(self, **kwargs):
+                asyncio.get_running_loop().call_later(5, give_up)
+                raise KeyboardInterrupt   # as the signal handler raises in the frame that runs
+
+        monkeypatch.setattr("agent_system.file_rewind.file_rewinder", _Rewinder)
+        turns = []
+        drive_chat_repl(monkeypatch, ["/rewind 1", "danach"],
+                        turn_probe=lambda loop, ctx, task, renderer, editor=None: turns.append(task) or {})
+
+        assert turns == ["danach"] and not waited_too_long
+        assert "(interrupted)" in capsys.readouterr().err
 
     def test_an_abandoned_task_is_never_left_pending(self):
         """Every further Ctrl-C interrupts the wait, and a cancelled task left
@@ -4555,7 +5251,7 @@ class TestWorkThatGotThroughAsTheInterruptLanded:
         original = chat.context._save_session
         chat.context._save_session = save_cancelled_as_the_interrupt_lands
         try:
-            assert chat._save_now(loop, ctx) is False
+            assert chat.context._save_now(loop, ctx) is False
         finally:
             chat.context._save_session = original
             loop.close()
@@ -4576,6 +5272,67 @@ class TestTheFarewell:
         assert "Session saved:" not in err, "fixture: something WAS saved"
         assert "s1" in err and "Resume with:" in err
 
+    def _drive_on_a_store(self, monkeypatch, tmp_path, lines, failing=()):
+        """The chat over a real SessionService and its files; the turns named in *failing* leave a full disk."""
+        from agent_system.llm.models import ChatMessage
+        from agent_system.servers.agent.components.session_tracking import SessionTracker
+        from agent_system.services import session_store
+        from agent_system.services.session_manager import SessionManager
+        from agent_system.services.session_service import SessionService
+
+        manager = SessionManager(storage_path=str(tmp_path))
+        service = SessionService(manager)
+        tracker = SessionTracker()
+        real_write = session_store.atomic_write_json
+
+        def full(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        def turn(loop, ctx, task, renderer, editor=None):
+            monkeypatch.setattr(session_store, "atomic_write_json", full if task in failing else real_write)
+            tracker.set_session_messages(ctx.session_id, [
+                *tracker.get_session_messages(ctx.session_id),
+                ChatMessage(role="user", content=task), ChatMessage(role="assistant", content=f"zu {task}")])
+            return {"summary": f"zu {task}"}
+
+        async def older():
+            record = await manager.create_session(user_id="u", session_id="s2", agent_name="a", llm_profile="p")
+            record["messages"] = [{"role": "user", "content": "alt"}, {"role": "assistant", "content": "alte antwort"}]
+            await manager.save_session(record)
+
+        asyncio.run(older())
+        drive_chat_repl(monkeypatch, lines, turn_probe=turn, session_service=service, session_manager=manager,
+                        tracker=tracker, resume="real", was_new_session=True)
+        manager.clear_cache()
+        return asyncio.run(manager.load_session("u", "s1"))
+
+    def test_a_session_whose_saves_fail_is_not_said_to_be_saved(self, monkeypatch, tmp_path, capsys):
+        """A full disk from the second turn on: the service logs the error and answers False, console logging is off,
+        and the chat left with "Session saved"."""
+        record = self._drive_on_a_store(monkeypatch, tmp_path, ["eins", "zwei", "drei"], failing=("zwei", "drei"))
+
+        assert [m["content"] for m in record["messages"]] == ["eins", "zu eins"], "fixture: the saves did not fail"
+        err = capsys.readouterr().err
+        assert err.count("NOT being saved") == 1, err
+        assert "Session saved:" not in err, err
+        assert "--session s1" in err, "the way back to what was saved is not named"
+
+    def test_a_save_that_works_again_ends_the_complaint(self, monkeypatch, tmp_path, capsys):
+        record = self._drive_on_a_store(monkeypatch, tmp_path, ["eins", "zwei", "drei"], failing=("zwei",))
+
+        assert len(record["messages"]) == 6
+        err = capsys.readouterr().err
+        assert err.count("NOT being saved") == 1, err
+        assert "Session saved: s1" in err
+
+    def test_a_resumed_session_is_the_one_it_names(self, monkeypatch, tmp_path, capsys):
+        """A resume writes nothing: without a further message the farewell sent the person back to the session
+        they had left."""
+        self._drive_on_a_store(monkeypatch, tmp_path, ["eins", "/resume s2"])
+
+        err = capsys.readouterr().err
+        assert "Session saved: s2" in err and "--session s2" in err, err
+
 
 class TestASaveThatWonTheRace:
     def test_a_save_that_got_through_counts(self, capsys):
@@ -4594,7 +5351,7 @@ class TestASaveThatWonTheRace:
         original = chat.context._save_session
         chat.context._save_session = save_that_finished
         try:
-            assert chat._save_now(loop, ctx) is True
+            assert chat.context._save_now(loop, ctx) is True
         finally:
             chat.context._save_session = original
             loop.close()
@@ -4616,7 +5373,7 @@ def _raise_interrupt():
 
 def _completion_ctx(monkeypatch, **extra):
     """A context with a config an agent listing and a profile listing can read."""
-    from agent_system.cli_utils.chat import _ChatContext
+    from agent_system.cli_utils.chat.context import _ChatContext
 
     profiles = {"fast": SimpleNamespace(description="the cheap one"),
                 "deep": SimpleNamespace(description="the good one")}
@@ -4660,7 +5417,7 @@ class TestCompletion:
     """Tab at the prompt. The REPL owns what exists; the editor only asks."""
 
     def _values(self, ctx, line, skills=()):
-        from agent_system.cli_utils.chat import _completions_for
+        from agent_system.cli_utils.chat.repl import _completions_for
 
         return [candidate[0] for candidate in _completions_for(ctx, skills, line)]
 
@@ -4668,7 +5425,7 @@ class TestCompletion:
         """What the menu shows for *line*: the REPL's candidates through the editor's filter."""
         import agent_system.cli_utils.chat as chat
 
-        completer = chat._build_completer(lambda typed: chat._completions_for(ctx, skills, typed))
+        completer = chat.prompt_input._build_completer(lambda typed: chat.repl._completions_for(ctx, skills, typed))
         return list(completer.get_completions(_document(line), None))
 
     def test_a_command_is_one_entry_under_its_own_name(self, monkeypatch):
@@ -4714,10 +5471,9 @@ class TestCompletion:
 
     def test_plugin_commands_and_skills_are_found_whatever_their_case(self, monkeypatch):
         """The parser runs /Compact and /WRITER; the menu offered nothing for them."""
-        import agent_system.cli_utils.chat as chat
 
         ctx = _completion_ctx(monkeypatch)
-        ctx.plugin_commands = [chat.PluginCommand(
+        ctx.plugin_commands = [PluginCommand(
             plugin="context_engineer", name="compact", summary="shrink it", tool="context_engineer_compact")]
 
         compact = self._menu(ctx, "/Comp")
@@ -4727,10 +5483,9 @@ class TestCompletion:
 
     def test_a_command_word_offers_commands_skills_and_plugin_commands(
             self, monkeypatch):
-        import agent_system.cli_utils.chat as chat
 
         ctx = _completion_ctx(monkeypatch)
-        ctx.plugin_commands = [chat.PluginCommand(
+        ctx.plugin_commands = [PluginCommand(
             plugin="context_engineer", name="compact", summary="shrink it",
             tool="context_engineer_compact")]
 
@@ -4809,7 +5564,7 @@ class TestCompletion:
 
         assert "Program Files/ziel.png" in values
         # ...and the editor replaces exactly that much of the line.
-        from agent_system.cli_utils.chat import _completion_word
+        from agent_system.cli_utils.chat.prompt_input import _completion_word
         assert _completion_word(line) == "Program Files/zi"
 
     def test_it_offers_the_files_where_the_person_stands(self, monkeypatch,
@@ -4846,7 +5601,7 @@ class TestCompletion:
     def test_a_message_word_is_still_cut_at_the_space(self):
         """Only the whole-line commands take the rest; everything else
         completes the last word, or "/model d" would offer nothing."""
-        from agent_system.cli_utils.chat import _completion_word
+        from agent_system.cli_utils.chat.prompt_input import _completion_word
 
         # TWO words behind the command: with one, "the last word" and "the
         # rest of the line" are the same string and the test measures nothing.
@@ -4879,7 +5634,7 @@ class TestCompletion:
         """The completer filters; the REPL answers for the whole context."""
         import agent_system.cli_utils.chat as chat
 
-        completer = chat._build_completer(
+        completer = chat.prompt_input._build_completer(
             lambda line: [("deep", "the good one"), ("fast", "the cheap one")])
 
         completions = list(completer.get_completions(_document("/model d"), None))
@@ -4890,7 +5645,7 @@ class TestCompletion:
     def test_a_pasted_block_completes_nothing(self):
         import agent_system.cli_utils.chat as chat
 
-        completer = chat._build_completer(lambda line: [("deep", "")])
+        completer = chat.prompt_input._build_completer(lambda line: [("deep", "")])
 
         assert list(completer.get_completions(
             _document("zeile eins\n/model d"), None)) == []
@@ -4902,7 +5657,7 @@ class TestCompletion:
         import agent_system.cli_utils.chat as chat
         from prompt_toolkit.document import Document
 
-        completer = chat._build_completer(lambda line: [("/resume", "")])
+        completer = chat.prompt_input._build_completer(lambda line: [("/resume", "")])
         document = Document(text="/resume abc123", cursor_position=len("/res"))
 
         assert list(completer.get_completions(document, None)) == []
@@ -4914,7 +5669,7 @@ class TestCompletion:
         def broken(line):
             raise RuntimeError("registry gone")
 
-        completer = chat._build_completer(broken)
+        completer = chat.prompt_input._build_completer(broken)
 
         assert list(completer.get_completions(_document("/mo"), None)) == []
 
@@ -4947,7 +5702,7 @@ class TestResumeWithoutAnId:
 
         loop = asyncio.new_event_loop()
         try:
-            assert loop.run_until_complete(chat._resume_last_session(ctx, "s1")) is True
+            assert loop.run_until_complete(chat.sessions._resume_last_session(ctx, "s1")) is True
         finally:
             loop.close()
 
@@ -4962,7 +5717,7 @@ class TestResumeWithoutAnId:
 
         loop = asyncio.new_event_loop()
         try:
-            assert loop.run_until_complete(chat._resume_last_session(ctx, "s1")) is False
+            assert loop.run_until_complete(chat.sessions._resume_last_session(ctx, "s1")) is False
         finally:
             loop.close()
 
@@ -4989,7 +5744,7 @@ class TestResumeWithoutAnId:
 
         loop = asyncio.new_event_loop()
         try:
-            assert loop.run_until_complete(chat._resume_last_session(ctx, "s1")) is True
+            assert loop.run_until_complete(chat.sessions._resume_last_session(ctx, "s1")) is True
         finally:
             loop.close()
 
@@ -5009,7 +5764,7 @@ class TestResumeWithoutAnId:
 
         loop = asyncio.new_event_loop()
         try:
-            loop.run_until_complete(chat._load_recent_sessions(ctx))
+            loop.run_until_complete(chat.sessions._load_recent_sessions(ctx))
         finally:
             loop.close()
 
@@ -5024,7 +5779,7 @@ class TestResumeWithoutAnId:
 
         loop = asyncio.new_event_loop()
         try:
-            loop.run_until_complete(chat._load_recent_sessions(ctx))
+            loop.run_until_complete(chat.sessions._load_recent_sessions(ctx))
         finally:
             loop.close()
 
@@ -5048,7 +5803,7 @@ class TestResumeWithoutAnId:
 
         loop = asyncio.new_event_loop()
         try:
-            assert loop.run_until_complete(chat._resume_into(ctx, "s2", "s1")) is False
+            assert loop.run_until_complete(chat.sessions._resume_into(ctx, "s2", "s1")) is False
         finally:
             loop.close()
 
@@ -5071,7 +5826,7 @@ class TestResumeWithoutAnId:
 
         loop = asyncio.new_event_loop()
         try:
-            task = loop.create_task(chat._resume_into(ctx, "s2", "s1"))
+            task = loop.create_task(chat.sessions._resume_into(ctx, "s2", "s1"))
             loop.run_until_complete(asyncio.sleep(0))
             task.cancel()
             loop.run_until_complete(asyncio.gather(task, return_exceptions=True))
@@ -5096,7 +5851,7 @@ class TestRename:
         loop = asyncio.new_event_loop()
         try:
             assert loop.run_until_complete(
-                chat._set_session_title(ctx, "Blitter umbauen")) is True
+                chat.sessions._set_session_title(ctx, "Blitter umbauen")) is True
         finally:
             loop.close()
 
@@ -5120,7 +5875,7 @@ class TestRename:
         loop = asyncio.new_event_loop()
         try:
             assert loop.run_until_complete(
-                chat._set_session_title(ctx, "Neu")) is False
+                chat.sessions._set_session_title(ctx, "Neu")) is False
         finally:
             loop.close()
 
@@ -5140,7 +5895,7 @@ class TestRename:
         loop = asyncio.new_event_loop()
         try:
             assert loop.run_until_complete(
-                chat._set_session_title(ctx, "Neue Sache")) is True
+                chat.sessions._set_session_title(ctx, "Neue Sache")) is True
         finally:
             loop.close()
 
@@ -5155,7 +5910,7 @@ class TestRename:
 
         loop = asyncio.new_event_loop()
         try:
-            loop.run_until_complete(chat._set_session_title(ctx, ""))
+            loop.run_until_complete(chat.sessions._set_session_title(ctx, ""))
         finally:
             loop.close()
 
@@ -5175,7 +5930,7 @@ class TestRename:
         ctx.session_manager = SimpleNamespace(load_session=load)
         loop = asyncio.new_event_loop()
         try:
-            assert loop.run_until_complete(chat._set_session_title(ctx, "")) is False
+            assert loop.run_until_complete(chat.sessions._set_session_title(ctx, "")) is False
         finally:
             loop.close()
 
@@ -5188,7 +5943,7 @@ class TestRename:
         ctx = _completion_ctx(monkeypatch)
         loop = asyncio.new_event_loop()
         try:
-            assert loop.run_until_complete(chat._set_session_title(ctx, "")) is False
+            assert loop.run_until_complete(chat.sessions._set_session_title(ctx, "")) is False
         finally:
             loop.close()
 
@@ -5213,7 +5968,7 @@ class TestSwitchAgent:
     def test_a_bare_call_lists_the_agents(self, monkeypatch, capsys):
         import agent_system.cli_utils.chat as chat
 
-        assert chat._switch_agent(_completion_ctx(monkeypatch), "") is False
+        assert chat.agent_setup._switch_agent(_completion_ctx(monkeypatch), "") is False
 
         out = capsys.readouterr().out
         assert "coder" in out and "writer" in out
@@ -5226,7 +5981,7 @@ class TestSwitchAgent:
         ctx = _completion_ctx(monkeypatch)
         ctx.llm_override = SimpleNamespace(model="das alte override")
 
-        assert chat._switch_agent(ctx, "writer") is True
+        assert chat.agent_setup._switch_agent(ctx, "writer") is True
 
         assert ctx.entry_name == "writer"
         assert ctx.agent.llm.model == "model-of-writer"
@@ -5241,13 +5996,13 @@ class TestSwitchAgent:
 
         self._patch_factory(monkeypatch)
         monkeypatch.setattr(chat.agent_setup, "collect_plugin_commands", lambda agent: [
-            chat.PluginCommand(plugin="p", name="only-writer-has-this",
-                               summary="s", tool="p_t")])
+            PluginCommand(plugin="p", name="only-writer-has-this",
+                          summary="s", tool="p_t")])
         ctx = _completion_ctx(monkeypatch)
-        ctx.plugin_commands = [chat.PluginCommand(
+        ctx.plugin_commands = [PluginCommand(
             plugin="q", name="only-coder-had-this", summary="s", tool="q_t")]
 
-        assert chat._switch_agent(ctx, "writer") is True
+        assert chat.agent_setup._switch_agent(ctx, "writer") is True
 
         assert [c.name for c in ctx.plugin_commands] == ["only-writer-has-this"]
 
@@ -5262,7 +6017,7 @@ class TestSwitchAgent:
         ctx.llm_params = {"thinking_level": "high"}
         ctx.llm_tiers = {"advanced": "off"}  # and so did the models of its sub-agents
 
-        assert chat._switch_agent(ctx, "writer") is True
+        assert chat.agent_setup._switch_agent(ctx, "writer") is True
 
         assert ctx.llm_params == {} and ctx.llm_tiers == {}
 
@@ -5278,7 +6033,7 @@ class TestSwitchAgent:
         ctx.llm_override = SimpleNamespace(model="m")
         ctx.llm_profile_info = "gpt-schnell (from --llm)"
 
-        assert chat._switch_agent(ctx, "writer") is True
+        assert chat.agent_setup._switch_agent(ctx, "writer") is True
 
         assert "gpt-schnell" in capsys.readouterr().out
 
@@ -5287,7 +6042,7 @@ class TestSwitchAgent:
 
         ctx = _completion_ctx(monkeypatch)
 
-        assert chat._switch_agent(ctx, "writr") is False
+        assert chat.agent_setup._switch_agent(ctx, "writr") is False
 
         assert ctx.entry_name == "coder"
         out = capsys.readouterr().out
@@ -5303,7 +6058,7 @@ class TestSwitchAgent:
         monkeypatch.setattr(chat.agent_setup, "_agent_for", refuses)
         ctx = _completion_ctx(monkeypatch)
 
-        assert chat._switch_agent(ctx, "writer") is False
+        assert chat.agent_setup._switch_agent(ctx, "writer") is False
         assert ctx.entry_name == "coder"
         assert "Could not switch to 'writer'" in capsys.readouterr().out
 
@@ -5334,8 +6089,8 @@ class TestSwitchAgent:
         chat answers /help and every typo hint for the agent it just left."""
         import agent_system.cli_utils.chat as chat
 
-        command = chat.PluginCommand(plugin="p", name="only-writer-has-this",
-                                     summary="s", tool="p_t")
+        command = PluginCommand(plugin="p", name="only-writer-has-this",
+                                summary="s", tool="p_t")
 
         def switch(ctx, payload):
             ctx.entry_name = payload
@@ -5363,7 +6118,7 @@ class TestSwitchAgent:
         monkeypatch.setattr(entry, "get_tool_server_config",
                             lambda *a: built.append(a) or "cfg")
 
-        assert chat._agent_for(ctx, "writer") is registered
+        assert chat.agent_setup._agent_for(ctx, "writer") is registered
         assert built == [], "the registered agent was rebuilt"
 
     def test_an_agent_that_is_not_registered_yet_is_built(self, monkeypatch):
@@ -5381,9 +6136,40 @@ class TestSwitchAgent:
         monkeypatch.setattr(entry, "Agent", lambda name, config, server_config, reg, session_service=None:
                             built.append(name) or fresh)
 
-        assert chat._agent_for(ctx, "writer") is fresh
+        assert chat.agent_setup._agent_for(ctx, "writer") is fresh
         assert built == ["writer"]
         assert registered == {"writer": fresh}
+
+    def test_the_switch_is_whole_wherever_the_interrupt_lands(self, monkeypatch):
+        """The new agent left on the old agent's session: its tracker knows nothing of it, so its next save writes
+        over that conversation. And the chat still holds the session it ends up on."""
+        import agent_system.cli_utils.chat as chat
+
+        self._patch_factory(monkeypatch)
+        monkeypatch.setattr(chat.agent_setup, "collect_plugin_commands", lambda agent: ["the writer's"])
+        holds = _counted_holds(monkeypatch)
+
+        def build():
+            holds.clear()
+            holds["s1"] = 1
+            ctx = _completion_ctx(monkeypatch, plugin_commands=["the coder's"], llm_params={"thinking_level": "high"},
+                                  llm_override=SimpleNamespace(model="picked"))
+            ctx.agent._session_tracker.set_session_messages = lambda sid, messages: None
+            return SimpleNamespace(ctx=ctx, editor=None)
+
+        ends = []
+
+        def check(repl):
+            ctx = repl.ctx
+            ends.append((ctx.entry_name, ctx.agent.llm.model, ctx.llm_profile, ctx.llm_params, ctx.plugin_commands))
+            assert ends[-1] == (("coder", "m", "fast", {"thinking_level": "high"}, ["the coder's"])
+                                if ctx.session_id == "s1" else
+                                ("writer", "model-of-writer", "deep", {}, ["the writer's"]))
+            assert holds.get(ctx.session_id, 0) >= 1, f"the chat let go of the session it is on: {holds}"
+
+        _hit_at_every_line(build, lambda repl: chat.agent_setup._on_agent(repl, "writer"), check,
+                           counts=lambda function: True)
+        assert {end[0] for end in ends} == {"coder", "writer"}, "fixture: the interrupts did not go through the switch"
 
 
 def _sessions_of(entries):
@@ -5418,7 +6204,7 @@ class TestTakingTheLastExchangeBack:
 
         ctx = _ctx_with(self._messages())
 
-        assert _message_text_of(chat._drop_last_exchange(ctx)) == "schreib die routine"
+        assert _message_text_of(chat.transcript._drop_last_exchange(ctx)) == "schreib die routine"
 
         left = ctx.agent._session_tracker.get_session_messages("s1")
         assert [m.role for m in left] == ["user", "assistant"]
@@ -5433,7 +6219,7 @@ class TestTakingTheLastExchangeBack:
                  {"type": "image_url", "image_url": {"url": "data:image/png;base64,xx"}}]
         ctx = _ctx_with([_Msg("user", parts), _Msg("assistant", "ein blitter")])
 
-        dropped = chat._drop_last_exchange(ctx)
+        dropped = chat.transcript._drop_last_exchange(ctx)
 
         # Read off the result, not compared against the list the test still
         # holds -- that comparison was `parts == parts` and could not fail.
@@ -5444,7 +6230,7 @@ class TestTakingTheLastExchangeBack:
     def test_an_empty_session_has_nothing_to_take_back(self):
         import agent_system.cli_utils.chat as chat
 
-        assert chat._drop_last_exchange(_ctx_with([])) is None
+        assert chat.transcript._drop_last_exchange(_ctx_with([])) is None
 
     def test_undo_writes_the_shortened_session(self, monkeypatch):
         """Only the agent's memory was cut, the file kept the dropped turn --
@@ -5525,6 +6311,97 @@ class TestTakingTheLastExchangeBack:
         assert turns == []
         assert "Nothing to take back" in capsys.readouterr().out
 
+    def _after_a_refused_turn(self, monkeypatch, *commands):
+        """What the turns were asked, and what s1 holds, once a turn was refused and *commands* followed."""
+        turns, held = [], []
+
+        def turn(loop, ctx, task, renderer, editor=None):
+            turns.append(task if isinstance(task, str) else _message_text_of(task))
+            held.append([_message_text_of(m) for m in ctx.agent._session_tracker.get_session_messages("s1")])
+            return {"refused": "session_locked", "errors": ["held by another request"]} if len(turns) == 1 else {}
+
+        drive_chat_repl(monkeypatch, ["die zweite", *commands, "danach"], turn_probe=turn)
+        assert held[0] == ["frage aus s1"], "fixture: the session holds no exchange that could be cut"
+        return turns, held[-1]
+
+    @pytest.mark.parametrize("command", ["/undo", "/retry"])
+    def test_a_taken_back_message_is_shown_as_it_was_typed(self, monkeypatch, capsys, command):
+        """The block a hook writes in front of the task stood there as the person's own words."""
+        from agent_system.llm.models import ChatMessage
+
+        stored = [ChatMessage(role="user", content="NOTE\n---\nfix it", prefixed_by={"some_hook": "NOTE\n---\n"}),
+                  ChatMessage(role="assistant", content="done")]
+        tracker = _Tracker(stored)
+        turns = []
+        drive_chat_repl(monkeypatch, [command], tracker=tracker, was_new_session=True,
+                        turn_probe=lambda loop, ctx, task, renderer, editor=None: turns.append(task) or {})
+
+        out = capsys.readouterr().out
+        assert "(dropped: fix it)" in out and "NOTE" not in out, out
+        assert turns == ([stored[0]] if command == "/retry" else []), "the message itself goes back as it is"
+
+    def test_retry_sends_the_message_that_was_refused(self, monkeypatch):
+        """The message never got into the session, so the last question there was taken for it: the exchange before
+        was cut, on disk too, and asked again in its place."""
+        turns, held = self._after_a_refused_turn(monkeypatch, "/retry")
+
+        assert turns == ["die zweite", "die zweite", "danach"]
+        assert held == ["frage aus s1"], "the exchange before the refused message was cut"
+
+    def test_undo_of_a_refused_message_leaves_the_exchange_before_it(self, monkeypatch, capsys):
+        turns, held = self._after_a_refused_turn(monkeypatch, "/undo")
+
+        assert turns == ["die zweite", "danach"]
+        assert held == ["frage aus s1"]
+        assert "never got into the session" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("between", ["/undo", "/new"])
+    def test_a_refused_message_is_forgotten_once_it_is_dealt_with(self, monkeypatch, between):
+        turns, held = self._after_a_refused_turn(monkeypatch, between, "/retry")
+
+        assert turns == (["die zweite", "frage aus s1", "danach"] if between == "/undo" else ["die zweite", "danach"])
+
+    @pytest.mark.parametrize("refused", ["the persons", "the woken"])
+    def test_a_woken_turn_leaves_the_refused_message_alone(self, monkeypatch, refused):
+        """A finished background job starts a turn between a refused message and its /retry; refused itself, the woken
+        turn has no message a person could want back."""
+        class _Editor(_RecordingEditor):
+            def read(self, prompt):
+                line = super().read(prompt)
+                if line is _WokenAtThePrompt:
+                    raise line
+                return line
+
+        turns = []
+
+        def turn(loop, ctx, task, renderer, editor=None):
+            turns.append(task if isinstance(task, str) else _message_text_of(task))
+            is_woken = turns[-1] == WAKE_TASK
+            if is_woken == (refused == "the woken"):
+                return {"refused": "session_locked", "errors": ["held by another request"]}
+            return {"summary": "da"}
+
+        first = ["die zweite"] if refused == "the persons" else []
+        drive_chat_repl(monkeypatch, [], turn_probe=turn, editor=_Editor([*first, _WokenAtThePrompt, "/retry", "/exit"]))
+
+        assert turns == [*first, WAKE_TASK, first[0] if first else "frage aus s1"]
+
+    def test_the_reply_suggested_by_the_dropped_answer_goes_with_it(self, monkeypatch):
+        """Tab still offered "Yes, delete them" after the question it answered was taken back."""
+        class _Editor(_RecordingEditor):
+            suggestion = None
+
+            def read(self, prompt):
+                offered.append(self.suggestion)
+                return super().read(prompt)
+
+        offered = []
+        drive_chat_repl(monkeypatch, [], editor=_Editor(["aufräumen", "/undo", "/exit"]),
+                        turn_probe=lambda loop, ctx, task, renderer, editor=None:
+                        {"summary": "Alte Dateien löschen?", "reply_suggestion": "Ja, löschen"})
+
+        assert offered == [None, "Ja, löschen", None]
+
 
 class TestWhatALeftSessionTakesWithIt:
     """Both ways out of a session pass the same note."""
@@ -5542,7 +6419,7 @@ class TestWhatALeftSessionTakesWithIt:
 
         loop = asyncio.new_event_loop()
         try:
-            assert loop.run_until_complete(chat._resume_session(ctx, "ab12")) is True
+            assert loop.run_until_complete(chat.sessions._resume_session(ctx, "ab12")) is True
         finally:
             loop.close()
 
@@ -5559,7 +6436,7 @@ class TestWhatALeftSessionTakesWithIt:
         ctx.attachments = ["/tmp/shot.png"]
         ctx.agent._session_tracker.set_session_messages = lambda sid, msgs: None
 
-        chat._open_fresh_session(ctx, None)
+        chat.context._open_fresh_session(ctx, None)
 
         assert "stay queued" in capsys.readouterr().out
         assert ctx.attachments == ["/tmp/shot.png"], "the queued file was dropped"
@@ -5585,7 +6462,7 @@ class TestExport:
         ])
         target = tmp_path / "transcript.md"
 
-        chat._export_transcript(ctx, str(target))
+        chat.transcript._export_transcript(ctx, str(target))
 
         written = target.read_text(encoding="utf-8")
         assert "was macht der blitter?" in written
@@ -5604,7 +6481,7 @@ class TestExport:
 
         monkeypatch.chdir(tmp_path)
 
-        chat._export_transcript(_ctx_with([_Msg("user", "frage")]), "")
+        chat.transcript._export_transcript(_ctx_with([_Msg("user", "frage")]), "")
 
         assert (tmp_path / "chat-s1.md").exists(), sorted(
             p.name for p in tmp_path.iterdir())
@@ -5625,7 +6502,7 @@ class TestExport:
         monkeypatch.setenv("USERNAME", "jemand_ganz_anderes")
         monkeypatch.chdir(tmp_path)
 
-        chat._export_transcript(_ctx_with([_Msg("user", "frage")]), "~$notes.md")
+        chat.transcript._export_transcript(_ctx_with([_Msg("user", "frage")]), "~$notes.md")
 
         assert (tmp_path / "~$notes.md").is_file(), sorted(
             p.name for p in tmp_path.iterdir())
@@ -5644,7 +6521,7 @@ class TestExport:
         monkeypatch.setattr(paths, "_launch_dir", here)
         monkeypatch.chdir(project)
 
-        chat._export_transcript(_ctx_with([_Msg("user", "frage")]), "transkript.md")
+        chat.transcript._export_transcript(_ctx_with([_Msg("user", "frage")]), "transkript.md")
 
         assert (here / "transkript.md").is_file()
         assert not (project / "transkript.md").exists(), "written into the project"
@@ -5656,20 +6533,64 @@ class TestExport:
         target = tmp_path / "transcript.md"
         target.write_text("von gestern", encoding="utf-8")
 
-        chat._export_transcript(_ctx_with([_Msg("user", "frage")]), str(target))
+        chat.transcript._export_transcript(_ctx_with([_Msg("user", "frage")]), str(target))
 
         assert target.read_text(encoding="utf-8") == "von gestern"
         assert "exists already" in capsys.readouterr().out
+
+    def test_the_file_gets_the_permissions_any_new_file_gets(self, tmp_path, monkeypatch):
+        """Its owner's alone, a transcript in a shared folder is one nobody else there can read."""
+        import agent_system.cli_utils.chat as chat
+        from agent_system.utils import io as store
+
+        asked = []
+
+        def opened(path, flags, mode=0o777, **kwargs):
+            asked.append(mode)
+            return real(path, flags, mode, **kwargs)
+
+        real = os.open
+        monkeypatch.setattr(store.os, "open", opened)
+        chat.transcript._export_transcript(_ctx_with([_Msg("user", "frage")]), str(tmp_path / "transcript.md"))
+
+        assert asked == [0o666], [oct(mode) for mode in asked]   # what the umask takes away is the person's
 
     def test_an_empty_session_writes_nothing(self, tmp_path, capsys):
         import agent_system.cli_utils.chat as chat
 
         target = tmp_path / "leer.md"
 
-        chat._export_transcript(_ctx_with([]), str(target))
+        chat.transcript._export_transcript(_ctx_with([]), str(target))
 
         assert not target.exists()
         assert "Nothing to export" in capsys.readouterr().out
+
+    def test_a_broken_character_does_not_cost_the_copy(self, tmp_path):
+        """The half of an emoji ended the chat and left an empty file, which made the next /export refuse. It is
+        also what keeps such a session from being saved: this copy is then the only one."""
+        import agent_system.cli_utils.chat as chat
+
+        target = tmp_path / "transcript.md"
+
+        chat.transcript._export_transcript(
+            _ctx_with([_Msg("user", "halbes emoji \ud83d hier"), _Msg("assistant", "ja 😀")]), str(target))
+
+        written = target.read_text(encoding="utf-8")
+        assert "halbes emoji ? hier" in written and "ja 😀" in written
+
+    def test_a_transcript_that_cannot_be_written_leaves_no_file(self, monkeypatch, tmp_path, capsys):
+        import agent_system.cli_utils.chat as chat
+
+        def full(*args):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr("agent_system.utils.io.os.replace", full)
+        target = tmp_path / "transcript.md"
+
+        chat.transcript._export_transcript(_ctx_with([_Msg("user", "frage")]), str(target))
+
+        assert list(tmp_path.iterdir()) == []
+        assert "Could not write" in capsys.readouterr().out
 
     def test_the_repl_dispatches_it(self, monkeypatch, tmp_path):
         import agent_system.cli_utils.chat as chat
@@ -5683,7 +6604,7 @@ class TestExport:
 
 
 def _message_text_of(message):
-    from agent_system.cli_utils.chat import _message_text
+    from agent_system.chat_actions import message_text as _message_text
 
     return _message_text(message)
 
@@ -5694,7 +6615,7 @@ def _presence_ctx(tmp_path, monkeypatch, session_id="wake1", user="u"):
     AGENT_SESSION_STORAGE_PATH at call time, so pointing that at tmp_path
     gives the production object, with production lock and marker files.
     """
-    from agent_system.cli_utils.chat import _ChatContext
+    from agent_system.cli_utils.chat.context import _ChatContext
     from agent_system.config.models import SessionPresenceConfig
     from agent_system.core.session_presence import presence_for
 
@@ -5938,6 +6859,47 @@ class TestComposeInEditor:
 
         assert seen.get("path"), "the editor was never started"
         assert not os.path.exists(seen["path"])
+
+    def _writes(self, tmp_path, monkeypatch, data, ending=""):
+        script = tmp_path / "fake_editor.py"
+        script.write_text(f"import sys, time\nopen(sys.argv[1], 'wb').write({data!r})\n{ending}\n", encoding="utf-8")
+        self._editor(monkeypatch, f"{sys.executable} {script}")
+
+    @pytest.mark.parametrize("encoding", ["cp1252", "utf-16", "utf-8-sig"])
+    def test_whatever_encoding_the_editor_saves_in(self, tmp_path, monkeypatch, encoding):
+        """A file saved as ANSI or "Unicode" ended the chat with a UnicodeDecodeError and was deleted."""
+        import agent_system.cli_utils.chat as chat
+
+        monkeypatch.setattr(chat.prompt_input.locale, "getencoding", lambda: "cp1252")
+        self._writes(tmp_path, monkeypatch, "Gr\xfc\xdfe\r\nzwei\r\n".encode(encoding))
+        assert _compose_in_editor("") == "Gr\xfc\xdfe\nzwei"
+
+    @pytest.mark.parametrize("written, kept", [("an hour of work", True), ("the seed", False), ("", False)])
+    def test_what_was_written_survives_an_editor_that_fails(self, tmp_path, monkeypatch, capsys, written, kept):
+        monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+        self._writes(tmp_path, monkeypatch, written.encode(), "sys.exit(3)")
+        assert _compose_in_editor("the seed") is None
+
+        files = list(tmp_path.glob("agent-chat-*.md"))
+        assert [f.read_text(encoding="utf-8") for f in files] == ([written] if kept else [])
+        out = capsys.readouterr().out
+        assert "ended with 3" in out
+        assert (str(files[0]) in out) if kept else ("kept in" not in out)
+
+    def test_a_ctrl_c_does_not_take_the_open_file_away(self, tmp_path, monkeypatch):
+        """The chat prompted again beside the open editor, and what was saved there afterwards was lost."""
+        self._writes(tmp_path, monkeypatch, b"early", "time.sleep(0.8)\nopen(sys.argv[1], 'wb').write(b'saved late')")
+        before = signal.getsignal(signal.SIGINT)
+        loop = asyncio.new_event_loop()
+        try:
+            loop.call_later(0.3, signal.raise_signal, signal.SIGINT)
+            text = _compose_in_editor("", loop=loop)
+        except KeyboardInterrupt:
+            pytest.fail("the Ctrl-C ended the wait for the editor")
+        finally:
+            loop.close()
+        assert text == "saved late"
+        assert signal.getsignal(signal.SIGINT) is before, "Ctrl-C stays dead after /edit"
 
     def test_it_refuses_when_an_end_is_redirected(self, monkeypatch, capsys):
         """The editor inherits this process's stdout. With it redirected

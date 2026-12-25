@@ -3,10 +3,8 @@
 /history and /last read the session's messages back (tool calls and results
 compact or in full), /undo and /retry cut the last exchange off -- /undo
 files and /rewind put back the files it changed too -- and /export and /copy
-hand the text to a file or the clipboard.
-
-One module per topic of commands: repl.py's command table points each
-command at its handler here (_on_<command>).
+hand the text to a file or the clipboard. repl.py's command table points each
+command at its handler (_on_<command>).
 """
 from __future__ import annotations
 
@@ -27,10 +25,13 @@ from agent_system.chat_actions import (
     starts_a_turn,
     tool_call_summary,
     transcript_markdown,
+    typed_text,
 )
 from agent_system.chat_commands import parse_undo
+from ...llm.message_roles import is_injected_note
 from ...paths import user_path
-from . import context, interruptible
+from ...utils.io import atomic_write_text
+from . import context, display, interruptible
 
 if TYPE_CHECKING:
     from .context import _ChatContext
@@ -50,30 +51,16 @@ def _decode(text: Any) -> Any:
         return None
 
 
-_one_line = one_line
-
-
-_tool_call_summary = tool_call_summary
-
-
-#: One reader for both shapes of a message, shared with the web surface.
-_message_text = message_text
-
-
-#: /history and /last cut at the same place /undo does.
-_is_real_turn = starts_a_turn
-
-
 def _render_tool_call(renderer: ChatRenderer, call: Any, full: bool) -> None:
     """One tool request: compact for /history, key-per-line for /last."""
-    name, arguments = _tool_call_summary(call)
+    name, arguments = tool_call_summary(call)
     data = _decode(arguments)
     if not full:
         if isinstance(data, dict):
-            inner = ", ".join(f"{k}={_one_line(v, 40)}" for k, v in data.items())
+            inner = ", ".join(f"{k}={one_line(v, 40)}" for k, v in data.items())
         else:
-            inner = _one_line(arguments or "", 80)
-        renderer.println(f"  → {name}({_one_line(inner, 100)})", color="34")
+            inner = one_line(arguments or "", 80)
+        renderer.println(f"  → {name}({one_line(inner, 100)})", color="34")
         return
 
     renderer.println(f"→ {name}", color="34")
@@ -87,13 +74,11 @@ def _render_tool_call(renderer: ChatRenderer, call: Any, full: bool) -> None:
 def _render_fields(renderer: ChatRenderer, data: dict, color: str) -> None:
     """A tool call's arguments or its result in full: one key per line."""
     for key, value in data.items():
-        # Escaped newlines are what made this a wall of text -- render the
-        # value as the lines it actually is.
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         lines = text.splitlines()
         if len(lines) <= 1:
-            # The LINE, not the raw text: a value ending in "\n" is one line,
-            # and printing it whole put a blank line under it.
+            # The line, not the raw text: a value ending in "\n" would leave a
+            # blank line under it.
             renderer.println(f"    {key}: {lines[0] if lines else ''}", color=color)
         else:
             renderer.println(f"    {key}:", color=color)
@@ -103,15 +88,15 @@ def _render_fields(renderer: ChatRenderer, data: dict, color: str) -> None:
 
 def _render_tool_result(renderer: ChatRenderer, message: Any, full: bool) -> None:
     """One tool result, mirroring _render_tool_call's two modes."""
-    raw = _message_text(message)
+    raw = message_text(message)
     data = _decode(raw)
     if not full:
         if isinstance(data, dict):
             status = data.get("status", "")
             body = data.get("content") or data.get("stdout") or data.get("changes") or ""
-            renderer.println(f"  ← {status} {_one_line(body, 70)}".rstrip(), color="32")
+            renderer.println(f"  ← {status} {one_line(body, 70)}".rstrip(), color="32")
         else:
-            renderer.println(f"  ← {_one_line(raw, 90)}", color="32")
+            renderer.println(f"  ← {one_line(raw, 90)}", color="32")
         return
 
     if isinstance(data, dict):
@@ -122,11 +107,7 @@ def _render_tool_result(renderer: ChatRenderer, message: Any, full: bool) -> Non
 
 
 def _show_history(ctx: "_ChatContext", renderer: ChatRenderer, payload: str) -> None:
-    """Print the recent exchange: what was asked, what came back.
-
-    The live region collapses each turn into a few lines and the answer
-    scrolls away -- this is the only way back to it without leaving the chat.
-    """
+    """Print the recent exchanges: what was asked, what came back."""
     try:
         limit = max(int(payload), 1) if payload else 6
     except ValueError:
@@ -138,12 +119,11 @@ def _show_history(ctx: "_ChatContext", renderer: ChatRenderer, payload: str) -> 
         print("No messages in this session yet.")
         return
 
-    # Count backwards in USER turns, so "6" means six exchanges rather than
-    # six raw messages (a single turn can hold a dozen tool messages).
+    # Counted in exchanges, not in messages.
     start = 0
     seen = 0
     for i in range(len(messages) - 1, -1, -1):
-        if _is_real_turn(messages[i]):
+        if starts_a_turn(messages[i]):
             seen += 1
             if seen >= limit:
                 start = i
@@ -155,9 +135,17 @@ def _show_history(ctx: "_ChatContext", renderer: ChatRenderer, payload: str) -> 
     print(f"Last {seen} exchange(s) of session {ctx.session_id}:")
     for message in messages[start:]:
         role = getattr(message, "role", "?")
-        text = _message_text(message).strip()
+        text = message_text(message).strip()
 
-        if role == "user":
+        if role == "developer" or is_injected_note(message):
+            # Not a turn anybody took. Hidden, the history would read as if the
+            # agent knew things nobody had told it.
+            line = note_line(message)
+            if not line:
+                continue
+            renderer.println("")
+            renderer.println(line, color="90")
+        elif role == "user":
             if not text:
                 continue
             renderer.println("")
@@ -167,15 +155,6 @@ def _show_history(ctx: "_ChatContext", renderer: ChatRenderer, payload: str) -> 
                 renderer.println(text, color="90")
             for call in getattr(message, "tool_calls", None) or []:
                 _render_tool_call(renderer, call, full=False)
-        elif role == "developer":
-            # Not a turn anybody took -- the run putting something in front of
-            # the model. Hidden, the history reads as if the agent knew things
-            # nobody had told it.
-            line = note_line(message)
-            if not line:
-                continue
-            renderer.println("")
-            renderer.println(line, color="90")
         elif role == "tool":
             _render_tool_result(renderer, message, full=False)
     renderer.commit()
@@ -183,15 +162,11 @@ def _show_history(ctx: "_ChatContext", renderer: ChatRenderer, payload: str) -> 
 
 
 def _show_last(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
-    """Full tool calls and results of the most recent turn.
-
-    Chat collapses every tool call to one status line, so what a tool actually
-    RETURNED is invisible -- this is the chat equivalent of run's --show-tools.
-    """
+    """Full tool calls and results of the most recent turn, what --show-tools prints for a one-shot run."""
     messages = context._session_messages(ctx)
     last_user = None
     for i in range(len(messages) - 1, -1, -1):
-        if _is_real_turn(messages[i]):
+        if starts_a_turn(messages[i]):
             last_user = i
             break
     if last_user is None:
@@ -213,17 +188,12 @@ def _show_last(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
 
 
 def _drop_last_exchange(ctx: "_ChatContext") -> Optional[Any]:
-    """Remove the last question and everything that answered it.
+    """Remove the last question and everything that answered it from the agent's own message list; the session
+    file follows on the next save.
 
-    Returns the MESSAGE, not its text: an attachment makes it multimodal, and
-    ``/retry`` has to send the parts again. Reading it back as text handed the
-    model "what is wrong here? [image_url]" -- a billed turn about nothing.
-
-    The agent's own message list is what gets cut; the session file follows on
-    the next save. A retry that left the first attempt in the history would
-    ask the model to improve on an answer it can still see.
+    Returns the message, not its text: ``/retry`` has to send its parts again.
     """
-    tracker = getattr(ctx.agent, "_session_tracker", None)
+    tracker = context._tracker(ctx)
     if tracker is None:
         return None
     kept, dropped = split_off_last_exchange(context._session_messages(ctx))
@@ -233,7 +203,7 @@ def _drop_last_exchange(ctx: "_ChatContext") -> Optional[Any]:
         tracker.set_session_messages(ctx.session_id, kept)
     except Exception as e:
         logger.error("Could not drop the last exchange: %s", e, exc_info=True)
-        print(f"Could not drop the last exchange: {e}")
+        display._say(f"Could not drop the last exchange: {e}")
         return None
     return dropped
 
@@ -247,25 +217,31 @@ def _file_rewinder_or_say() -> Any:
     return rewinder
 
 
+def _put_files_back(loop: asyncio.AbstractEventLoop, ctx: "_ChatContext", rewinder: Any,
+                    checkpoint: Optional[int], overwrite: bool) -> str:
+    """The files as they were before *checkpoint* (None: before the last exchange); prints what came of it and
+    returns its status. A worker thread puts them back, which no cancel stops: a Ctrl-C waits for it."""
+    report = interruptible._run_to_the_end(loop, loop.create_task(rewinder.rewind(
+        user_id=ctx.session_user, session_id=ctx.session_id, messages=context._session_messages(ctx),
+        checkpoint=checkpoint, registry=getattr(ctx.agent, "registry", None), overwrite=overwrite)),
+        "finishing -- files are being put back; Ctrl-C again to stop waiting")
+    display._say(report["text"])
+    return report["status"]
+
+
 def _rewind_last_turn(loop: asyncio.AbstractEventLoop, ctx: "_ChatContext", overwrite: bool) -> bool:
-    """`/undo files`: put back the files the last exchange changed, BEFORE it is
+    """`/undo files`: put back the files the last exchange changed, before it is
     dropped. False when the exchange has to stay -- nothing to take back, no
-    rewinder, or a rewind that was refused or only partly went through (what
-    it says is printed): the person looks, and tries again."""
+    rewinder, or a rewind that was refused or only partly went through."""
     from agent_system.file_rewind import NOTHING, REWOUND
 
-    messages = context._session_messages(ctx)
-    if split_off_last_exchange(messages)[1] is None:
+    if split_off_last_exchange(context._session_messages(ctx))[1] is None:
         print("Nothing to take back in this session yet.")
         return False
     rewinder = _file_rewinder_or_say()
     if rewinder is None:
         return False
-    report = interruptible._run_to_the_end(loop, rewinder.rewind(
-        user_id=ctx.session_user, session_id=ctx.session_id, messages=messages, checkpoint=None,
-        registry=getattr(ctx.agent, "registry", None), overwrite=overwrite))
-    print(report["text"])
-    if report["status"] not in (REWOUND, NOTHING):
+    if _put_files_back(loop, ctx, rewinder, None, overwrite) not in (REWOUND, NOTHING):
         print("(the exchange stays -- /undo without 'files' drops it and leaves the files)")
         return False
     return True
@@ -288,48 +264,42 @@ def _rewind_command(loop: asyncio.AbstractEventLoop, ctx: "_ChatContext", payloa
             user_id=ctx.session_user, session_id=ctx.session_id, messages=context._session_messages(ctx)),
             "/rewind")
         if finished:
-            print(listing["text"])
+            display._say(listing["text"])
         return
-    report = interruptible._run_to_the_end(loop, rewinder.rewind(
-        user_id=ctx.session_user, session_id=ctx.session_id, messages=context._session_messages(ctx),
-        checkpoint=request.checkpoint, registry=getattr(ctx.agent, "registry", None),
-        overwrite=request.overwrite))
-    print(report["text"])
+    _put_files_back(loop, ctx, rewinder, request.checkpoint, request.overwrite)
 
 
 def _export_transcript(ctx: "_ChatContext", payload: str) -> None:
     """Write the conversation to a markdown file.
 
-    An existing file is never overwritten: the obvious name (`/export`
-    without a path) is the same for every export of one session, and losing
-    yesterday's transcript to today's would be silent.
+    An existing file is never overwritten: without a path every export of one
+    session has the same name.
     """
     messages = context._session_messages(ctx)
     if not messages:
         print("Nothing to export -- this session has no messages yet.")
         return
-    # Written where the person stands, not where the process runs -- the chat
-    # runs from the project since enter_project(). user_path also holds the ~
-    # handling this used to do itself: `/export ~$notes.md`, the lock file Word
-    # leaves beside a document, RAISED out of pathlib and took the chat down.
+    # Where the person stands, not where the process runs: the chat runs from
+    # the project (enter_project).
     path = user_path(payload.strip() or f"chat-{ctx.session_id}.md")
     if path.exists():
-        print(f"{path} exists already -- /export <path> writes somewhere else.")
+        display._say(f"{path} exists already -- /export <path> writes somewhere else.")
         return
 
+    markdown = transcript_markdown(messages, agent_name=ctx.entry_name,
+                                   session_id=ctx.session_id, llm=ctx.llm_label())
     try:
-        path.write_text(
-            transcript_markdown(messages, agent_name=ctx.entry_name,
-                                session_id=ctx.session_id, llm=ctx.llm_label()),
-            encoding="utf-8")
+        # Atomic: a file left half written would make the next /export refuse. And a broken character must not
+        # cost the copy: it also keeps a session from being saved.
+        atomic_write_text(path, markdown.encode("utf-8", "replace").decode("utf-8"), mode=0o666)
     except OSError as e:
-        print(f"Could not write {path}: {e}")
+        display._say(f"Could not write {path}: {e}")
         return
-    print(f"Written: {path.resolve()}")
+    display._say(f"Written: {path.resolve()}")
 
 
 def _clipboard_writers() -> list[list[str]]:
-    """The clipboard commands to try, best first, for this platform."""
+    """The clipboard commands of this platform, best first."""
     if os.name == "nt":
         return [["clip"]]
     if sys.platform == "darwin":
@@ -341,9 +311,8 @@ def _clipboard_writers() -> list[list[str]]:
 def _copy_to_clipboard(text: str) -> Optional[str]:
     """Put *text* on the system clipboard. Returns the error, or None on success.
 
-    Bytes, not a str through ``input=``: `clip` on Windows reads its stdin in
-    the console codepage and turns every umlaut in an answer into a question
-    mark -- measured. It does understand UTF-16LE, which is what it gets here.
+    UTF-16LE for `clip` on Windows: anything else it reads in the console
+    codepage, and an umlaut becomes a question mark.
     """
     encoding = "utf-16-le" if os.name == "nt" else "utf-8"
     payload = text.encode(encoding, errors="replace")
@@ -356,9 +325,8 @@ def _copy_to_clipboard(text: str) -> Optional[str]:
         except FileNotFoundError:
             continue
         except (subprocess.CalledProcessError, OSError) as e:
-            # Installed but not usable is not the end of the list: wl-copy is
-            # on plenty of X11 machines and exits non-zero there, and giving
-            # up on it would skip the xclip that would have taken the text.
+            # Installed is not usable: wl-copy exits non-zero on an X11
+            # machine, where xclip takes the text.
             refused.append(f"{argv[0]}: {e}")
     if refused:
         return "; ".join(refused)
@@ -367,19 +335,14 @@ def _copy_to_clipboard(text: str) -> Optional[str]:
 
 
 def _copy_last_answer(ctx: "_ChatContext") -> None:
-    """``/copy``: the agent's last answer onto the clipboard, as it was written.
-
-    The TEXT of the message, not what the terminal made of it: the live region
-    wraps to the window and shortens tool lines, so copying from the scrollback
-    gives back a hard-wrapped, truncated version of what the model said.
-    """
+    """``/copy``: the agent's last answer onto the clipboard, as the model wrote it, not as the terminal wrapped it."""
     text = last_answer(context._session_messages(ctx))
     if not text:
         print("No answer to copy yet.")
         return
     error = _copy_to_clipboard(text)
     if error:
-        print(f"Could not copy: {error}")
+        display._say(f"Could not copy: {error}")
     else:
         lines = text.count("\n") + 1
         print(f"Copied the last answer ({len(text)} chars, {lines} line(s)).")
@@ -397,36 +360,40 @@ def _take_back(repl: _Repl, command: str, payload: str) -> Optional[Any]:
         print(f"/{command} takes 'files' and 'overwrite' (with files): "
               f"/{command} files puts back the files the exchange changed too.")
         return None
+    refused, ctx.refused_task = ctx.refused_task, None
+    if refused is not None:
+        asked = refused if isinstance(refused, str) else message_text(refused)
+        if command == "undo":
+            print(f"Nothing to take back: your last message never got into the session ({one_line(asked, 70)}).")
+            return None
+        print(f"{repl.prompt}{one_line(asked, 200)}")
+        return refused
     if undo.files and not _rewind_last_turn(repl.loop, ctx, undo.overwrite):
         return None
     dropped = _drop_last_exchange(ctx)
     if dropped is None:
         print("Nothing to take back in this session yet.")
         return None
-    asked = _message_text(dropped).strip()
-    print(renderer._colored(f"(dropped: {_one_line(asked, 70)})", "90"))
+    if repl.editor:
+        repl.editor.suggestion = None  # it answered the answer that is gone
+    asked = typed_text(dropped).strip()
+    print(renderer._colored(f"(dropped: {one_line(asked, 70)})", "90"))
     # The record has to match what the agent now holds, or the
-    # next `--session <id>` brings the dropped turn back --
-    # which is also why a session emptied by /undo is written
-    # empty (services/session_service.py, SessionTracker.emptied).
-    # A save that fails is named without guessing at the cause.
+    # next `--session <id>` brings the dropped turn back; a
+    # session emptied by /undo is written empty (SessionTracker.emptied).
     if not ctx.was_new_session and not context._save_now(repl.loop, ctx):
         print(f"(the shortened session was NOT written -- "
               f"--session {ctx.session_id} still brings the "
               f"dropped turn back)", file=sys.stderr)
     if command == "undo":
         return None
-    # /retry asks the same thing again, as a turn of its own,
-    # with the parts it was sent with (an image, an audio file).
-    # The MESSAGE goes back, not its content: the agent takes a
-    # str or a ChatMessage, and the bare list of parts fell
-    # through both -- sanitize_for_llm cannot read a list and
-    # returns "", so the retry billed a turn about nothing.
+    # The message, with the parts it was sent with (an image, an audio
+    # file): the agent takes a str or a ChatMessage, not a bare list of parts.
     task = dropped if getattr(dropped, "content", None) else asked
     if not isinstance(task, str) and ctx.attachments:
         print("(/attach stays queued: this retry sends the parts "
               "the dropped message carried)")
-    print(f"{repl.prompt}{_one_line(asked, 200)}")
+    print(f"{repl.prompt}{one_line(asked, 200)}")
     return task
 
 

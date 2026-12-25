@@ -273,7 +273,7 @@ class TestTheChatQueue:
 
     def test_a_file_that_vanished_since_it_was_queued_stops_the_send(
             self, tmp_path, capsys):
-        from agent_system.cli_utils.chat import _task_with_attachments
+        from agent_system.cli_utils.chat.sessions import _task_with_attachments
 
         gone = tmp_path / "weg.png"
         gone.write_bytes(b"x")

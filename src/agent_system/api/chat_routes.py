@@ -409,7 +409,7 @@ async def chat_undo(request: Request, force: bool = Query(default=False),
     refused answers 409 with what stands in the way, and the exchange
     stays.
     """
-    from agent_system.chat_actions import message_text, message_role
+    from agent_system.chat_actions import message_role, typed_text
 
     current_user = await ctx.enforce_endpoint_security(request)
     user_id = viewer(current_user)
@@ -431,9 +431,7 @@ async def chat_undo(request: Request, force: bool = Query(default=False),
     # The person's words go back into the input, not what a hook wrote in
     # front of them (simple_prompt_inject task_start): sent again, the
     # hook writes it anew.
-    text = message_text(dropped)
-    for prefix in (getattr(dropped, "prefixed_by", None) or {}).values():
-        text = text.replace(prefix, "", 1)
+    text = typed_text(dropped)
     return {
         "session_id": session_id,
         "dropped": {

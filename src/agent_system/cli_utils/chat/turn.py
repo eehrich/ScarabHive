@@ -2,26 +2,28 @@
 
 run_chat_turn feeds the agent's event stream into the renderer and adds up
 what its calls cost. _execute_turn runs it on the REPL's loop, claimed for
-the session and with the type-ahead beside it; _cancel_turn is the two-stage
+the session and with the type-ahead beside it, and gives back what it took
+(_Taken) whatever a Ctrl-C hits; _cancel_turn is the two-stage
 Ctrl-C -- a graceful cancel through the agent first, a hard one when the
-grace runs out. _render_answer shows what came back.
-
-Its own module because the turn is the one part of the chat that runs the
-agent; the REPL (repl.py) decides WHAT runs and reads the result.
+grace runs out. _render_answer shows what came back. What runs, and what the
+chat does with the result, is the REPL's (repl.py).
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 import sys
+from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, Optional
 
+from agent_system.chat_actions import message_role
+
 from ...core.session_presence import note_stop
+from ...llm.message_roles import opens_a_turn
 from ...llm.model_tiers import run_tiers
-from ...llm.pricing import normalize_usage
 from ..common import show_answer, status_lines
-from ..event_loop import drain
-from . import context, token_usage, typeahead
+from ..event_loop import drain, run_on
+from . import context, display, token_usage, typeahead
 
 if TYPE_CHECKING:
     from .context import _ChatContext
@@ -47,21 +49,18 @@ async def run_chat_turn(
     state: Optional[dict] = None,
     llm_tiers: Optional[dict] = None,
 ) -> dict:
-    """Run one task through the agent, feeding all output into the renderer.
+    """Run one task (a str or a ChatMessage) through the agent, feeding all output into the renderer.
 
-    `state` is a caller-owned dict: the request_id is written into it as soon
-    as the start event arrives, so a Ctrl-C handler outside this coroutine can
-    cancel the in-flight request even though this coroutine never returned.
+    `state` is the caller's dict: what a Ctrl-C handler outside needs of a turn
+    that never returns (its request_id, its usage, a refusal) stands in it as
+    soon as it is known.
     """
+    usage = token_usage.TurnUsage(agent, llm_override)
     result: dict[str, Any] = {"summary": None, "cancelled": False, "errors": [],
-                              "usage": {}}
-    last_call_usage: Any = None  # to spot the final event repeating it
-    call_key: Optional[tuple[Optional[str], bool]] = None  # who answered it
+                              "usage": usage.totals}
     if state is None:
         state = {}
-    # The same dict: a turn cancelled from outside never returns, and what
-    # its calls cost has to reach the session total anyway.
-    state["usage"] = result["usage"]
+    state["usage"] = usage.totals
 
     def on_status(event: Any) -> None:
         renderer.handle_status(event)
@@ -71,73 +70,40 @@ async def run_chat_turn(
             questions.see(event)
 
     try:
-        async with status_lines(show_status, on_status):
-            async for ev in agent.run_events(
-                task,
-                request_id=state.get("request_id"),
-                session_id=session_id,
-                llm_override=llm_override,
-                llm_profile_info_override=llm_profile_info,
-                llm_tiers=llm_tiers or {},
-            ):
+        # Closed here, whatever ends the loop: a run left open keeps its session locked until it is collected as
+        # garbage, and the next turn is refused.
+        async with status_lines(show_status, on_status), aclosing(agent.run_events(
+            task,
+            request_id=state.get("request_id"),
+            session_id=session_id,
+            llm_override=llm_override,
+            llm_profile_info_override=llm_profile_info,
+            llm_tiers=llm_tiers or {},
+        )) as events:
+            async for ev in events:
                 t = ev.get("type")
                 if t == "start":
                     state["request_id"] = ev.get("request_id")
                 elif t in ("thinking_delta", "reasoning_delta"):
-                    # Gated like the one-shot's token stream: --no-status means
-                    # stdout carries answers only.
+                    # --no-status: stdout carries answers only.
                     if show_status:
                         renderer.thinking_delta()
                 elif t == "thinking_complete":
                     renderer.thinking_done()
                     assistant = ev.get("assistant") or {}
                     content = assistant.get("content")
-                    # Only intermediate steps (with tool calls) are narrated here;
-                    # the last step's content arrives again as the final event and
-                    # would show twice otherwise.
+                    # Only intermediate steps (with tool calls): the last step's
+                    # content arrives again as the final event.
                     if show_status and assistant.get("tool_calls") and isinstance(content, str):
                         renderer.narration(content)
-                    # Usage rides on thinking_complete per LLM call; sum them so a
-                    # multi-step turn reports the whole turn, not just the last call.
-                    call_usage = ev.get("usage")
-                    if call_usage is not None:
-                        # Only a call that REPORTED usage may set the key: the
-                        # server also emits thinking_complete without usage (and
-                        # with its own model on it), and a later step back on the
-                        # base model would then re-label the escalated call's
-                        # tokens -- and size the context bar with the wrong window.
-                        call_key = token_usage._call_pricing_key(agent, llm_override, ev)
-                        token_usage._accumulate_usage(result["usage"], call_usage, *call_key)
-                    # Only a call that REPORTED usage becomes the reference. The
-                    # server emits thinking_complete without it (server.py: the
-                    # empty-assistant branch, and both `if usage` guards), and
-                    # letting that reset the reference to None cost twice: the
-                    # context fill fell back to nothing, and the final event no
-                    # longer recognized itself as a repeat -- so the last call
-                    # was billed a second time.
-                    if call_usage is not None:
-                        last_call_usage = call_usage
+                    usage.call(ev)
                 elif t == "heartbeat":
                     if show_status:
                         renderer.thinking_tick()
                 elif t == "final":
                     result["summary"] = ev.get("summary") or ""
-                    # The reply the agent suggests to its user: the next prompt offers it.
                     result["reply_suggestion"] = ev.get("reply_suggestion")
-                    # The final event usually REPEATS the last LLM call's usage
-                    # (server.py: final_event["usage"] = llm_out["usage"]), which
-                    # already arrived as thinking_complete -- summing both counted
-                    # that call twice and inflated every turn.
-                    # A final whose usage no thinking_complete reported is a call of
-                    # its own and must count (the max-steps call was one, before it
-                    # became a regular step). Same payload => the repeat; anything
-                    # else => a real extra call.
-                    final_usage = ev.get("usage")
-                    if final_usage is not None and final_usage != last_call_usage:
-                        # The final event names no model; the last call's does.
-                        token_usage._accumulate_usage(result["usage"], final_usage, *(
-                            call_key or token_usage._call_pricing_key(agent, llm_override, ev)))
-                        last_call_usage = final_usage
+                    usage.final(ev)
                 elif t == "error":
                     message = str(ev.get("message") or "unknown error")
                     result["errors"].append(message)
@@ -145,112 +111,175 @@ async def run_chat_turn(
                     from ...servers.agent.server import refused_before_the_run
 
                     if refused_before_the_run(ev):  # it ran nothing: the chat saves nothing after it
-                        # in the state too: a Ctrl-C that cancels the turn drops this result (_cancel_turn)
+                        # in the state too: a Ctrl-C drops this result (_cancel_turn)
                         result["refused"] = state["refused"] = ev["error_type"]
                 elif t == "cancelled":
                     result["cancelled"] = True
                 elif t == "end":
                     break
-                # Everything else (thinking step markers, continuation, ...) is
-                # progress bookkeeping without display value in this mode.
     finally:
         renderer.close()
+    return {**result, **usage.context()}
 
-    # How full the window is after this turn: the LAST call's prompt (the whole
-    # history as the model saw it) plus what it answered. Summing every call
-    # would report the turn's throughput instead -- a multi-step turn sends the
-    # same history again and again.
-    # A client that ran a conversation of its own (a coding CLI) says its counts are none of this one's size.
-    if last_call_usage is not None and last_call_usage.get("reflects_context") is not False:
-        call = normalize_usage(last_call_usage)
-        result["context_tokens"] = call.prompt_tokens + call.completion_tokens
-    # The window of the client the turn ran on: after --llm or /model that is
-    # the override, and the fill was computed against the old model's size.
-    # Only when that client is also the one that ANSWERED: a fallback runs on
-    # a third client whose window nobody here knows, and dividing its tokens
-    # by this one states a fill that is not true. Without a window the footer
-    # shows the tokens alone, which is what we actually know.
-    client = llm_override or getattr(agent, "llm", None)
-    window = getattr(client, "context_window", None)
-    answered_by = call_key[0] if call_key else None
-    if (isinstance(window, int) and window > 0
-            and (answered_by is None or answered_by == getattr(client, "model", None))):
-        result["context_window"] = window
 
-    return result
+class _Taken:
+    """What a turn holds while it runs: the claim on its session, its tasks, the keys, the marks under its id.
+
+    Each is noted here in the line that takes it, for a Ctrl-C right behind it.
+    """
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, ctx: _ChatContext, renderer: ChatRenderer, state: dict) -> None:
+        self._loop, self._ctx, self._renderer, self._state = loop, ctx, renderer, state
+        self._named = state["request_id"]
+        self.claims: list[Any] = []
+        self.turn: Optional["asyncio.Task"] = None
+        self.poller: Optional["asyncio.Task"] = None
+        self.reader: Optional[typeahead._KeyReader] = None
+        self._steps = [self._end_the_run, self._stop_typing, self._let_go_of_the_session, self._forget_its_ids]
+
+    def give_back(self) -> bool:
+        """Give back what is not given back yet; True when a Ctrl-C fell into it.
+
+        The step it hit runs again, as each of them may, and none is left out.
+        """
+        hit = False
+        while self._steps:
+            try:
+                while self._steps:
+                    self._steps[0]()
+                    del self._steps[0]
+            except KeyboardInterrupt:
+                hit = True
+            except Exception:
+                logger.warning("The end of a turn failed at %s", self._steps[0].__name__, exc_info=True)
+                del self._steps[0]
+        return hit
+
+    def _end_the_run(self) -> None:
+        if self.turn is not None and not self.turn.done():   # another Ctrl-C on the way into its cancel
+            drain(self._loop, self.turn, "the turn")
+
+    def _stop_typing(self) -> None:
+        if self.reader is not None:
+            typeahead._stop_typing(self._loop, self.reader, self.poller, self._renderer, self._state)
+
+    def _let_go_of_the_session(self) -> None:
+        while self.claims:   # off the list in the line that lets go: a second time it would take the chat's own hold
+            self.claims.pop().release(self._ctx.session_id, self._ctx.session_user)
+
+    def _forget_its_ids(self) -> None:
+        from ...core.request_context import release_request_user_tree, release_run_attended
+
+        release_run_attended(self._named)
+        # What the turn registered under its request id (a tool call, a sub-agent) goes with it.
+        for request_id in {self._named, self._state.get("request_id")} - {None, ""}:
+            release_request_user_tree(request_id)
 
 
 def _execute_turn(loop: asyncio.AbstractEventLoop, ctx: _ChatContext,
                   task: str, renderer: ChatRenderer,
                   editor: Optional["_PromptEditor"] = None) -> dict:
-    """One turn on the persistent loop, with two-stage Ctrl-C handling.
+    """One turn on the REPL's loop, with two-stage Ctrl-C handling. *task*: a str or a ChatMessage.
 
-    ``editor`` travels in the turn state so that a line typed AHEAD, which is
-    delivered to the running agent instead of going through the prompt, still
-    reaches the input history.
+    ``editor`` gets the lines typed during the turn into its history.
     """
-    # Named and claimed before it starts: a Ctrl-C before its run takes the
-    # session stops it all the same.
     from ...utils.id import short_id
-    from ...core.request_context import release_run_attended, set_run_attended
-    from ..questions import TurnQuestions
+
     state: dict[str, Any] = {"editor": editor, "request_id": short_id()}
-    named = state["request_id"]
-    claimed = context._claim_turn(ctx, state["request_id"])
-    # Type-ahead needs the live region to place its input line, so it rides
-    # along with ANSI mode.
-    reader = typeahead._KeyReader(active=renderer.ansi)
-    # A person at the terminal: what the run asks them (ask_user, tool_approval)
-    # is shown on a status line and answered with the next line typed -- so the
-    # run is attended where both work, as the web chat's runs are.
-    attended = reader.enabled and ctx.show_status
-    if attended:
-        state["questions"] = TurnQuestions(named, ctx.session_user, renderer.println, agent=ctx.entry_name)
-    set_run_attended(named, attended)
-    turn = loop.create_task(run_chat_turn(
-        ctx.agent, task, ctx.session_id, renderer,
-        show_status=ctx.show_status,
-        llm_override=ctx.llm_override,
-        llm_profile_info=ctx.llm_profile_info,
-        state=state,
-        llm_tiers=run_tiers(context._llm_choice(ctx)),
-    ))
-    poller = (loop.create_task(typeahead._poll_typed_input(reader, renderer, ctx, state))
-              if reader.enabled else None)
+    taken = _Taken(loop, ctx, renderer, state)
+    hit = False
     try:
-        result = loop.run_until_complete(turn)
-    except KeyboardInterrupt:
-        result = _cancel_turn(loop, ctx, turn, state, renderer)
-    except Exception as e:
-        # One broken turn (LLM auth, network, agent bug) must not end the
-        # whole chat: report it and hand the user the next prompt.
-        logger.error("Chat turn failed: %s", e, exc_info=True)
-        renderer.close()
-        print(f"Turn failed: {e}", file=sys.stderr)
-        result = {"summary": None, "cancelled": False, "errors": [str(e)],
-                  "usage": state.get("usage") or {}}
+        try:
+            result = _claim_and_run(loop, ctx, task, renderer, state, taken)
+        finally:
+            hit = taken.give_back()
     finally:
-        # The reader owns terminal state on POSIX -- it has to be restored on
-        # every exit, including Ctrl-C, or the shell stays in cbreak.
-        typeahead._stop_typing(loop, reader, poller, renderer, state)
-        release_run_attended(named)
-        if claimed is not None:
-            claimed.release(ctx.session_id, ctx.session_user)
-        # What the turn registered under its request id (a tool call, a
-        # preloaded tool, a sub-agent) goes with it, as the API lets go of its
-        # request tree when the request ends.
-        from ...core.request_context import release_request_user_tree
-        for request_id in {named, state.get("request_id")} - {None, ""}:
-            release_request_user_tree(request_id)
+        taken.give_back()   # for a Ctrl-C on the way into the first one: what is given back is off its list
+    if hit:   # the turn was over: its answer stands, what was queued behind it goes
+        result["interrupted"] = True
     for key in ("typed_queue", "typed_partial"):
         if state.get(key):
             result[key] = state[key]
+    if state.get("delivered") and result.get("summary"):
+        result["unanswered"] = _waits_behind_the_answer(ctx)
     return result
+
+
+def _claim_and_run(loop: asyncio.AbstractEventLoop, ctx: _ChatContext, task: Any, renderer: ChatRenderer,
+                   state: dict, taken: _Taken) -> dict:
+    """The turn from its claim on the session to its result, the one of a cancelled or broken turn too."""
+    from ...core.request_context import set_run_attended
+    from ..questions import TurnQuestions
+
+    named, editor = state["request_id"], state["editor"]
+    try:
+        # Before it starts: a Ctrl-C before its run takes the session stops it all the same.
+        taken.claims += filter(None, [context._claim_turn(ctx, named)])
+        # Only with ANSI: the input line stands below the live region.
+        reader = taken.reader = typeahead._KeyReader(active=renderer.ansi)
+        if reader.enabled and editor:   # a line begun during the turn before this one goes on in it
+            reader.buffer, editor.draft = editor.draft, ""
+        # A person at the terminal: what the run asks them (ask_user, tool_approval)
+        # is shown on a status line and answered with the next line typed -- so the
+        # run is attended where both work, as the web chat's runs are.
+        attended = reader.enabled and ctx.show_status
+        if attended:
+            state["questions"] = TurnQuestions(named, ctx.session_user, renderer.println, agent=ctx.entry_name)
+        set_run_attended(named, attended)
+        taken.turn = loop.create_task(run_chat_turn(
+            ctx.agent, task, ctx.session_id, renderer,
+            show_status=ctx.show_status,
+            llm_override=ctx.llm_override,
+            llm_profile_info=ctx.llm_profile_info,
+            state=state,
+            llm_tiers=run_tiers(context._llm_choice(ctx)),
+        ))
+        if reader.enabled:
+            taken.poller = loop.create_task(typeahead._poll_typed_input(reader, renderer, ctx, state))
+        return run_on(loop, taken.turn)
+    except KeyboardInterrupt:
+        if taken.turn is None:  # it landed in the set-up: there is no run to cancel
+            note_stop(named)
+            return {"summary": None, "cancelled": True, "errors": [], "usage": {}}
+        return _cancel_turn(loop, ctx, taken.turn, state, renderer)
+    except Exception as e:
+        # A broken turn (LLM auth, network, an agent's bug) does not end the chat.
+        logger.error("Chat turn failed: %s", e, exc_info=True)
+        renderer.close()
+        display._say(f"Turn failed: {e}", error=True)
+        return {"summary": None, "cancelled": False, "errors": [str(e)],
+                "usage": state.get("usage") or {}}
+
+
+def _waits_behind_the_answer(ctx: _ChatContext) -> bool:
+    """Whether a message stands behind the last answer: it came after the run's last step had begun."""
+    for message in reversed(context._session_messages(ctx)):
+        if message_role(message) == "assistant":
+            return False
+        if opens_a_turn(message):
+            return True
+    return False
 
 
 def _cancel_turn(loop: asyncio.AbstractEventLoop, ctx: _ChatContext,
                  turn: "asyncio.Task", state: dict, renderer: ChatRenderer) -> dict:
     """Ctrl-C during a turn: graceful cancel first, hard cancel as fallback."""
+    try:
+        return _cancel_gracefully(loop, ctx, turn, state, renderer)
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError):
+        # The grace ran out, a second Ctrl-C, or the turn broke while it unwound. Left pending it would go on
+        # inside the next prompt.
+        logger.debug("The turn did not end gracefully", exc_info=True)
+        drain(loop, turn, "the turn")
+    renderer.close()
+    # The turn's own result is gone with it; its usage lives on in the state, and a refusal before the run.
+    return {"summary": None, "cancelled": True, "errors": [],
+            "usage": state.get("usage") or {}, **({"refused": state["refused"]} if state.get("refused") else {})}
+
+
+def _cancel_gracefully(loop: asyncio.AbstractEventLoop, ctx: _ChatContext,
+                       turn: "asyncio.Task", state: dict, renderer: ChatRenderer) -> dict:
+    """Ask the agent to end the turn and wait for it: its result, or what kept it from ending raised."""
     # The type-ahead still runs while the turn unwinds: a line typed now must not
     # answer a question of the run its person just stopped (an Allow beats the cancel).
     state.pop("questions", None)
@@ -258,16 +287,11 @@ def _cancel_turn(loop: asyncio.AbstractEventLoop, ctx: _ChatContext,
     print("\nCancelling turn... (Ctrl-C again to force)", file=sys.stderr)
     request_id = state.get("request_id")
     if request_id:
-        # Its user stopped it: noted, so the session is let go marked and nothing
-        # starts it again by itself -- not the prompt's wake watcher, not leaving
-        # the chat (core/session_presence/). Also when the Ctrl-C landed in the
-        # run's own frames and it let go before this.
+        # Its person stopped it: noted, so that nothing starts the session again
+        # by itself -- not the wake watcher, not leaving the chat
+        # (core/session_presence/).
         note_stop(request_id)
-        # Graceful: flips the cancellation token, the agent unwinds and
-        # yields its cancelled/end events through the normal path.
-        # KeyboardInterrupt is NOT an Exception -- a second Ctrl-C here has to
-        # be caught explicitly or it escapes the REPL and kills the chat, the
-        # opposite of the "again to force" we just promised.
+        # The agent unwinds and yields its cancelled/end events as usual.
         try:
             def deliver():
                 return asyncio.wait_for(ctx.agent.cancel_request(request_id), timeout=5)
@@ -276,53 +300,32 @@ def _cancel_turn(loop: asyncio.AbstractEventLoop, ctx: _ChatContext,
             logger.debug("second Ctrl-C during graceful cancel")
         except Exception:
             logger.debug("cancel_request failed", exc_info=True)
-    try:
-        # wait_for cancels the task itself if the grace period runs out.
-        result = _run_waiter(loop, asyncio.wait_for(turn, _CANCEL_GRACE_S))
-        # Race: the turn may have COMPLETED between Ctrl-C and here -- the
-        # agent was already finishing, its token gone, so no "cancelled"
-        # came. A finished answer is shown, not discarded; the Ctrl-C still
-        # counts for what was queued behind it.
-        if result.get("summary") is None:
-            result["cancelled"] = True
-        result["interrupted"] = True
-        return result
-    except (KeyboardInterrupt, asyncio.TimeoutError, asyncio.CancelledError):
-        # The biggest task in the file, and the one that must not be left
-        # pending: its unwinding drains the status queue, unsubscribes and
-        # closes the renderer -- inside whatever run_until_complete comes
-        # next, drawing into the region the next prompt owns by then.
-        drain(loop, turn, "the turn")
-    except Exception:
-        logger.debug("Turn unwind failed", exc_info=True)
-    renderer.close()
-    # The turn's own result is gone with it; its usage lives on in the state, and a refusal before the run.
-    return {"summary": None, "cancelled": True, "errors": [],
-            "usage": state.get("usage") or {}, **({"refused": state["refused"]} if state.get("refused") else {})}
+    # wait_for cancels the task itself if the grace period runs out.
+    result = _run_waiter(loop, asyncio.wait_for(turn, _CANCEL_GRACE_S))
+    # The turn may have completed since the Ctrl-C: a finished answer is
+    # shown, and the Ctrl-C counts for what was queued behind it.
+    if result.get("summary") is None:
+        result["cancelled"] = True
+    result["interrupted"] = True
+    return result
 
 
 def _run_waiter(loop: asyncio.AbstractEventLoop, coro: Any, *, again: Any = None) -> Any:
     """run_until_complete for a wait_for wrapper that a Ctrl-C must not leave behind.
 
-    A second Ctrl-C that lands in the TURN's frames (a slow import inside a
-    hook) ends the loop run with the wrapper still pending: it woke inside the
-    next run_until_complete, re-raised the turn's KeyboardInterrupt there, and
-    asyncio reported "Task exception was never retrieved" when the chat ended.
-    The task is created here so it can be drained; asyncio reads the exception
-    of a task it raised in its own step only when it created that task itself,
-    so that is done here too.
+    A second Ctrl-C ends the loop run with the wrapper still pending, and it
+    would wake inside the next run_until_complete and raise the turn's
+    KeyboardInterrupt there. It is a task made here, so that it can be drained
+    and its exception retrieved.
 
-    ``again``: for the graceful cancel, which a Ctrl-C must not lose -- it
-    makes the waiter anew. The waiter runs to its own timeout instead of
-    being cancelled: cancelled before its first step, the cancel never
-    reached the agent, and the turn ran on -- calling the LLM -- until the
-    grace ran out. One the Ctrl-C landed in (its own step raised it, the
-    cancel half delivered: the agent's cancel does its work in that step) is
-    made again; a cancel is idempotent.
+    ``again`` makes the waiter anew: for the graceful cancel, which a Ctrl-C
+    must not lose, or the turn goes on calling the LLM until the grace runs
+    out. That waiter runs to its own timeout instead of being cancelled, and
+    one the Ctrl-C landed in is made again; a cancel is idempotent.
     """
     waiter = loop.create_task(coro)
     try:
-        return loop.run_until_complete(waiter)
+        return run_on(loop, waiter)
     except BaseException:
         for _ in range(3 if again else 0):
             if waiter.done():
@@ -330,7 +333,7 @@ def _run_waiter(loop: asyncio.AbstractEventLoop, coro: Any, *, again: Any = None
                     break
                 waiter = loop.create_task(again())
             try:
-                loop.run_until_complete(asyncio.gather(waiter, return_exceptions=True))
+                run_on(loop, asyncio.gather(waiter, return_exceptions=True))
             except KeyboardInterrupt:
                 logger.debug("another Ctrl-C while the cancel was being delivered")
         if not waiter.done():
@@ -341,12 +344,10 @@ def _run_waiter(loop: asyncio.AbstractEventLoop, coro: Any, *, again: Any = None
 
 
 def _render_answer(renderer: ChatRenderer, summary: str) -> None:
-    # rich prints straight to stdout, invisible to the region's offsets.
     renderer.commit()
     print()
     try:
-        # As --color says (show_answer). A Ctrl-C here stops the drawing, not the save.
         show_answer(summary)
-    except KeyboardInterrupt:
+    except KeyboardInterrupt:   # stops the drawing, not the save after it
         print("\n(display interrupted)", file=sys.stderr)
-    print()  # region is already committed; plain spacing line
+    print()

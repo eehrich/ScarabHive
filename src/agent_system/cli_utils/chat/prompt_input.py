@@ -5,24 +5,29 @@ spans several lines), the line editor behind it (_PromptEditor on
 prompt_toolkit, with the session's arrow-up history and Tab completion, or
 plain input() where no console can be driven), piped stdin that starts with
 a byte-order mark, and /edit, which writes the message in $EDITOR instead.
-
-Its own module because all of it gets text from the person into the REPL
-and none of it decides what the text means: the REPL resolves the line, and
-Tab completion asks the REPL what exists (repl._completions_for).
+What the text means, and what Tab may offer, is the REPL's (repl.py).
 """
 from __future__ import annotations
 
 import asyncio
 import codecs
+import locale
 import logging
 import os
+import signal
 import subprocess
 import sys
 import tempfile
-from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence, Union
+import threading
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Sequence, Union
 
 from agent_system.chat_actions import one_line as _one_line
 from agent_system.chat_commands import parse_chat_command
+
+from ...config.environment import text_encoding
+from ..event_loop import run_on
+from . import display
 
 if TYPE_CHECKING:
     from .repl import _Repl
@@ -33,10 +38,9 @@ logger = logging.getLogger(__name__)
 def _posix_readline_fallback() -> None:
     """Stdlib line editing when prompt_toolkit is not available.
 
-    POSIX only, and that restriction is the point: on Windows importing
-    readline activates pyreadline3, which replaces input()'s console
-    handling with its own raw-mode loop -- every key prints a space, Enter
-    and Ctrl-C go dead. No arrow keys is a nuisance; no prompt is an outage.
+    POSIX only: on Windows importing readline activates pyreadline3, whose
+    raw-mode loop replaces input()'s console handling -- every key prints a
+    space, Enter and Ctrl-C go dead.
     """
     if os.name == "nt":
         return
@@ -49,15 +53,8 @@ def _posix_readline_fallback() -> None:
 class _PromptEditor:
     """The prompt's line editor, with the session's history behind it.
 
-    An object rather than two closures because the history is not static:
-    ``/new`` and ``/resume`` swap the session underneath the REPL, and turns
-    that never pass through the prompt (an ``initial_task``, a line typed
-    ahead during a turn) still belong in it.
-
-    Two prompt sessions on purpose: the continuation lines of a fenced paste
-    get the same editor but NOT the history. Otherwise pasting twenty lines
-    of a stack trace buries the last twenty things actually typed. Only the
-    first one completes: the continuation lines of a paste are content.
+    Two prompt sessions: the continuation lines of a fence are content, so they
+    get the same editor but neither the history nor the completion.
     """
 
     def __init__(self, prompt_session_cls: Any, history_cls: Any,
@@ -70,9 +67,8 @@ class _PromptEditor:
         self._completer = completer
         #: The REPL's loop, so waiting for a line RUNS it -- see _ask.
         self._loop = loop
-        # Same bindings as the main prompt: Ctrl-Z has to mean end-of-input at
-        # the "... " prompt too, which is exactly where a person reaches for it
-        # to get out of a fence they opened by accident.
+        # Same bindings as the main prompt: Ctrl-Z also gets a person out of a
+        # fence they opened by accident.
         self._continuation = prompt_session_cls(
             history=history_cls(), key_bindings=key_bindings)
         #: Commands typed in this process; they never enter a session.
@@ -81,12 +77,13 @@ class _PromptEditor:
         #: it (agent_config.reply_suggestion). The REPL clears it before a turn and sets it after one
         #: that answered; a cancelled turn leaves none, as the web chat does.
         self.suggestion: Optional[str] = None
+        #: What was being typed when a turn ended, not sent yet: the next prompt opens with it.
+        self.draft = ""
         self.reseed(seed)
 
     def _suggestion_bindings(self) -> Any:
-        """Tab takes the suggestion -- only into an empty line, so nothing typed is replaced and the
-        completer (which offers nothing for an empty line) keeps Tab everywhere else. Bindings of
-        their own win over prompt_toolkit's defaults, Tab's completion among them."""
+        """Tab takes the suggestion, only into an empty line: the completer offers nothing there, and
+        keeps Tab everywhere else."""
         from prompt_toolkit.filters import Condition
         from prompt_toolkit.key_binding import KeyBindings
 
@@ -106,15 +103,10 @@ class _PromptEditor:
     def reseed(self, seed: Sequence[str]) -> None:
         """Point the history at a different session's messages.
 
-        A fresh prompt session, not just a fresh history object: the editor's
-        buffer builds its working lines from the history it was constructed
-        with, so replacing the entries alone would leave the old ones
-        reachable.
-
-        Slash commands stay: they are typed at this prompt, never stored in a
-        session, so they belong to the process -- the /resume just typed
-        included. Which lines those were is the REPL's answer, not a guess
-        from their shape: only it knows whether /x:y named a plugin command.
+        A fresh prompt session: the editor's buffer builds its working lines
+        from the history it was constructed with, and would still reach the old
+        entries. Slash commands stay: they belong to the process, not to a
+        session.
         """
         self._history = self._history_cls()
         for entry in [*seed, *self._commands]:
@@ -142,10 +134,10 @@ class _PromptEditor:
             self._commands.append(stripped)
 
     def read(self, prompt: str) -> str:
-        # Always handed over, "" too: prompt_toolkit keeps a placeholder on the session and shows
-        # it at every later prompt until one replaces it.
+        # Handed over as "" too: prompt_toolkit shows the last one until another replaces it.
         placeholder = [("fg:ansibrightblack", f"{self.suggestion}   (Tab)")] if self.suggestion else ""
-        return self._ask(self._session, prompt, placeholder=placeholder)
+        draft, self.draft = self.draft, ""
+        return self._ask(self._session, prompt, placeholder=placeholder, default=draft)
 
     def read_continuation(self, prompt: str) -> str:
         return self._ask(self._continuation, prompt)
@@ -153,63 +145,41 @@ class _PromptEditor:
     def _ask(self, session: Any, prompt: str, **options: Any) -> str:
         """Wait for a line ON the REPL's event loop.
 
-        ``PromptSession.prompt()`` is synchronous: it starts a loop of its own
-        and blocks this thread until Enter. Everything already running on the
-        REPL's loop then stands still between two turns -- measured on
-        20.09.2026, a sub-agent's one-step LLM call sat unread for four
-        minutes and finished 0.3 s after somebody typed, because typing is
-        what turned the loop again. `wake_when_done` could not work in the
-        chat at all that way: the job that sets the wake mark was frozen, so
-        the mark the prompt watches for never appeared.
-
-        ``prompt_async`` is the same prompt as a coroutine, so waiting for a
-        line drives the loop that the background work lives on.
-
-        Without a loop it falls back to the synchronous call -- that is for a
-        _PromptEditor built outside the REPL; the REPL always passes one.
+        ``PromptSession.prompt()`` starts a loop of its own and blocks this
+        thread until Enter: a sub-agent running in the background would stand
+        still between two turns, and never set the wake mark the prompt watches
+        for. Without a loop (an editor built outside the REPL) it is called
+        all the same.
         """
         if self._loop is None:
             return session.prompt(prompt, **options)
-        return self._loop.run_until_complete(session.prompt_async(prompt, **options))
+        return run_on(self._loop, session.prompt_async(prompt, **options))
 
     def typed_text(self) -> str:
         """What stands in the line being written -- wherever the focus is.
 
-        NOT ``app.current_buffer``: that one follows the FOCUS. Ctrl-R moves
-        the focus to the search buffer (prompt_toolkit's ``start_search``
-        focuses ``search_buffer_control``, and ``Layout.current_buffer``
-        returns whatever is focused), and where the focus is on no buffer at
-        all ``Application.current_buffer`` hands out an empty DUMMY buffer by
-        design. Both read as "nothing typed" while the person's line sits
-        untouched in the default buffer -- and the one caller of this asks in
-        order NOT to throw that line away.
+        Not ``app.current_buffer``: that one follows the focus, and during a
+        Ctrl-R search it is the empty search line over a written message.
         """
         buffer = getattr(self._session, "default_buffer", None)
         return getattr(buffer, "text", "") or ""
 
     def app(self) -> Any:
-        """The prompt_toolkit Application of the MAIN prompt, or None.
-
-        Asked for per use, never held: ``reseed`` builds a new prompt session
-        (and with it a new app) every time /new or /resume swaps the session
-        underneath. Only the main prompt -- the continuation lines of a paste
-        are content, and nothing may cut into them.
-        """
+        """The prompt_toolkit Application of the main prompt, or None. Asked for per use: ``reseed`` builds a new
+        one."""
         return getattr(self._session, "app", None)
 
 
-# Commands whose argument is the REST OF THE LINE, spaces and all -- see
-# _handle_attach: a quoting grammar would cost more than typing /attach twice.
+# Commands whose argument is the rest of the line, spaces and all (a path).
 _WHOLE_LINE_ARGUMENT = ("attach", "export")
 
 
 def _completion_word(line: str) -> str:
     """The part of *line* a Tab replaces.
 
-    The last word -- except for the commands that read the whole rest of the
-    line as one value. Splitting THOSE at the last space offered the entries
-    of the current directory as the continuation of ``C:\\Program Fil`` and
-    wrote one into the middle of the path.
+    The last word, or for the commands that take one the whole path: split at
+    a space, ``C:\\Program Fil`` would be continued with an entry of the
+    current directory.
     """
     head, separator, payload = line.partition(" ")
     if separator and parse_chat_command(head)[0] in _WHOLE_LINE_ARGUMENT:
@@ -226,24 +196,16 @@ Candidate = Union[tuple[str, str], tuple[str, str, Sequence[str]]]
 def _build_completer(suggest: Callable[[str], Sequence[Candidate]]) -> Any:
     """A prompt_toolkit completer that asks *suggest* what fits the line.
 
-    A command with aliases is ONE entry under its own name, found by any of
-    its spellings -- "/q" offers "/exit" and writes it; listing every alias as
-    an entry of its own put four lines into the menu for one way out, and
-    naming them on the row widened it for nobody. A spelling the word matches
-    exactly goes first, so "/h" offers /help before /history; then the entries
-    whose own name starts with the word, and only then those an alias of
-    theirs reaches -- Tab takes the first entry, and "/res" is /resume, not
-    /new because of its alias /reset. Spellings are matched without case, as
-    the parser reads command words.
+    A command with aliases is one entry under its own name, found by any of
+    its spellings (without case, as the parser reads command words): "/q"
+    offers "/exit". Tab takes the first entry, so an exact spelling goes first
+    ("/h" is /help, not /history), then the entries whose own name starts with
+    the word, then those an alias reaches ("/res" is /resume, not /new with
+    its alias /reset).
 
-    Never raises into the prompt: an exception thrown while completing takes
-    the editor down mid-keystroke, and losing the prompt is worse than losing
-    a suggestion.
-
-    Threaded, because prompt_toolkit completes WHILE TYPING and runs a plain
-    completer inline in its own loop: listing a directory for /attach is disk
-    I/O on every keystroke, and one unreachable network share would freeze
-    the prompt for the whole SMB timeout -- including the Ctrl-C out of it.
+    Never raises: an exception thrown while completing takes the prompt down.
+    Threaded: prompt_toolkit completes while the person types, and a path on
+    an unreachable network share would freeze the prompt, Ctrl-C included.
     """
     from prompt_toolkit.completion import Completer, Completion, ThreadedCompleter
 
@@ -253,10 +215,8 @@ def _build_completer(suggest: Callable[[str], Sequence[Candidate]]) -> Any:
             if "\n" in line:
                 return  # a pasted block is content, not a command
             if document.text_after_cursor.strip():
-                # Only at the end of the line. The span that gets replaced is
-                # measured from the cursor backwards, so completing in the
-                # middle left the rest of the word standing: "/res|ume abc"
-                # became "/resumeume abc".
+                # What is replaced ends at the cursor: in the middle of a word
+                # "/res|ume abc" would become "/resumeume abc".
                 return
             word = _completion_word(line)
             try:
@@ -292,13 +252,9 @@ def _build_prompt_editor(
 ) -> Optional[_PromptEditor]:
     """Line editing with an arrow-up history, or None to stay on input().
 
-    Arrow-up recalling the previous message is what every shell and every
-    peer CLI does, and stdlib readline cannot deliver it here: on Windows
-    importing it activates pyreadline3, whose raw-mode loop replaces
-    input()'s console handling -- the "every key prints a space, Enter and
-    Ctrl-C dead" trap. prompt_toolkit drives the console itself on both
-    platforms and raises the same KeyboardInterrupt/EOFError at the prompt
-    that the REPL already handles, so Ctrl-C keeps its meaning.
+    prompt_toolkit drives the console on both platforms and raises the same
+    KeyboardInterrupt and EOFError as input(). Stdlib readline would not do:
+    see _posix_readline_fallback.
     """
     try:
         from prompt_toolkit import PromptSession
@@ -313,8 +269,7 @@ def _build_prompt_editor(
                              completer=_build_completer(suggest) if suggest else None,
                              loop=loop)
     except Exception:
-        # No console to drive (MSYS, a stray pipe) is no reason to lose the
-        # prompt -- input() still reads lines, just without the arrow keys.
+        # No console to drive (MSYS, a stray pipe): input() still reads lines.
         logger.debug("Could not start prompt_toolkit", exc_info=True)
         _posix_readline_fallback()
         return None
@@ -323,28 +278,16 @@ def _build_prompt_editor(
 def _skip_piped_bom() -> None:
     """Decode piped stdin as utf-8-sig, so a leading byte-order mark is dropped.
 
-    Windows PowerShell 5.1 prefixes everything it pipes into a native process
-    with a UTF-8 BOM -- measured: ``b'\\xef\\xbb\\xbf/compact\\n/exit\\n'``, also
-    with ``$OutputEncoding`` set to UTF-8 without BOM. input() then returns
-    ``'\\ufeff/compact'``; strip() keeps the BOM, so the line was no command and
-    went to the model as a billed message. utf-8-sig drops the mark only at
-    the start of the stream, never a U+FEFF inside the text.
-
-    Must run before the first read: a TextIOWrapper refuses a new encoding
-    once it has decoded data.
-
-    Only a stream that starts with the mark is switched -- the mark says it
-    is UTF-8, whatever the stream decoded as before (without Python's UTF-8
-    mode that is cp1252 on Windows, where it read as "ï»¿/compact"). A pipe
-    without one keeps its encoding: an ANSI file piped in stays readable.
-    ``errors`` is named again because a new encoding resets it to strict,
-    and one stray byte would then end the chat with a UnicodeDecodeError.
+    Windows PowerShell 5.1 prefixes what it pipes into a native process with
+    one, and ``'\\ufeff/compact'`` is no command but a billed message. Must run
+    before the first read: a TextIOWrapper refuses a new encoding once it has
+    decoded data. A pipe without the mark keeps its encoding (an ANSI file
+    stays readable). ``errors`` is named because a new encoding resets it to
+    strict.
     """
     stream: Any = sys.stdin
     try:
-        # peek() waits for the first bytes, which input() is about to do anyway.
-        # ponytail: one peek. A producer that delivers the mark in pieces keeps
-        # its encoding; read the first bytes properly if that ever shows up.
+        # One peek: a producer that delivers the mark in pieces keeps its encoding.
         if stream.buffer.peek(len(codecs.BOM_UTF8))[:len(codecs.BOM_UTF8)] != codecs.BOM_UTF8:
             return
         stream.reconfigure(encoding="utf-8-sig", errors="replace")
@@ -352,24 +295,48 @@ def _skip_piped_bom() -> None:
         logger.debug("Could not switch piped stdin to utf-8-sig", exc_info=True)
 
 
-def _prompt_key_bindings() -> Any:
-    """Restore Ctrl-Z's old meaning on Windows: end of input.
+def _piped_reader() -> Callable[[str], str]:
+    """``input()`` for a piped stdin: its first line drops a byte-order mark.
 
-    input() read Ctrl-Z as EOF there, and the REPL leaves on EOF. An editor
-    inserts the raw \\x1a instead, which survives .strip() and would be sent
-    to the agent as a message -- a billed turn for a keystroke that used to
-    quit. POSIX keeps prompt_toolkit's default (a literal character; the
-    terminal's own SIGTSTP never reaches the editor).
+    There and not when the chat starts, because looking for the mark waits until
+    the pipe delivers something -- the banner and a first task come before that.
+    """
+    looked = False
+
+    def read(prompt: str) -> str:
+        nonlocal looked
+        print(prompt, end="", flush=True)
+        if not looked:
+            _skip_piped_bom()
+            looked = True
+        return input()
+
+    return read
+
+
+def _prompt_key_bindings() -> Any:
+    """Ctrl-Z on Windows: end of input on an empty line, undo in a written one.
+
+    The end of input is what input() made of it there. Unbound, prompt_toolkit
+    inserts the raw \\x1a, which survives .strip() and goes to the agent as a
+    message. POSIX keeps that default (the terminal's own SIGTSTP never reaches
+    the editor).
     """
     if os.name != "nt":
         return None
+    from prompt_toolkit.enums import DEFAULT_BUFFER
     from prompt_toolkit.key_binding import KeyBindings
 
     bindings = KeyBindings()
 
-    @bindings.add("c-z")
+    @bindings.add("c-z", save_before=lambda event: False)
     def _(event: Any) -> None:
-        event.app.exit(exception=EOFError)
+        # Not the focused buffer alone: in a Ctrl-R search that is the empty search line, over a written message.
+        line = event.app.layout.get_buffer_by_name(DEFAULT_BUFFER) or event.current_buffer
+        if line.text:
+            event.current_buffer.undo()
+        else:
+            event.app.exit(exception=EOFError)
 
     return bindings
 
@@ -382,14 +349,10 @@ def _read_input(prompt: str, cont_prompt: str = "... ", echo: bool = False,
                 read_cont: Optional[Callable[[str], str]] = None) -> str:
     """Read one message, which may span several lines.
 
-    Pasting a stack trace or a code block used to fire ONE TURN PER LINE:
-    line 1 started a task and the rest sat in the console buffer, launching
-    back to back afterwards. Two ways out, both familiar from peer CLIs:
-    a triple-quote fence around a block, and a trailing backslash.
-
-    ``read_line``/``read_cont`` inject the editing frontend
-    (_build_line_readers). Both fall back to ``input`` -- resolved per call,
-    not captured at import, so patching builtins.input still works.
+    Typed line by line or piped, each line would be a turn of its own: a
+    triple-quote fence around a block and a trailing backslash hold them
+    together. ``read_line``/``read_cont`` are the editor's (_open_terminal in
+    repl.py), None: input().
     """
     def _next() -> Optional[str]:
         try:
@@ -405,11 +368,9 @@ def _read_input(prompt: str, cont_prompt: str = "... ", echo: bool = False,
         print(first)
 
     if "\n" in first:
-        # Already a whole message: a recalled multi-line entry, or a bracketed
-        # paste the editor delivered in one piece. Running it through the rules
-        # below would let its own leading fence or trailing backslash drop the
-        # REPL into the continuation prompt, waiting for an end that is already
-        # in the string -- which reads as a hang.
+        # Already a whole message: a recalled multi-line entry, or a paste the
+        # editor delivered in one piece. A fence or a trailing backslash in it
+        # would open the continuation prompt and look like a hang.
         return first
 
     stripped = first.strip()
@@ -444,9 +405,8 @@ def _read_input(prompt: str, cont_prompt: str = "... ", echo: bool = False,
 def _editor_command() -> list[str]:
     """What ``/edit`` starts, as argv.
 
-    $VISUAL before $EDITOR, the order every unix tool uses. The value is a
-    COMMAND LINE, not a file name -- "code -w", "subl -n -w" and "vim -u NONE"
-    are all normal contents -- so it is split the way a shell would.
+    $VISUAL before $EDITOR, as every unix tool. The value is a command line
+    ("code -w"), so it is split as a shell would.
     """
     import shlex
 
@@ -455,11 +415,8 @@ def _editor_command() -> list[str]:
         return ["notepad"] if os.name == "nt" else ["vi"]
     if os.name != "nt":
         return shlex.split(raw)
-    # Measured, because neither mode is right on its own here: posix splitting
-    # eats the separators (an unquoted C:\Windows\notepad.exe comes back as
-    # C:Windowsnotepad.exe), and non-posix leaves the quotes ON the token, so a
-    # quoted path reaches subprocess as '"C:\Program Files\..."' and cannot be
-    # opened. Split the way the backslashes survive, then take the quotes off.
+    # Posix splitting eats the backslashes of a path, and the other one leaves
+    # the quotes on the token: they come off here.
     return [token[1:-1] if len(token) > 1 and token[0] == token[-1] == '"'
             else token
             for token in shlex.split(raw, posix=False)]
@@ -468,12 +425,9 @@ def _editor_command() -> list[str]:
 def _editor_needs_a_terminal() -> bool:
     """Whether /edit has to refuse: an end that is not a terminal.
 
-    The editor inherits THIS process's stdout. With it redirected
-    (``agent-cli chat > log.txt``) a full-screen editor draws its whole screen
-    into the file while reading keys from the tty -- the person sees nothing
-    and sits in an invisible vim. The line editor refuses the same pairing for
-    the same reason (see the ``interactive`` check in run_chat_loop); this is
-    the one place that hands the terminal to somebody else entirely.
+    The editor inherits this process's stdout. Redirected (``agent-cli chat >
+    log.txt``) it would draw its screen into the file while reading keys from
+    the tty: an invisible vim.
     """
     try:
         return not (sys.stdin.isatty() and sys.stdout.isatty())
@@ -481,63 +435,90 @@ def _editor_needs_a_terminal() -> bool:
         return True
 
 
+def _read_back(path: str) -> str:
+    """What the editor saved, whatever it saves as: UTF-8, UTF-16 with its mark, else this machine's own encoding."""
+    with open(path, "rb") as handle:
+        data = handle.read()
+    try:
+        text = data.decode(text_encoding(data))
+    except UnicodeDecodeError:
+        text = data.decode(locale.getencoding(), errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _holds_new_text(path: str, seed: str) -> bool:
+    """Whether the file of an editor that did not end well holds something its person wrote."""
+    try:
+        return _read_back(path) not in ("", seed.strip())
+    except OSError:
+        return os.path.exists(path)
+
+
+@contextmanager
+def _ctrl_c_is_the_editors() -> Iterator[None]:
+    """While the editor is open a Ctrl-C is not the chat's.
+
+    The chat would prompt again beside the open editor and take its file away. A handler that does nothing, not
+    SIG_IGN: that one the editor would inherit.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield   # only the main thread may set a handler, and only it gets the KeyboardInterrupt
+        return
+    before = signal.signal(signal.SIGINT, lambda signum, frame: None)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, signal.default_int_handler if before is None else before)
+
+
 def _compose_in_editor(seed: str = "",
                        loop: Optional[asyncio.AbstractEventLoop] = None) -> Optional[str]:
     """Write the next message in $EDITOR.
 
     Returns the text, "" for an empty file, and None when the editor could not
-    run or the person backed out -- that case has said why already, and the
-    caller adding "nothing sent" on top of it reads as a second failure.
-
-    For the messages a prompt line is the wrong shape for -- a spec, a pasted
-    diff with a paragraph around it, anything worth a second look before it is
-    billed. The fence and the trailing backslash stay what they are: a way to
-    type several lines, not a way to revise them.
-
-    The file ends in .md because that is what the text IS, and every editor
-    that highlights anything highlights that.
+    run or the person backed out, which it has printed. The file goes once its
+    text is handed over; text that is not is kept, and its file named.
     """
+    command = _editor_command()
     fd, path = tempfile.mkstemp(prefix="agent-chat-", suffix=".md")
+    handed_over = False
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(seed)
-        argv = [*_editor_command(), path]
+        argv = [*command, path]
+        print(f"(waiting for {argv[0]}: save and close the file to go on)", flush=True)
         try:
-            # No capture: the editor IS the terminal now, and a console editor
-            # with its output piped away draws into the pipe and hangs.
-            #
-            # On the loop, for the same reason the prompt is (_PromptEditor.
-            # _ask): writing a message in vim takes minutes, and a plain
-            # subprocess.run blocks this thread for all of them -- a sub-agent
-            # running in the background would freeze exactly while somebody
-            # composes, which is when it has the most time to finish. The
-            # executor keeps subprocess.run's semantics (inherited terminal,
-            # check=True) and lets run_until_complete turn the loop meanwhile.
-            if loop is None:
-                subprocess.run(argv, check=True)
-            else:
-                loop.run_until_complete(loop.run_in_executor(
-                    None, lambda: subprocess.run(argv, check=True)))
+            # No capture: a console editor draws into the terminal it inherits.
+            # In an executor, for the same reason the prompt runs on the loop
+            # (_PromptEditor._ask): background work goes on while they write.
+            with _ctrl_c_is_the_editors():
+                if loop is None:
+                    subprocess.run(argv, check=True)
+                else:
+                    run_on(loop, loop.run_in_executor(
+                        None, lambda: subprocess.run(argv, check=True)))
         except FileNotFoundError:
             print(f"No editor: {argv[0]!r} was not found. "
                   "Set $EDITOR to the one you use.")
             return None
         except subprocess.CalledProcessError as e:
-            # `vi` ending non-zero means the person aborted; sending the file
-            # anyway would bill the turn they just backed out of.
+            # `vi` ends non-zero when the person aborted.
             print(f"{argv[0]} ended with {e.returncode} -- nothing sent.")
             return None
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read()
+        text = _read_back(path)
+        handed_over = True
+        return text
     except OSError as e:
-        print(f"Could not compose the message: {e}")
+        display._say(f"Could not compose the message: {e}")
         return None
     finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            logger.debug("Could not remove %s", path, exc_info=True)
-    return text.strip()
+        if not handed_over and _holds_new_text(path, seed):
+            display._say(f"What you wrote is kept in {path}")
+        else:
+            try:
+                os.unlink(path)
+            except OSError:
+                logger.debug("Could not remove %s", path, exc_info=True)
 
 
 def _on_edit(repl: _Repl, payload: str) -> Optional[str]:
@@ -554,8 +535,7 @@ def _on_edit(repl: _Repl, payload: str) -> Optional[str]:
         print("Empty -- nothing sent.")
         return None
     task = composed
-    # It never passed the prompt, so arrow-up would not have
-    # it -- same reason an initial_task is remembered.
+    # It never passed the prompt, and arrow-up shall find it.
     if repl.editor:
         repl.editor.remember(task)
     print(f"{repl.prompt}{_one_line(task, 200)}")

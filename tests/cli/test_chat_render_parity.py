@@ -26,13 +26,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from agent_system.chat_actions import note_line  # noqa: E402
-from agent_system.cli_utils.chat import (  # noqa: E402
-    _is_real_turn,
-    _message_text,
-    _render_tool_call,
-    _render_tool_result,
-)
+from agent_system.chat_actions import message_text, note_line, starts_a_turn  # noqa: E402
+from agent_system.cli_utils.chat.transcript import _render_tool_call, _render_tool_result  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 CHAT_JS = REPO / "static" / "js" / "chat" / "format_parity.js"
@@ -92,6 +87,7 @@ NOTE_SHAPES = {
     "a_hooks_block": {"role": "developer", "injected_by": "okf",
                       "content": "Concepts:\n" + "\n".join(f"- concept {i}: what it means" for i in range(40))},
     "a_short_note": TURN_SHAPES["note_from_the_run"],
+    "a_hook_as_user": TURN_SHAPES["scripted_followup"],
     "empty": {"role": "developer", "content": "  ", "injected_by": "todo"},
 }
 
@@ -173,11 +169,11 @@ def _python_side() -> dict:
         return recorder.lines
 
     return {
-        "messages": {name: _message_text(_Message(content, role="user"))
+        "messages": {name: message_text(_Message(content, role="user"))
                      for name, content in MESSAGES.items()},
-        "turns": {name: _is_real_turn(_Message(content, role="user"))
+        "turns": {name: starts_a_turn(_Message(content, role="user"))
                   for name, content in MESSAGES.items()},
-        "shapes": {name: _is_real_turn(_Message(shape["content"], role=shape["role"],
+        "shapes": {name: starts_a_turn(_Message(shape["content"], role=shape["role"],
                                                 injected_by=shape.get("injected_by")))
                    for name, shape in TURN_SHAPES.items()},
         "notes": {name: note_line(_Message(shape["content"], role=shape["role"],

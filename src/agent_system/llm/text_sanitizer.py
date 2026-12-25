@@ -2,7 +2,7 @@
 
 import logging
 import re
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -41,3 +41,57 @@ def sanitize_json_content(content: str) -> str:
     content = sanitize_for_llm(content)
 
     return content
+
+
+#: Half a character: what a text cut at UTF-16 units, or a broken JSON escape, leaves of an emoji.
+_HALF = re.compile("[\ud800-\udfff]")
+
+
+def whole_characters(value: Any) -> Any:
+    """*value*, a text or lists and objects of texts, with the halves of a character put together and a lone half as
+    U+FFFD: nothing that writes UTF-8 (a session file, a request, an event stream) takes a half."""
+    if isinstance(value, str):
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace") if _HALF.search(value) else value
+    if isinstance(value, list):
+        return [whole_characters(item) for item in value]
+    if isinstance(value, dict):
+        return {whole_characters(key): whole_characters(item) for key, item in value.items()}
+    return value
+
+
+class WholeCharacterStream:
+    """The events of one streamed model call with whole characters only.
+
+    A gateway that cuts text at UTF-16 units sends an emoji as two deltas, half of it in each. A half at the end of a
+    delta waits for the next one; what still waits at the end is a lone half, U+FFFD in the whole answer. Only the
+    delta is looked at: ``accumulated``, the answer so far, comes along with every one of them.
+    """
+
+    def __init__(self) -> None:
+        self._reset()
+
+    def _reset(self) -> None:
+        self._waiting: dict[str, str] = {}      # the kind of delta -> the first half at the end of its last one
+        self._answer: Optional[str] = None      # the answer so far, once a half was in it; None: as it comes
+
+    def event(self, event: dict) -> Optional[dict]:
+        """What to send in place of *event*; None for a delta that is held back whole."""
+        kind, delta = event.get("type"), event.get("delta")
+        if kind == "reasoning_reset":           # the call starts over
+            self._reset()
+        elif kind == "thinking_complete":
+            return {**event, "assistant": whole_characters(event.get("assistant"))}
+        elif isinstance(delta, str) and (self._waiting.get(kind) or self._answer is not None or _HALF.search(delta)):
+            return self._joined(event, kind, delta)
+        return event
+
+    def _joined(self, event: dict, kind: Any, delta: str) -> Optional[dict]:
+        text = self._waiting.pop(kind, "") + delta
+        if "\ud800" <= text[-1:] <= "\udbff":
+            text, self._waiting[kind] = text[:-1], text[-1]
+        out = {**event, "delta": whole_characters(text)}
+        if isinstance(event.get("accumulated"), str):
+            if self._answer is None:
+                self._answer = event["accumulated"][:-len(delta)]
+            out["accumulated"] = self._answer = self._answer + out["delta"]
+        return out if out["delta"] else None

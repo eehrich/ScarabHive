@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from agent_system.llm.text_sanitizer import whole_characters
+
 CAP_ACTION = 100
 
 
@@ -83,7 +85,7 @@ def events_from(path: Path, offset: int) -> tuple[list[dict], int]:
         try:
             event = json.loads(line)
             if isinstance(event, dict) and _SURROGATE_ESCAPE.search(line):
-                event = _text(event)
+                event = whole_characters(event)
         except (ValueError, RecursionError):
             # No JSON, or nested past what the parser takes (the model's deep tool arguments): no event.
             continue
@@ -115,12 +117,6 @@ def nesting(value: Any) -> int:
 # A \ud800-\udfff escape: alone (a broken emoji the model wrote) json.loads makes it a lone surrogate, which no
 # UTF-8 writer takes -- the record, the live view, the framework's stream of the answer.
 _SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F]")
-
-
-def _text(value: Any) -> Any:
-    """value with every lone surrogate replaced by U+FFFD, as a decoder replaces a broken byte."""
-    return json.loads(json.dumps(value, ensure_ascii=False).encode("utf-16", "surrogatepass")
-                      .decode("utf-16", "replace"))
 
 
 def message(event: dict) -> dict:

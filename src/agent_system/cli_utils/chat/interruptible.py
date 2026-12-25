@@ -1,15 +1,11 @@
 """Work on the REPL's loop that a Ctrl-C stops -- the work, not the chat.
 
-Between turns everything the chat does runs on its one event loop: a
-listing, a resume, a save, a rewind. ``run_until_complete`` leaves a task
-PENDING when a KeyboardInterrupt lands in it, and a task left pending there
-runs on inside the next ``run_until_complete`` -- after the person was told
-it had stopped. So such work is run as a task and, on Ctrl-C, cancelled and
-waited out (_run_interruptible, drain), or, where stopping halfway would be
-a lie about the disk, waited for (_run_to_the_end).
-
-Its own module because the commands, the save and the turn's cancel path all
-lean on it, and none of them is where it belongs more than the others.
+``run_until_complete`` leaves a task pending when a KeyboardInterrupt lands in
+it, and that task runs on inside the next ``run_until_complete`` -- after the
+person was told it had stopped. So such work is run as a task and, on Ctrl-C,
+cancelled and waited out (_run_interruptible, drain), or, where stopping
+halfway would be a lie about the disk, waited for (_run_to_the_end). Every run
+of the chat's loop goes through event_loop.run_on.
 """
 from __future__ import annotations
 
@@ -17,56 +13,44 @@ import asyncio
 import sys
 from typing import Any
 
-from ..event_loop import drain
+from ..event_loop import drain, run_on
 
 
 def _through_before_the_interrupt(task: "asyncio.Task") -> bool:
     """Whether *task* finished with a result before the Ctrl-C landed.
 
-    asyncio does not stop the loop for a task that finished with a
-    KeyboardInterrupt, so waiting again HANGS -- the caller has to read the
-    task instead. And the work is done: calling it cancelled throws away a
-    result that already changed the world.
+    Then its result is read, not waited for again: the loop does not stop for a
+    finished task. And work that is done must not be called cancelled.
     """
     return task.done() and not task.cancelled() and task.exception() is None
 
 
 def _run_interruptible(loop: asyncio.AbstractEventLoop, coro: Any,
                        what: str) -> tuple[bool, Any]:
-    """Run *coro* on the REPL's loop; Ctrl-C cancels it, not the chat.
-
-    (finished, result). Driven as a TASK, not as a bare coroutine:
-    ``run_until_complete`` leaves the future PENDING on KeyboardInterrupt, so
-    the work would quietly finish inside the NEXT turn -- a compaction
-    resuming there rewrites the very message list that turn is reading, after
-    the person was told it had been interrupted. And the interrupt itself
-    used to end the whole chat with a traceback.
-    """
+    """Run *coro* on the REPL's loop; Ctrl-C cancels it, not the chat. Returns (finished, result)."""
     task = loop.create_task(coro)
     try:
-        return True, loop.run_until_complete(task)
+        return True, run_on(loop, task)
     except KeyboardInterrupt:
         if _through_before_the_interrupt(task):
-            # A /resume that got through has already switched the session.
-            # Reporting it as cancelled made the caller let go of the hold on
-            # the session the chat was now writing to -- and keep the one on
-            # the session it had left.
-            return True, task.result()
+            return True, task.result()   # a /resume that got through has already switched the session
         drain(loop, task, what)
         print(f"\n({what} cancelled)", file=sys.stderr)
         return False, None
 
 
-def _run_to_the_end(loop: asyncio.AbstractEventLoop, coro: Any) -> Any:
-    """Run *coro*; a Ctrl-C waits for it instead of leaving it half done.
+def _run_to_the_end(loop: asyncio.AbstractEventLoop, task: "asyncio.Task", note: str) -> Any:
+    """Wait for *task*; the first Ctrl-C does not end the wait, *note* says what goes on.
 
-    For a rewind: it puts files back in a worker thread that a cancel does not
-    stop, so reporting it "cancelled" would be a lie about the disk. A second
-    Ctrl-C leaves it to finish unseen.
+    For work that must not be reported as stopped while it goes on changing the disk: a save, a rewind. The second
+    Ctrl-C, and one that ended the work itself, is the caller's.
     """
-    task = loop.create_task(coro)
     try:
-        return loop.run_until_complete(task)
+        return run_on(loop, task)
     except KeyboardInterrupt:
-        print("\n(finishing -- files are being put back; Ctrl-C again to stop waiting)", file=sys.stderr)
-        return loop.run_until_complete(task)
+        if _through_before_the_interrupt(task):
+            return task.result()
+        if task.done():
+            raise
+    print(f"\n({note})", file=sys.stderr)
+    return run_on(loop, task)

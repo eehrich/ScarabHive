@@ -367,12 +367,9 @@ import base64
 import builtins
 from types import SimpleNamespace
 
-from agent_system.cli_utils.chat import (
-    _ChatContext,
-    _help_text,
-    _run_plugin_command,
-    run_chat_loop,
-)
+from agent_system.cli_utils.chat import run_chat_loop
+from agent_system.cli_utils.chat.context import _ChatContext
+from agent_system.cli_utils.chat.repl import _help_text, _run_plugin_command
 
 
 def _ctx(agent):

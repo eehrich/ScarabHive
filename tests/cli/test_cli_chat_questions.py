@@ -9,7 +9,9 @@ from dataclasses import dataclass
 import pytest
 
 from agent_system.cli_utils import chat
-from agent_system.cli_utils.chat import ChatRenderer, _ChatContext, _execute_turn
+from agent_system.cli_utils.chat import ChatRenderer
+from agent_system.cli_utils.chat.context import _ChatContext
+from agent_system.cli_utils.chat.turn import _execute_turn
 from agent_system.cli_utils.questions import ANSWERED, NOT_AN_ANSWER, NotAnAnswer, parse_answer, question_lines
 from agent_system.core.request_context import run_is_attended
 from agent_system.core.run_questions import AnswerRejected, Question, QuestionBroker, put_to_person
@@ -288,7 +290,7 @@ async def test_a_line_answers_the_question_shown_when_it_was_begun_and_no_other(
 
 async def test_the_chat_looks_at_its_questions_while_nothing_happens():
     """A question may end while the run says nothing and nobody types: the type-ahead tick looks."""
-    from agent_system.cli_utils.chat import _poll_typed_input
+    from agent_system.cli_utils.chat.typeahead import _poll_typed_input
 
     class _Idle:
         enabled = True
@@ -326,7 +328,7 @@ async def test_the_chat_looks_at_its_questions_while_nothing_happens():
 ])
 async def test_a_line_that_answers_nothing_goes_back_on_the_input_line_if_it_fits_there(typed, taken, draft, kept):
     """One line goes back to be made an answer -- a line that answered, or onto a line typed since, not."""
-    from agent_system.cli_utils.chat import _poll_typed_input
+    from agent_system.cli_utils.chat.typeahead import _poll_typed_input
 
     class _Once:
         enabled = True
@@ -367,7 +369,7 @@ async def test_a_line_that_answers_nothing_goes_back_on_the_input_line_if_it_fit
 async def test_a_turn_whose_typing_stopped_is_attended_no_more(fails):
     """The key reader broke: nothing typed reaches the run, so a question must not wait for its timeout. The
     real reader gives up quietly -- it disables itself on a read error (_KeyReader._read_chars)."""
-    from agent_system.cli_utils.chat import _poll_typed_input
+    from agent_system.cli_utils.chat.typeahead import _poll_typed_input
     from agent_system.core.request_context import set_run_attended
 
     class _Broken:
@@ -396,7 +398,7 @@ async def test_a_line_answers_the_question_shown_when_its_typing_began():
     """The poller tells the questions which one a line was begun under: none (it goes to the run), the one
     shown then though another replaced it since, or -- begun and sent in one tick -- the one shown since the
     tick before: a question drawn while the poller slept may have come after the keys."""
-    from agent_system.cli_utils.chat import _poll_typed_input
+    from agent_system.cli_utils.chat.typeahead import _poll_typed_input
 
     # per tick: the question shown in full, the input line after the keys of the tick, the lines sent in it
     ticks = [(None, "2", []), ("q1", "2", []), ("q1", "", ["2"]), ("q1", "x", []), ("q2", "", ["x"]),
@@ -455,7 +457,7 @@ def test_a_line_typed_while_the_turn_is_stopped_answers_nothing():
         ctx = _ChatContext(agent=None, entry_name="a", session_service=None, session_user="u", session_id="s",
                            was_new_session=False, llm_profile="p", llm_override=None, llm_profile_info=None,
                            show_status=True)
-        chat._cancel_turn(loop, ctx, turn, state, renderer)
+        chat.turn._cancel_turn(loop, ctx, turn, state, renderer)
     finally:
         loop.close()
 

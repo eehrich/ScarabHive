@@ -36,10 +36,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from agent_system.chat_actions import typed_text
 from agent_system.hooks import SchemaBasedPluginHook, HookContext, HookResult
 from agent_system.llm.message_roles import is_injected_note
 from agent_system.llm.models import ChatMessage
 from agent_system.servers.agent.components.data_notice import model_copy, read_so_far
+from agent_system.utils.fields import field_of
 
 logger = logging.getLogger(__name__)
 
@@ -182,11 +184,7 @@ def _user_text(message: Any) -> str:
     without what a hook wrote in front of it (``prefixed_by``, e.g.
     simple_prompt_inject ``task_start``): the rules look for the user's
     directive, and a long note there pushed it past MATCH_TEXT_LIMIT."""
-    content = getattr(message, "content", None)
-    prefixed = getattr(message, "prefixed_by", None)
-    if isinstance(message, dict):
-        content = message.get("content") if content is None else content
-        prefixed = message.get("prefixed_by")
+    content = field_of(message, "content")
     text = ""
     if isinstance(content, str):
         text = content
@@ -201,9 +199,7 @@ def _user_text(message: Any) -> str:
             if isinstance(part_text, str):
                 parts.append(part_text)
         text = " ".join(parts)
-    for prefix in (prefixed or {}).values():
-        text = text.replace(prefix, "", 1)
-    return text
+    return typed_text(message, text)
 
 
 #: The named group of a ``text_from`` pattern that marks its section; without

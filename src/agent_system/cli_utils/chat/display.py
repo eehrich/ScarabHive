@@ -1,15 +1,10 @@
 """The chat's terminal display: the live region and the column arithmetic under it.
 
-ChatRenderer is the front-panel display style translated to the terminal.
-One line per operation, keyed like the WebUI (request_id or server): the
-progress line is rewritten in place and the end line replaces it, instead
-of every phase appending chronologically. Thinking tokens become a live
-counter line ("Thinking… (~120 tokens · 4s)") rather than a token flood.
-
-Its own module because all of it is cursor arithmetic -- how many columns a
-line really takes, which row a key owns, what may print into the region
-behind its back (console logging: _silence_stdout_logging) -- and none of it
-knows about sessions, commands or the agent.
+ChatRenderer is the front panel's display style in the terminal: one line per
+operation, keyed like the WebUI (request_id or server), rewritten in place.
+Thinking tokens become a live counter line rather than a token flood. All of
+it is cursor arithmetic; nothing here knows about sessions, commands or the
+agent.
 """
 from __future__ import annotations
 
@@ -20,14 +15,14 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional, TextIO
 
-from ...utils.text import cut_to_width, display_width
+from ...utils.text import cut_to_width, display_width, printable
 from ..common import reassert_vt
 
 logger = logging.getLogger(__name__)
 
 # Line identity for the thinking counter -- never collides with request_ids.
 _THINKING_KEY = "__thinking__"
-# Repaint throttle for the counter line: every delta would be ~50 repaints/s.
+# Repaint throttle for the counter line.
 _PAINT_INTERVAL_S = 0.1
 
 _UNICODE_SYMBOLS = {"run": "▸", "ok": "✓", "err": "✗", "think": "✻", "cut": "…",
@@ -46,20 +41,22 @@ def _pick_symbols(out: TextIO) -> dict[str, str]:
         return _ASCII_SYMBOLS
 
 
+def _say(text: str, *, error: bool = False) -> None:
+    """Print a message with words from elsewhere in it, an error's or a file's name: the terminal shows them and does
+    nothing they say."""
+    print(printable(text, multiline=True), file=sys.stderr if error else sys.stdout)
+
+
 class ChatRenderer:
     """Live per-operation status display for the chat REPL.
 
-    ANSI mode keeps a LIVE REGION at the bottom of the output: every operation
-    key owns one line in it, exactly like a row in the WebUI front panel. An
-    update for any key moves the cursor up to its line and rewrites it in
-    place, so "step 1/500" becomes "step 2/500" on the same line even when
-    other operations report in between. The cursor always rests at the start
-    of the line BELOW the region. Anything that is not a status line --
-    narration, answers -- commits the region (its lines stay as printed) and
-    a fresh region grows afterwards.
+    ANSI mode keeps a live region at the bottom of the output: every operation
+    key owns one line in it, and an update moves the cursor up to that line and
+    rewrites it in place. The cursor always rests at the start of the line below
+    the region. commit() ends the region (its lines stay as printed), and a
+    fresh one grows afterwards.
 
-    Non-ANSI mode falls back to chronological lines (today's behaviour), so a
-    piped/dumb-terminal chat still reads sensibly.
+    Non-ANSI mode writes chronological lines, for a pipe or a dumb terminal.
     """
 
     def __init__(self, ansi: bool, out: Optional[TextIO] = None,
@@ -73,22 +70,16 @@ class ChatRenderer:
         # Live region state: key -> absolute line index since region start.
         self._lines: dict[str, int] = {}
         self._total = 0
-        # Width the region's lines were laid out at. A mid-turn resize reflows
-        # every already-printed line, so the recorded offsets stop matching
-        # physical lines -- the region has to end rather than climb blindly.
+        # Width the region's lines were laid out at. A resize reflows them, and
+        # the recorded offsets no longer match physical lines: the region ends.
         self._region_width: Optional[int] = None
-        # Thinking counter state
         self._thinking_active = False
         self._thinking_tokens = 0
         self._thinking_t0 = 0.0
         self._last_paint = 0.0
-        # Text shown on the cursor's resting line while a turn runs (what the
-        # user is typing). It carries NO newline, so it occupies the line the
-        # cursor rests on anyway and never enters _total/_lines -- the offset
-        # arithmetic stays exactly as it is without it.
+        # What the person is typing, shown on the cursor's resting line while a
+        # turn runs. It carries no newline, so it never enters _total/_lines.
         self._input_row: Optional[str] = None
-
-    # ------------------------------------------------------------------ util
 
     def _width(self) -> int:
         if self._width_override:
@@ -99,16 +90,13 @@ class ChatRenderer:
             return 100
 
     def _fit(self, text: str, indent: str = "") -> str:
-        """Single line, capped to terminal width.
+        """*text* on a single line, folded and without control sequences, capped to the terminal width.
 
-        The indent is applied AFTER folding -- ``str.split()`` would eat the
-        leading spaces otherwise. The cap happens on PLAIN text; colour is
-        applied afterwards around the already-capped string, so an escape
-        sequence can never be cut in half. A wrapped line would break the CR
-        rewrite -- the cursor only returns to the start of the last physical
-        line.
+        A wrapped line would break the rewrite in place: the cursor returns to
+        the start of the last physical line. Colour goes around the capped
+        string, so none of its sequences is cut.
         """
-        single = (indent + " ".join(text.split())).expandtabs(4)
+        single = indent + printable(text)
         limit = self._width() - 1
         if display_width(single) <= limit:
             return single
@@ -116,22 +104,17 @@ class ChatRenderer:
         return cut_to_width(single, max(limit - display_width(cut), 1)) + cut
 
     def _colored(self, text: str, color: Optional[str]) -> str:
-        # Deliberately NOT colorize(): that helper consults the global
-        # color_mode, while this renderer's ansi flag was decided by the REPL
-        # once. Two authorities over the same escape codes would disagree
-        # exactly when it matters (tests, piped chat).
+        # Not colorize(): that one asks the global color_mode, and the REPL
+        # decided this renderer's ansi flag once.
         if color and self.ansi:
             return f"\x1b[{color}m{text}\x1b[0m"
         return text
 
-    # ------------------------------------------------- low-level line output
-
     def _usable_height(self) -> int:
-        """How far up the cursor may travel and still hit its line.
+        """How far up the cursor may travel and still hit its line, with a margin of two rows.
 
-        A line scrolled out of the viewport can't be reached -- ``ESC[nA``
-        clips at the top edge and the rewrite lands on the WRONG line. Keep a
-        safety margin of two rows.
+        ``ESC[nA`` clips at the top edge of the viewport: the rewrite of a line
+        that scrolled out would land on another one.
         """
         if self._height_override:
             return self._height_override
@@ -143,10 +126,8 @@ class ChatRenderer:
     def _paint(self, key: str, text: str) -> None:
         """Write `text` onto `key`'s line in the live region.
 
-        Existing key within cursor reach: move up, rewrite in place, move
-        back. Otherwise: append a new bottom line and (re)bind the key to it
-        -- which also covers a line that scrolled out of reach; it simply
-        continues further down instead of corrupting the viewport.
+        A new key, or one whose line scrolled out of reach, gets a new line at
+        the bottom.
         """
         if not self.ansi:
             self._write_plain(text)
@@ -167,23 +148,15 @@ class ChatRenderer:
 
     @contextmanager
     def _region_write(self) -> Iterator[None]:
-        """Around every write into the live region (_paint, println).
-
-        Before it the console is made fit for escapes, a resized terminal ends
-        the region, and the input row is blanked so the write starts on a
-        clean line; after it the input row is drawn again and all is flushed.
-        """
-        # Any subprocess a tool spawned may have reset the console's VT flag
-        # (MSYS bash does, on every start) -- re-assert before painting, or
-        # everything from here on renders as literal escapes.
+        """Around every write into the live region (_paint, println): the input row is taken off and drawn again."""
+        # A subprocess of a tool may have reset the console's VT flag (MSYS
+        # bash does, on every start): escapes would show as text.
         reassert_vt()
         self._check_resize()
         self._erase_input_row()
         yield
         self._draw_input_row()
         self.out.flush()
-
-    # ------------------------------------------------------------ input row
 
     def set_input_row(self, text: Optional[str]) -> None:
         """Show (or clear with None) the live input line below the region."""
@@ -200,11 +173,20 @@ class ChatRenderer:
             self.out.write("\r\x1b[K")
 
     def _draw_input_row(self) -> None:
-        """Redraw the input line WITHOUT a newline -- it must not become a row."""
+        """Redraw the input line without a newline: it must not become a row."""
         if self.ansi and self._input_row is not None:
-            # _fit keeps it to one physical line: a soft wrap here would add a
-            # line the region does not know about and shift every offset.
-            self.out.write(self._colored(self._fit(self._input_row), "36"))
+            self.out.write(self._colored(self._fit_the_end(self._input_row), "36"))
+
+    def _fit_the_end(self, text: str) -> str:
+        """The input line on one physical line -- a soft wrap would add one the region does not count -- with its
+        end in it: the first word, which is the prompt mark, and as much of what was typed last as fits."""
+        row = self._fit(text)
+        if row == text:
+            return row
+        mark, _, typed = text.expandtabs(4).partition(" ")
+        head = f"{mark} {self.sym['cut']}"
+        room = max(self._width() - 1 - display_width(head), 1)
+        return row if display_width(typed) <= room else head + cut_to_width(typed[::-1], room)[::-1]
 
     def _check_resize(self) -> None:
         """End the region when the terminal width changed under us."""
@@ -222,25 +204,17 @@ class ChatRenderer:
         self._region_width = None
 
     def commit(self) -> None:
-        """End the live region before output that bypasses this renderer.
-
-        Anything printed directly to stdout (rich-rendered answers) is
-        invisible to the offset arithmetic and would corrupt every climb --
-        the region has to end first.
-        """
+        """End the live region before output that bypasses this renderer: the offsets would not count it."""
         self._commit_region()
 
     def println(self, text: str = "", color: Optional[str] = None) -> None:
-        """Print committed text INSIDE the region, as anonymous lines.
+        """Print text inside the region, as lines no key owns; the rows above keep updating.
 
-        The region stays alive: operation rows above keep updating because
-        every physical line printed here is counted in the offsets -- a
-        coordinator step simply climbs OVER the narration to its own row.
-        Long text is hard-wrapped so the count matches physical lines (a
-        soft-wrapped line would silently shift every offset above it),
-        measured in COLUMNS not code points, broken at word boundaries, and
-        colour is applied per chunk AFTER slicing so no escape is ever cut.
+        Hard-wrapped, so that every physical line is counted in the offsets.
+        Escapes in the text go: it is a model's or a tool's, and one that moves
+        the cursor rewrites what stands above, an approval question too.
         """
+        text = printable(text, multiline=True)
         if not self.ansi:
             self._write_plain(text)
             return
@@ -254,16 +228,10 @@ class ChatRenderer:
 
     @staticmethod
     def _wrap(line: str, width: int) -> list[str]:
-        """Break `line` into chunks of at most `width` COLUMNS, on words.
+        """Break `line` into chunks of at most `width` columns, on words, each with the line's indent.
 
-        Leading whitespace is preserved and re-applied to every chunk (hanging
-        indent): splitting on " " drops it, which silently un-indented every
-        nested line -- visible only in ANSI mode, since the non-ANSI path
-        writes the string untouched.
-
-        textwrap can't be used: it counts code points, so a CJK line would
-        come back too wide and wrap again in the terminal -- the exact
-        corruption the hard wrap exists to prevent.
+        Not textwrap: it counts code points, and a CJK line would come back too
+        wide and wrap again in the terminal.
         """
         if not line:
             return [""]
@@ -279,20 +247,14 @@ class ChatRenderer:
         used = 0
         for word in line.split(" "):
             piece = word if not current else " " + word
-            if used + display_width(piece) > width and current:
+            if current and used + display_width(piece) > width:
                 chunks.append(current)
-                current, used = "", 0
-                piece = word
+                current, used, piece = "", 0, word
             # A single word wider than the line still has to be split.
             while display_width(piece) > width:
-                head = cut_to_width(piece, width - used) if used else cut_to_width(piece, width)
-                if not head:
-                    chunks.append(current)
-                    current, used = "", 0
-                    continue
-                chunks.append(current + head)
+                head = cut_to_width(piece, width)
+                chunks.append(head)
                 piece = piece[len(head):]
-                current, used = "", 0
             current += piece
             used += display_width(piece)
         if current or not chunks:
@@ -309,8 +271,6 @@ class ChatRenderer:
             self.out.flush()
         self._commit_region()
 
-    # ---------------------------------------------------------- status events
-
     def handle_status(self, event: Any) -> None:
         """Render a StatusEvent (duck-typed: phase/server/message/...)."""
         try:
@@ -324,10 +284,6 @@ class ChatRenderer:
             logger.debug("Malformed status event: %r", event, exc_info=True)
             return
 
-        # The thinking counter owns a line in the region like any other key,
-        # so a status line arriving mid-thought no longer interrupts it --
-        # both keep updating their own rows, front-panel style.
-
         indent = "  " * min(depth, 4)
 
         if phase in ("start", "progress"):
@@ -338,8 +294,6 @@ class ChatRenderer:
             if level == "warning":
                 line = self._colored(line, "33")
             else:
-                # Green tick, default text: colour applied to the already-
-                # capped line start, never inside the cap.
                 line = line.replace(self.sym["ok"], self._colored(self.sym["ok"], "32"), 1)
             self._paint(key, line)
         elif phase == "error":
@@ -348,16 +302,10 @@ class ChatRenderer:
         # Unknown phases are dropped on purpose: display-only surface.
 
     def error_line(self, text: str) -> None:
-        """Errors print IN FULL, wrapped -- never capped to one line.
-
-        What the user needs to act on (provider response body, missing env
-        var, URL) sits at the END of these messages; _fit would drop exactly
-        that and leave it only in the log.
-        """
+        """Errors print in full, wrapped: what the person needs to act on (provider response, URL) often
+        stands at the end of them."""
         for logical in str(text).splitlines() or [""]:
             self.println(logical, color="31")
-
-    # ------------------------------------------------------- thinking counter
 
     def thinking_delta(self) -> None:
         """One streamed delta arrived (~1 token on streaming providers)."""
@@ -382,8 +330,7 @@ class ChatRenderer:
             return
         self._paint_thinking(final=True)
         self._thinking_active = False
-        # Unbind so the NEXT thinking block gets its own region line instead
-        # of overwriting this block's final "Thought" state.
+        # Unbound: the next thinking block gets a line of its own.
         self._lines.pop(_THINKING_KEY, None)
 
     def _paint_thinking(self, final: bool) -> None:
@@ -393,34 +340,22 @@ class ChatRenderer:
             f"{self.sym['think']} {label} "
             f"(~{self._thinking_tokens} tokens{self.sym['sep']}{secs}s)"
         )
-        # Non-ANSI never paints intermediate states (thinking_delta gates on
-        # ansi); the one call from thinking_done gives it the summary line.
         self._paint(_THINKING_KEY, self._colored(text, "90"))
 
-    # ------------------------------------------------------------- narration
-
     def narration(self, text: str) -> None:
-        """Intermediate assistant text between tool calls, dimmed.
-
-        This is the step content that used to stream grey token-by-token; in
-        chat mode it appears once, whole, after the step's LLM call finishes.
-        """
+        """Intermediate assistant text between tool calls, dimmed."""
         cleaned = text.strip()
         if not cleaned:
             return
         for raw_line in cleaned.splitlines():
-            # Blank lines stay blank -- no escape pair wrapped around nothing.
             self.println(raw_line, color="90" if raw_line.strip() else None)
 
 
 def _silence_stdout_logging() -> list[tuple[Any, int]]:
     """Mute console log handlers writing to stdout, remembering their levels.
 
-    setup_logging attaches a StreamHandler(sys.stdout) to the root logger.
-    Those lines land in the SAME stream as the live region but are invisible
-    to its line accounting, so every later cursor climb lands too high and
-    overwrites a foreign line. File handlers keep logging -- nothing is lost,
-    it just stops corrupting the display.
+    Their lines land in the live region's stream without being counted, and
+    every later rewrite would hit a foreign line. File handlers keep logging.
     """
     silenced: list[tuple[Any, int]] = []
     for handler in list(logging.getLogger().handlers):

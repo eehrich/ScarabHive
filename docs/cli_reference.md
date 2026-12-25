@@ -228,7 +228,7 @@ Takes the same options as `run`: `--agent`, `--llm`, `--worker-llm`,
 
 | Command | Effect |
 |---------|--------|
-| `/exit`, `/quit`, `/q`, `/bye` | End the chat (Ctrl-D / Ctrl-Z+Enter work too) |
+| `/exit`, `/quit`, `/q`, `/bye` | End the chat (Ctrl-D on an empty line works too, on Windows also Ctrl-Z) |
 | `/new`, `/clear`, `/reset` | Start a fresh session (the current one stays saved) |
 | `/cls` | Clear the screen; the session stays. The terminal clears the screen (with colour on, the scrollback too) and names agent and session; the browser empties its view (refused while a run writes into it), `/history` or a reload brings it back |
 | `/session` | Show the current session and the command that resumes it |
@@ -253,7 +253,7 @@ Takes the same options as `run`: `--agent`, `--llm`, `--worker-llm`,
 | `/retry [files]` | The same, and ask the question again right away — with the attachments it was asked with. The model no longer sees its first attempt, which is exactly why it is cut instead of appended. `files` as with `/undo` |
 | `/rewind [n]`, `/checkpoint`, `/restore` | Only the files, the conversation stays: without an argument the **checkpoints** of this session (one per turn that changed files, with the files; the number is the fixed sequence number of the entry, it does not shift when old checkpoints drop out, and therefore has gaps), `/rewind <n>` restores every file the agent has changed since checkpoint n to how it was before — created files are deleted, deleted and moved ones come back. A turn that `/undo` without `files` or a compaction took out appears as "no longer in the conversation" between its neighbours and is reverted with a checkpoint before it. `/rewind <n> overwrite` also for files that have been changed outside the agent since. Shell commands are recorded by a look at the agent's file directories before and after them; one that could not be is mentioned with a count |
 | `/export [path]` | Write the conversation as Markdown: questions, answers, the tool calls and their results truncated (`/last` shows them in full). Without a path `chat-<session>.md` in the current directory; an existing file is never overwritten |
-| `/edit [text]`, `/editor` | Write the next message in `$VISUAL`/`$EDITOR` (without either: `notepad` or `vi`), the argument is already in it. For what a prompt line is the wrong shape for — a specification, a pasted diff with a paragraph around it. An empty file sends nothing, and neither does an editor that ends with an error: whoever aborts does not want to pay for the turn |
+| `/edit [text]`, `/editor` | Write the next message in `$VISUAL`/`$EDITOR` (without either: `notepad` or `vi`), the argument is already in it. For what a prompt line is the wrong shape for — a specification, a pasted diff with a paragraph around it. An empty file sends nothing, and neither does an editor that ends with an error: whoever aborts does not want to pay for the turn; what they had written is kept, and its file named |
 | `/help`, `/h`, `/?` | List the commands. `/help manual` opens the manual, `/help plugins` the plugin list, `/help <guide>/<node>` that node, anything else searches every guide (an exact match opens directly, otherwise the hits are numbered). In the viewer: a number opens that link, `b` goes back, `n`/`p` browse, `c` contents, `i` index, `h` help, `/text` searches, `q` or Enter returns to the chat. Long pages pause a screen at a time. Nothing of it reaches the agent; without a terminal the page is printed and nothing is asked |
 | ↑ / ↓ | Walk the input history; Ctrl-R searches it |
 | Tab | Completes what fits the line: at the `/` the commands, plugin commands and skills — a command once, under its name, found by any of its aliases (`/q` offers `/exit`, and the menu names no alias; a spelling typed in full comes first, then the commands whose own name fits, then those only an alias reaches — `/res` is `/resume`, not `/new` for its alias `/reset`), after `/model` the profiles, after `/agent` the agents, after `/vars` the variables of this session, after `/attach` paths (also with backslash). After `/resume` the sessions the process has already seen — `/sessions` or an empty `/resume` fill the list. Within a message nothing is offered |
@@ -412,8 +412,9 @@ is lost in the process: a draft in progress comes back, and what one writes into
 a recalled entry is kept when paging on.
 Escape cancels and restores the draft.
 
-**Multi-line input.** A plain Enter sends the message, so pasting a block
-needs one of:
+**Multi-line input.** With the line editor a pasted block arrives as one
+message, line breaks and all. Typed line by line, or read from a pipe, Enter
+sends the message, so a longer one needs a fence:
 
 ```
 """
@@ -429,7 +430,8 @@ a known command — a path like `/etc/nginx/nginx.conf`, for instance — is sen
 as an ordinary message. The escape only fires where it is needed: a pasted
 `// TODO: fix` or `//192.168.1.1/share` keeps both slashes.
 
-While a turn is running, a typed line goes to the agent at the next step --
+While a turn is running, a typed line goes to the agent at the next step (what
+is not sent yet when the turn ends goes on at the prompt) --
 unless a question of the run (`ask_user`, `tool_approval`) was shown when you
 began typing it: then the line is its answer, see
 `src/plugins/ask_user/ask_user.guide`.

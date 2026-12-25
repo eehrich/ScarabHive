@@ -381,6 +381,21 @@ const tests = {
     assert.strictEqual(ui.input.value, 'wird sofort geleert');
   },
 
+  async 'what a hook wrote under the role user is not offered'() {
+    const ui = load();
+    ui.loadSession([{ role: 'user', content: 'typed' },
+                    { role: 'user', content: 'Check your work.', injected_by: 'a_hook' }]);
+    await ui.press('ArrowUp');
+    assert.strictEqual(ui.input.value, 'typed');
+  },
+
+  async 'a message comes back without what a hook wrote in front of it'() {
+    const ui = load();
+    ui.loadSession([{ role: 'user', content: 'NOTE\n---\nfix it', prefixed_by: { a_hook: 'NOTE\n---\n' } }]);
+    await ui.press('ArrowUp');
+    assert.strictEqual(ui.input.value, 'fix it');
+  },
+
   async 'switching sessions swaps the history'() {
     const ui = load();
     ui.loadSession(SESSION);

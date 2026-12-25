@@ -1,12 +1,9 @@
 """What the chat's turns use: tokens and what they cost.
 
-Per call as the turn sees them (_call_pricing_key, _accumulate_usage), added
-up over the chat (_merge_totals) and shown as the footer under every answer
-and at the end (_format_usage); /costs asks the usage tracker instead, which
-also sees what sub-agents spent.
-
-Its own module because the turn writes these numbers, the REPL sums and
-shows them, and /costs reports the same arithmetic from a wider source.
+Per call as the turn sees them (TurnUsage), added up over the chat
+(_merge_totals) and shown as the footer under every answer and at the end
+(_format_usage); /costs asks the usage tracker instead, which also sees what
+sub-agents spent.
 """
 from __future__ import annotations
 
@@ -14,7 +11,9 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
+from agent_system.chat_actions import live_context_window
 from ...llm.pricing import normalize_usage, resolve_call_cost
+from . import display
 from .interruptible import _run_interruptible
 
 if TYPE_CHECKING:
@@ -34,18 +33,9 @@ def _call_pricing_key(agent: Any, override: Any = None,
                       event: Any = None) -> tuple[Optional[str], bool]:
     """(model, is_batch) of the client that just ran -- read per call.
 
-    Pricing the whole session with one model was wrong as soon as a fallback
-    switched profiles or a step used a different client.
-
-    The event names the model that answered the call (a fallback, or a step
-    walking around a blocked LLM, runs on neither the override nor the
-    agent's own client). Without that, the override comes first, and that is
-    not cosmetic: --llm and /model hand the turn a different client while
-    ``agent.llm`` stays the agent's own, so reading the agent alone quoted the
-    price of the model that did NOT run.
-
-    The isinstance-str guard on the provider mirrors the usage tracker: a
-    plain mock must not look batchy and halve the estimate.
+    The event names the model that answered (a fallback runs on neither the
+    override nor the agent's own client). Without that the override comes
+    first: ``agent.llm`` stays the agent's own under --llm and /model.
     """
     model = event.get("model") if isinstance(event, dict) else None
     if isinstance(model, str) and model:
@@ -53,7 +43,7 @@ def _call_pricing_key(agent: Any, override: Any = None,
     client = override or getattr(agent, "llm", None)
     model = getattr(client, "model", None)
     # Who answered, not which client ran: a batch client's sync fallback is
-    # priced in full. `is True`: a bare mock must not look batchy.
+    # priced in full.
     return (str(model) if model else None,
             getattr(client, "last_was_batch", None) is True)
 
@@ -71,12 +61,10 @@ def _merge_totals(total: dict, turn: dict) -> None:
 
 def _accumulate_usage(total: dict, usage: Any, model: Optional[str] = None,
                       is_batch: bool = False) -> None:
-    """Add one LLM call's usage AND its resolved cost into the running total.
+    """Add one LLM call's usage and its cost into the running total.
 
-    Cost is resolved per call, not once over the summed tokens: a session can
-    span several models, and mixing a billed figure from one provider with
-    estimated tokens from another produced a number that was both too low and
-    labelled as exact.
+    The cost is resolved per call, not once over the summed tokens: a session
+    can span several models, one billed and another estimated.
     """
     if not isinstance(usage, dict):
         return
@@ -91,24 +79,70 @@ def _accumulate_usage(total: dict, usage: Any, model: Optional[str] = None,
     cost, estimated = resolve_call_cost(usage, model, is_batch=is_batch)
     if cost is not None:
         total["cost"] = total.get("cost", 0.0) + cost
-        # One estimated call makes the SUM an estimate -- anything else would
-        # present a partly guessed total as billing.
+        # One estimated call makes the sum an estimate.
         total["cost_is_estimate"] = total.get("cost_is_estimate", False) or estimated
     else:
-        # Tokens counted, price unknown: the total is incomplete and has to say so.
+        # Price unknown: the total is incomplete and has to say so.
         total["cost_unpriced_calls"] = total.get("cost_unpriced_calls", 0) + 1
+
+
+class TurnUsage:
+    """What the LLM calls of one turn used, counted from the events of its run."""
+
+    def __init__(self, agent: Any, llm_override: Any = None) -> None:
+        self._agent = agent
+        self._override = llm_override
+        #: The running total. One dict for the whole turn: a turn cancelled from outside never returns, and what
+        #: its calls cost is read here.
+        self.totals: dict = {}
+        self._last: Any = None  # the usage of the last call that reported one
+        self._ran_on: Optional[tuple[Optional[str], bool]] = None  # who answered that call
+
+    def call(self, event: dict) -> None:
+        """Count the call a ``thinking_complete`` reports. One without usage changes nothing: taken for the last
+        call, it would re-price the one before it and hide that the final event repeats it."""
+        usage = event.get("usage")
+        if usage is None:
+            return
+        self._last = usage
+        self._ran_on = _call_pricing_key(self._agent, self._override, event)
+        _accumulate_usage(self.totals, usage, *self._ran_on)
+
+    def final(self, event: dict) -> None:
+        """The ``final`` event repeats the last call's usage; anything else on it is a call of its own. It names no
+        model, the last call's does."""
+        usage = event.get("usage")
+        if usage is None or usage == self._last:
+            return
+        self._last = usage
+        _accumulate_usage(self.totals, usage,
+                          *(self._ran_on or _call_pricing_key(self._agent, self._override, event)))
+
+    def context(self) -> dict:
+        """How full the window is: ``context_tokens`` and ``context_window``, each only where it is known.
+
+        The last call's prompt and what it answered, not the sum of the calls: each one sends the history again. A
+        client that ran a conversation of its own (a coding CLI) says that its counts are none of this one's size.
+        """
+        fill = {}
+        if self._last is not None and self._last.get("reflects_context") is not False:
+            call = normalize_usage(self._last)
+            fill["context_tokens"] = call.prompt_tokens + call.completion_tokens
+        # A fallback answered on a client whose window nobody here knows: against this one's the fill would be false.
+        window = live_context_window(self._agent, self._override)
+        model = getattr(self._override or getattr(self._agent, "llm", None), "model", None)
+        if window and (self._ran_on is None or self._ran_on[0] in (None, model)):
+            fill["context_window"] = window
+        return fill
 
 
 def _format_usage(totals: dict, elapsed: float, sym: dict,
                   context: Optional[tuple[int, Optional[int]]] = None) -> str:
     """One dim footer line: context fill, tokens, cache hit rate, cost, time.
 
-    The cost is already resolved per call by _accumulate_usage -- this only
-    renders it. An estimated total carries a leading ~, and calls whose price
-    could not be determined are named rather than silently omitted.
-
-    `context` is (tokens_in_window, window_size) for a single turn; the
-    session total has no such thing and passes None.
+    An estimated total carries a leading ~, and calls whose price could not be
+    determined are named. `context` is (tokens_in_window, window_size) for a
+    single turn, None for the session total.
     """
     prompt = totals.get("prompt_tokens", 0) or 0
     completion = totals.get("completion_tokens", 0) or 0
@@ -119,8 +153,6 @@ def _format_usage(totals: dict, elapsed: float, sym: dict,
     if context:
         used, window = context
         if window:
-            # The window is a round number by nature -- "272k" reads better
-            # than the "272.0k" the generic short form would give it.
             parts.append(f"ctx {_short(used)}/{window // 1000}k "
                          f"({used * 100 // window}%)")
         else:
@@ -128,11 +160,8 @@ def _format_usage(totals: dict, elapsed: float, sym: dict,
 
     if prompt or completion:
         head = f"{sym['up']}{_short(prompt)}"
-        # Always shown once anything was sent: 0% is the interesting case --
-        # it means the prefix cache is not being hit at all. Writes are named
-        # separately because "0% cached" alone cannot tell a broken cache from
-        # the first turn of a working one, which is exactly the confusion that
-        # cost an hour when Claude's cache_control was being dropped.
+        # Shown at 0% too: then the prefix cache is not being hit. Writes are
+        # named because the first turn of a working cache reads 0% as well.
         if prompt:
             rate = f"{cached * 100 // prompt}% cached"
             if written:
@@ -151,12 +180,8 @@ def _format_usage(totals: dict, elapsed: float, sym: dict,
 
     mins, secs = divmod(int(elapsed), 60)
     parts.append(f"{mins}m{secs:02d}s" if mins else f"{secs}s")
-    # Output speed, the number people compare between models: generated
-    # tokens over wall time. Prompt tokens are not "generated" and would
-    # inflate it by the whole history on every turn.
-    # Only per turn (`context` marks one): across a whole session the elapsed
-    # time includes the user thinking and typing, so the rate would say more
-    # about the human than about the model.
+    # Output speed, per turn only (`context` marks one): a session's elapsed
+    # time includes the person thinking and typing.
     if context and completion and elapsed > 0:
         parts.append(f"{completion / elapsed:.0f} tok/s")
     return sym["sep"].join(parts)
@@ -165,9 +190,8 @@ def _format_usage(totals: dict, elapsed: float, sym: dict,
 def _usage_tracker(ctx: "_ChatContext") -> Any:
     """The registered context_usage_tracker's UsageTracker, or None.
 
-    It hooks every LLM call in the process, so it is the ONLY source that also
-    sees sub-agent calls -- those run in their own sub-sessions and never
-    appear in the coordinator's run_events stream.
+    The only source that also sees sub-agent calls: they run in sub-sessions of
+    their own and never appear in this agent's run_events stream.
     """
     registry = getattr(ctx.agent, "registry", None)
     if registry is None:
@@ -182,11 +206,8 @@ def _usage_tracker(ctx: "_ChatContext") -> Any:
 
 
 def _show_costs(ctx: "_ChatContext", renderer: ChatRenderer, loop: asyncio.AbstractEventLoop) -> None:
-    """Session cost INCLUDING sub-agents, from the usage tracker.
+    """Session cost including sub-agents, from the usage tracker.
 
-    The turn footer only sums what the coordinator's own event stream carries.
-    Sub-agents bill against the same wallet but report through their own
-    sub-sessions, so a number built from the stream alone is silently too low.
     Which sessions count is the tracker's word (UsageTracker.session_tree), the
     same the browser's /costs gets: everything below this one in the session store.
     """
@@ -205,7 +226,7 @@ def _show_costs(ctx: "_ChatContext", renderer: ChatRenderer, loop: asyncio.Abstr
         stats = tracker.get_statistics(session_id=ctx.session_id, tree=tree)
     except Exception as e:
         logger.error("Failed to read usage statistics: %s", e, exc_info=True)
-        print(f"Could not read usage statistics: {e}")
+        display._say(f"Could not read usage statistics: {e}")
         return
     totals = (stats or {}).get("totals")
     if not totals:
@@ -215,8 +236,7 @@ def _show_costs(ctx: "_ChatContext", renderer: ChatRenderer, loop: asyncio.Abstr
     known = totals.get("cost_known_calls", 0)
     estimated = totals.get("cost_estimated_calls", 0)
     samples = (stats.get("timespan") or {}).get("sample_count", 0)
-    # Calls the tracker saw but could price neither way -- naming them keeps
-    # the total from looking complete when it is not.
+    # Calls without a price, named: the total is not complete.
     unpriced = max(0, samples - known)
 
     print(f"Session {ctx.session_id} (incl. sub-agents):")

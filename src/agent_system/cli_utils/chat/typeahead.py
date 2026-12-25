@@ -4,12 +4,8 @@ The prompt is gone while the agent works, the keyboard is not: _KeyReader
 reads keys without blocking (msvcrt on Windows, cbreak and select() on
 POSIX), _poll_typed_input shows the line being typed below the live region
 and hands every finished one to the running agent -- or to the question the
-run asked -- and _stop_typing gives the terminal back and keeps a half-typed
-line for the next prompt.
-
-Its own module because it owns terminal state for the length of a turn and
-has to give it back on every way out; the turn (turn.py) only starts and
-stops it.
+run asked -- and _stop_typing gives the terminal back on every way out of the
+turn and hands on a half-typed line, which goes on at the next prompt.
 """
 from __future__ import annotations
 
@@ -22,6 +18,9 @@ from typing import TYPE_CHECKING, Optional
 
 from agent_system.chat_commands import resolve as resolve_chat_input
 
+from ...llm.text_sanitizer import whole_characters
+from ..event_loop import run_on
+
 if TYPE_CHECKING:
     from .context import _ChatContext
     from .display import ChatRenderer
@@ -29,26 +28,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Key polling cadence while a turn runs. The loop is awake anyway (run_events
-# polls its LLM task every 0.1s), so this costs nothing new.
+# Key polling cadence while a turn runs.
 _KEY_POLL_S = 0.05
+
+#: What the C runtime's getwch() hands out after "\xe0" for an arrow or function key. "\xe0" is the letter "à" too:
+#: with nothing behind it, or with anything else, it was typed.
+_KEY_CODES = frozenset("GHIKMOPQRSstuvw") | frozenset(map(chr, (*range(0x85, 0x8E), *range(0x91, 0x94))))
 
 
 class _KeyReader:
     """Non-blocking keyboard reader for the duration of one turn.
 
-    Windows uses msvcrt, which reads the console through CONIN$ WITHOUT
-    touching the console mode -- important here, because every child shell a
-    tool spawns resets that mode (see common.reassert_vt) and a mode-based
-    reader would silently lose its setting mid-turn.
-
-    POSIX uses select() on stdin, which needs cbreak+noecho to deliver keys
-    before Enter; the original terminal attributes are restored in close(),
-    because tools spawn shells that inherit this terminal and expect canonical
-    mode.
-
-    Any failure disables the reader rather than taking the turn down: typing
-    ahead is a convenience, the turn is the work.
+    Windows uses msvcrt, which leaves the console mode alone: every child shell
+    a tool spawns resets that mode (common.reassert_vt), and a reader that
+    needs one would lose it mid-turn. POSIX uses select() on stdin, which needs
+    cbreak and noecho to deliver keys before Enter; close() puts the terminal
+    back. Any failure disables the reader, not the turn.
     """
 
     def __init__(self, active: bool = True) -> None:
@@ -56,9 +51,8 @@ class _KeyReader:
         self.enabled = False
         self._saved_attrs = None
         self._fd = None
-        # One decoder across reads: a paste over 1 KB splits a multi-byte
-        # character between two os.read() calls, and decoding each read on its
-        # own turned both halves into U+FFFD in the text sent to the agent.
+        # One decoder across reads: a long paste splits a multi-byte character
+        # between two of them.
         self._decoder = codecs.getincrementaldecoder(
             getattr(sys.stdin, "encoding", None) or "utf-8")(errors="replace")
         if not active:
@@ -78,8 +72,12 @@ class _KeyReader:
                 self._fd = sys.stdin.fileno()
                 # POSIX-only; mypy runs against the Windows stubs of these.
                 self._saved_attrs = termios.tcgetattr(self._fd)  # type: ignore[attr-defined]
-                tty.setcbreak(self._fd)  # type: ignore[attr-defined]
+                # Not its default TCSAFLUSH: that throws away what was typed since the prompt.
+                tty.setcbreak(self._fd, termios.TCSADRAIN)  # type: ignore[attr-defined]
                 self.enabled = True
+        except KeyboardInterrupt:
+            self.close()   # nobody has this reader yet to put the terminal back
+            raise
         except Exception as e:
             logger.debug("Type-ahead disabled: %s", e)
             self.enabled = False
@@ -108,16 +106,16 @@ class _KeyReader:
                     # Arrow/function keys arrive as a two-call prefix; consume
                     # the second half so it does not land in the buffer.
                     if ch in ("\x00", "\xe0"):
-                        if msvcrt.kbhit():
-                            msvcrt.getwch()
-                        continue
+                        code = msvcrt.getwch() if msvcrt.kbhit() else ""
+                        if ch == "\x00" or code in _KEY_CODES:
+                            continue
+                        ch += code
                     chars.append(ch)
             else:
                 import select
-                # Read from the RAW fd, not sys.stdin: TextIOWrapper.read(1)
-                # pulls up to 8 KB into its own decode buffer and hands back one
-                # character -- select() only polls the fd and would report "not
-                # ready" while the rest sits there unread.
+                # From the raw fd, not sys.stdin: a TextIOWrapper pulls more
+                # into its own buffer than it hands back, and select(), which
+                # polls the fd, would report "not ready" over the rest.
                 fd = sys.stdin.fileno()
                 while select.select([fd], [], [], 0)[0]:
                     data = os.read(fd, 1024)
@@ -127,19 +125,15 @@ class _KeyReader:
         except Exception as e:
             logger.debug("Key read failed, disabling type-ahead: %s", e)
             self.enabled = False
-        # getwch() hands out UTF-16 code units: an emoji arrives as two lone
-        # surrogates, which the message sanitizer drops. Pair them up.
-        return "".join(chars).encode("utf-16", "surrogatepass").decode(
-            "utf-16", "replace")
+        # getwch() hands out UTF-16 code units: an emoji arrives as two halves.
+        return whole_characters("".join(chars))
 
     def poll(self) -> list[str]:
         """Consume pending keys. Returns the message finished in this batch.
 
-        _read_chars drains everything available at once, so a paste of several
-        lines arrives in one call -- and becomes ONE message, the way a paste
-        at the prompt does. Sending each line on its own gave a pasted stack
-        trace as twenty messages. Nobody types a line and its Enter within one
-        poll interval, so lines finished together were pasted together.
+        Lines finished together were pasted together -- nobody types a line and
+        its Enter within one poll interval -- and become one message, as a paste
+        at the prompt does.
         """
         lines: list[str] = []
         chars = self._read_chars()
@@ -148,9 +142,8 @@ class _KeyReader:
             ch = chars[index]
             index += 1
             if ch == "\x1b":
-                # CSI/SS3 escape sequence (arrow keys, Home, F-keys). Only the
-                # ESC byte was skipped before, so the rest ("[A") landed in the
-                # buffer as ordinary printable text.
+                # CSI/SS3 escape sequence (arrow keys, Home, F-keys): skipped
+                # whole, its rest ("[A") is printable text.
                 if index < len(chars) and chars[index] in ("[", "O"):
                     index += 1
                     while index < len(chars) and not ("@" <= chars[index] <= "~"):
@@ -167,15 +160,13 @@ class _KeyReader:
             elif ch == "\x15":            # Ctrl-U: clear the line
                 self.buffer = ""
             elif ch == "\x03":
-                # Ctrl-C as DATA rather than a signal -- happens when a child
-                # shell left the console without ENABLE_PROCESSED_INPUT. Treat
-                # it as "discard what I typed", never as text.
+                # Ctrl-C as data, not a signal: a child shell left the console
+                # without ENABLE_PROCESSED_INPUT. It discards what was typed.
                 self.buffer = ""
                 lines.clear()
             elif ch >= " " or ch == "\t":
                 self.buffer += ch
-        # A bare Enter is not a message; the blank lines and the indentation
-        # INSIDE a pasted block are part of it.
+        # A bare Enter is not a message; blank lines inside a pasted block are part of it.
         message = "\n".join(lines).strip()
         return [message] if message else []
 
@@ -184,9 +175,8 @@ async def _poll_typed_input(reader: _KeyReader, renderer: ChatRenderer,
                             ctx: "_ChatContext", state: dict) -> None:
     """Show what the user types mid-turn and hand finished lines to the agent.
 
-    The agent drains injected messages at step boundaries, so a line sent here
-    lands in the conversation at the next step -- it does not interrupt the
-    running one. That is the same contract the WebUI has.
+    A line lands in the conversation at the agent's next step, as in the WebUI;
+    it does not interrupt the running one.
     """
     from ..questions import NOT_AN_ANSWER
 
@@ -195,9 +185,8 @@ async def _poll_typed_input(reader: _KeyReader, renderer: ChatRenderer,
     # Whether a line is being typed, and the question shown when it was begun:
     # the one it answers -- not one that came while it was typed, unread.
     typing, begun_for = False, None
-    # The question shown at the last tick: the keys of this one came after it
-    # was drawn. One drawn since -- while the poller slept -- may have come
-    # after the keys, so it counts from the next tick on.
+    # The question shown at the last tick. One drawn since may have come after
+    # the keys of this one, so it counts from the next tick on.
     readable = None
     try:
         while reader.enabled:
@@ -206,30 +195,17 @@ async def _poll_typed_input(reader: _KeyReader, renderer: ChatRenderer,
             for submitted in reader.poll():
                 meant_for = begun_for if typing else shown   # else begun and ended this tick
                 typing = False
-                # Slash commands are REPL-level, not messages. Sending "/exit"
-                # to the LLM because it was typed a second earlier would give
-                # identical keystrokes two different meanings.
-                #
-                # The prompt's own rule, through the prompt's own function,
-                # with the prompt's own plugin commands: a command is ONE line
-                # and a known word -- "/context_engineer:compact" included,
-                # which only `resolve` ever claims. Several lines are a
-                # message, and so is "/etc/nginx/nginx.conf". Refusing a block
-                # because some line in it reads like a command threw away
-                # pasted output (`ls /` alone carries "/tmp" and "/opt") while
-                # the same paste at the prompt went through. Skills are not
-                # offered here: there is no turn to expand one into.
+                # The prompt's own rule: a command is one line and a known word,
+                # a path or a pasted block is a message. Commands are the REPL's
+                # and wait for the prompt. No skills: there is no turn to expand
+                # one into.
                 resolution = resolve_chat_input(submitted, (), ctx.plugin_commands)
                 if resolution.kind != "message":
                     renderer.println(
                         f"» {submitted}  (commands only work at the prompt)",
                         color="33")
                     continue
-                # "//compact" reaches the agent as "/compact", exactly as it
-                # would from the prompt. The RAW line is what gets queued
-                # below: that one passes the prompt again and is unescaped
-                # there -- unescaping twice would hand it a command.
-                # A question of the run open: the line is its answer. Into the run it
+                # A question of the run is open: the line is its answer. Sent into the run it
                 # would end the question unanswered (ask_user: the person wrote instead).
                 taken = questions.answer(submitted, meant_for) if questions is not None else None
                 if taken is not None:
@@ -238,6 +214,8 @@ async def _poll_typed_input(reader: _KeyReader, renderer: ChatRenderer,
                         typing, begun_for = True, meant_for
                     last_shown = None
                     continue
+                # Without the "//" escape. The raw line is what gets queued below:
+                # the prompt unescapes that one.
                 message = resolution.payload
                 request_id = state.get("request_id")
                 delivered = False
@@ -249,8 +227,8 @@ async def _poll_typed_input(reader: _KeyReader, renderer: ChatRenderer,
                     except Exception:
                         logger.debug("append_user_message failed", exc_info=True)
                 if delivered:
-                    # It became part of the conversation without ever passing
-                    # the prompt, so nothing else would put it in the history.
+                    state["delivered"] = True
+                    # It never passes the prompt, so nothing else would put it in the history.
                     editor = state.get("editor")
                     if editor is not None:
                         editor.remember(submitted)
@@ -258,9 +236,7 @@ async def _poll_typed_input(reader: _KeyReader, renderer: ChatRenderer,
                     renderer.println("  (queued -- the agent picks it up at its "
                                      "next step)", color="90")
                 else:
-                    # Nothing running to take it: queue it for the next prompt
-                    # rather than dropping what the user typed. A list, so a
-                    # second line does not overwrite the first.
+                    # Nothing running to take it: it runs after this turn.
                     state.setdefault("typed_queue", []).append(submitted)
                     renderer.println(f"» {submitted}  (kept for the next turn)",
                                      color="36")
@@ -279,9 +255,8 @@ async def _poll_typed_input(reader: _KeyReader, renderer: ChatRenderer,
         raise
     except Exception:
         logger.debug("Type-ahead poller stopped", exc_info=True)
-    # Ended without being stopped -- the reader failed (it disables itself, or
-    # raised): nothing typed reaches the run any more, so nobody can answer what
-    # it asks. A question waiting ends now (nobody reads), none waits for the timeout.
+    # Ended without being stopped: the reader failed. Nothing typed reaches the
+    # run any more, so what it asks must not wait for its timeout.
     from ...core.request_context import set_run_attended
     set_run_attended(state.get("request_id") or "", False)
 
@@ -289,25 +264,17 @@ async def _poll_typed_input(reader: _KeyReader, renderer: ChatRenderer,
 def _stop_typing(loop: asyncio.AbstractEventLoop, reader: _KeyReader,
                  poller: Optional["asyncio.Task"], renderer: ChatRenderer,
                  state: dict) -> None:
-    """End the type-ahead poller and hand a half-typed line to the next prompt."""
-    # reader.close() restores the POSIX terminal; it must run even if the
-    # teardown below is interrupted. KeyboardInterrupt is a BaseException, so
-    # `except Exception` around the loop call would NOT have covered a second
-    # Ctrl-C -- and the shell would stay in cbreak/noecho afterwards.
+    """End the type-ahead poller and hand a half-typed line to the next prompt. A Ctrl-C comes out; then it may run again."""
+    # reader.close() restores the POSIX terminal: it must run even if a second
+    # Ctrl-C lands in the teardown, or the shell stays in cbreak/noecho.
     try:
         if poller is not None:
             poller.cancel()
-            try:
-                loop.run_until_complete(asyncio.gather(poller, return_exceptions=True))
-            except BaseException:
-                logger.debug("Type-ahead poller teardown failed", exc_info=True)
+            run_on(loop, asyncio.gather(poller, return_exceptions=True))
         renderer.set_input_row(None)
-        # A line typed but NEVER SUBMITTED is kept under its own key: it must
-        # not become the next task. state["typed_queue"] auto-runs, and running
-        # a half sentence the user never pressed Enter on -- as a full billed
-        # turn, right after they hit Ctrl-C to stop spending -- is the opposite
-        # of what they asked for. It gets shown, not executed.
+        # A line never submitted has its own key: state["typed_queue"] runs by
+        # itself. As typed, its last space included: the prompt goes on behind it.
         if reader.buffer.strip():
-            state["typed_partial"] = reader.buffer.strip()
+            state["typed_partial"] = reader.buffer
     finally:
         reader.close()

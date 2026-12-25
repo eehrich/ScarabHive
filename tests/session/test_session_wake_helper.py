@@ -636,7 +636,7 @@ def held_chat(config, monkeypatch):
     assert presence.hold("sess-1", "someone", "agent"), "the fixture holds nothing"
     ctx = SimpleNamespace(agent=SimpleNamespace(system_config=config),
                           session_id="sess-1", session_user="someone")
-    yield presence, (lambda: chat._take_wake_mark(ctx))
+    yield presence, (lambda: chat.context._take_wake_mark(ctx))
     presence.take_pending("sess-1", "someone")
     presence.release("sess-1", "someone")
     assert not spawned, "a test started a woken run"

@@ -1,19 +1,14 @@
 """The chat REPL: read a line, run what it names, show what came back.
 
-run_chat_loop / run_chat_turn: the REPL around the one-shot turn.
-One persistent event loop for all turns (LLM/http clients pool their
-connections per loop -- a loop per turn would break on turn 2), sync
-input() between turns so Ctrl-C behaves natively at the prompt.
+One event loop for all turns and the prompt between them: LLM and http clients
+pool their connections per loop, and background work goes on while the prompt
+waits.
 
-A line resolves (chat_commands.resolve) to a message, a skill, a plugin
-command or a built-in command. A built-in goes through the command table
-(_COMMANDS) to its handler in the module of its topic; the handler either
-finishes and the prompt comes back, or -- /retry, /edit -- hands back the
-task of a turn. Everything else becomes a turn (turn.py).
-
-The REPL also knows what exists -- its commands, the agent's plugin
-commands, the skills, the sessions -- so what Tab completion offers is
-worked out here (_completions_for), not in the line editor.
+A line resolves (chat_commands.resolve) to a message, a skill, a plugin command
+or a built-in one. A built-in goes through the table _COMMANDS to its handler in
+the module of its topic; the handler finishes, or -- /retry, /edit -- hands back
+the task of a turn. What Tab completion offers is worked out here too
+(_completions_for): the REPL knows what exists.
 """
 from __future__ import annotations
 
@@ -22,13 +17,9 @@ import logging
 import shutil
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
-# The catalogue, the parser and the typo hints live in
-# agent_system.chat_commands so the web UI resolves a line exactly the way the
-# terminal does. Imported into this namespace because the REPL below (and its
-# tests) call them by these names.
 from agent_system.chat_actions import one_line as _one_line
 from agent_system.chat_commands import (
     CLI as _CLI_SURFACE,
@@ -47,6 +38,7 @@ from agent_system.plugin_commands import (
 from ...core.session_presence import INPUT_WAITING, wake_text
 from ...llm.model_tiers import ADVANCED, CHOSEN_TIERS, OFF
 from ...paths import user_path
+from ...utils.text import printable
 from ..agent_runner import wake_message
 from ..common import restore_console_input_mode, snapshot_console_input_mode, supports_color
 from ..event_loop import shut_down_loop
@@ -75,10 +67,7 @@ class _Repl:
     """The REPL as its command handlers see it.
 
     The session side is ``ctx`` (context._ChatContext); this is the terminal
-    side around it -- the loop every command's work runs on, the display, the
-    line editor and the prompt -- and what a line is resolved against. One
-    object, so the command table hands every handler the same two arguments:
-    this, and the rest of the line.
+    side around it. A handler gets this and the rest of the line.
     """
 
     loop: asyncio.AbstractEventLoop
@@ -88,12 +77,17 @@ class _Repl:
     #: A line that becomes a turn without passing the prompt (/retry, /edit)
     #: is printed behind it, to keep the transcript complete.
     prompt: str
+    cont_prompt: str
+    #: How a line is read, None: with input().
+    read_line: Optional[Callable[[str], str]]
     read_cont: Optional[Callable[[str], str]]
     ansi: bool
     interactive: bool
-    #: The agent's plugin commands, collected once by the REPL; /agent
-    #: replaces them with the new agent's.
-    plugin_commands: Sequence[PluginCommand]
+    #: The console's input mode as it was when the chat began.
+    input_mode: Optional[int]
+    #: Lines that run without passing the prompt: the first task, and what was
+    #: sent during a turn and did not reach it.
+    pending: list[str] = field(default_factory=list)
     #: The runnable skills as of the line being handled: they are folders on
     #: disk, which a person can edit mid-chat.
     skill_names: Sequence[str] = ()
@@ -102,23 +96,16 @@ class _Repl:
 def _path_candidates(word: str) -> list[tuple[str, str]]:
     """Files and directories under what has been typed of a path so far.
 
-    Written back with the separator the person typed. The editor offers what
+    Written back with the separator the person typed: the editor offers what
     starts with their word, and ``src\\age`` never starts with
-    ``src/agent_system`` -- on Windows that is every second path.
-
-    Not prompt_toolkit's PathCompleter, though it is installed: it reads the
-    WHOLE line as the path, so it would need the argument cut out for it
-    anyway, it appends no separator behind a directory (its own decision),
-    and going through it would move the knowledge of what exists out of the
-    REPL into the editor, where the other completions cannot follow it.
+    ``src/agent_system``. Not prompt_toolkit's PathCompleter: it reads the whole
+    line as the path and appends no separator behind a directory.
     """
     separator = "\\" if "\\" in word and "/" not in word else "/"
     directory, slash, prefix = word.replace("\\", "/").rpartition("/")
     try:
-        # Where the person stands, the same directory /attach and /export
-        # resolve against. Listing the process's own would offer them the
-        # project's files and then look for the accepted name somewhere else
-        # -- and where both trees hold that name, silently take the wrong one.
+        # Where the person stands, as /attach and /export resolve a path; the
+        # process runs from the project.
         entries = sorted(user_path(directory or ".").iterdir())
     except OSError:
         return []  # no such directory yet: the person is still typing it
@@ -139,19 +126,15 @@ def _completions_for(ctx: "_ChatContext", skill_names: Sequence[str],
     built-in once, under its name, with its aliases as the spellings that find
     it (prompt_input._build_completer).
 
-    The REPL knows what exists -- its commands, this agent's plugin commands,
-    the skills on disk, the sessions of this user -- so the knowledge stays
-    here and the editor only asks. A plain message gets NOTHING: an offer in
-    the middle of a sentence is noise, and prompt_toolkit completes while the
-    person types.
+    A plain message gets nothing: prompt_toolkit completes while the person
+    types, and an offer in the middle of a sentence is noise.
     """
     head, separator, _ = line.partition(" ")
     if not separator:
         if not head.startswith("/"):
             return []
-        # Plugin commands and skills carry their one spelling too: as spellings they are
-        # matched without case, as the parser runs /Compact -- argument values (paths,
-        # profile names) further down stay matched as typed.
+        # Plugin commands and skills carry their one spelling too: spellings are matched
+        # without case, as the parser runs /Compact; the values below stay matched as typed.
         spellings = _plugin_spellings(ctx.plugin_commands)
         return ([(command.aliases[0], command.summary, command.aliases)
                  for command in commands_for(_CLI_SURFACE)]
@@ -181,9 +164,8 @@ def _completions_for(ctx: "_ChatContext", skill_names: Sequence[str],
 
         return [(level, "thinking level") for level in THINKING_LEVELS] + [("default", "the model's own")]
     if command == "resume":
-        # Whatever the last listing knows; /sessions and a bare /resume fill
-        # it. Reading the store HERE is not possible -- the completer runs
-        # inside prompt_toolkit's own loop, not the REPL's.
+        # What the last listing knows (/sessions, a bare /resume). Not read here:
+        # the completer runs in a thread, not on the REPL's loop.
         return [(entry["session_id"],
                  _one_line(" ".join((entry.get("title") or "").split()), 60))
                 for entry in sessions._resumable_sessions(ctx)]
@@ -192,7 +174,7 @@ def _completions_for(ctx: "_ChatContext", skill_names: Sequence[str],
     if command == "export":
         return _path_candidates(word)
     if command == "vars":
-        tracker: Any = getattr(ctx.agent, "_session_tracker", None)
+        tracker: Any = context._tracker(ctx)
         current: dict[str, Any] = {}
         try:
             current = dict(tracker.get_session_template_vars(ctx.session_id) or {})
@@ -205,11 +187,7 @@ def _completions_for(ctx: "_ChatContext", skill_names: Sequence[str],
 
 def _help_text(skills: Sequence[str] = (),
                plugin_commands: Sequence[PluginCommand] = ()) -> str:
-    """Help built from the shared catalogue, plus the terminal-only input hints.
-
-    Generated rather than written out: a second hand-kept list is a list that
-    drifts, and the web UI renders the same commands from the same source.
-    """
+    """Help built from the shared catalogue, plus the terminal-only input hints."""
     width = max((len(c.display) for c in commands_for(_CLI_SURFACE)), default=0)
     lines = ["Commands:"]
     lines += [f"  {c.display:<{width}}   {c.summary}" for c in commands_for(_CLI_SURFACE)]
@@ -233,7 +211,7 @@ def _help_text(skills: Sequence[str] = (),
 
 def _on_help(repl: _Repl, payload: str) -> None:
     if not payload:
-        print(_help_text(repl.skill_names, repl.plugin_commands))
+        print(_help_text(repl.skill_names, repl.ctx.plugin_commands))
         return
     # The guides, browsed right here: nothing of it reaches the agent or the session.
     from ..help_viewer import open_help
@@ -273,7 +251,7 @@ def _on_unknown(repl: _Repl, payload: str) -> None:
     """A command word nobody claims: say so, never send it as a message."""
     hint = suggest_command(
         payload,
-        list(repl.skill_names) + _plugin_spellings(repl.plugin_commands))
+        list(repl.skill_names) + _plugin_spellings(repl.ctx.plugin_commands))
     did_you_mean = f"  Did you mean {hint}?" if hint else ""
     print(f"Unknown command: {payload}{did_you_mean}")
     print(f"/help lists the commands; //{payload[1:]} sends it as a message.")
@@ -281,10 +259,8 @@ def _on_unknown(repl: _Repl, payload: str) -> None:
 
 #: Every built-in command except /exit, which ends the loop itself, under the
 #: name chat_commands resolves it to -- "unknown" for a command word nobody
-#: claims. A handler gets the REPL and the rest of the line and returns None
-#: when the command is done and the prompt comes back, or, for /retry and
-#: /edit, the task of the turn it turns into: that then runs like a typed
-#: message, attachments and all.
+#: claims. A handler returns None when the command is done, or, for /retry and
+#: /edit, the task of a turn: that then runs like a typed message.
 _COMMANDS: dict[str, Callable[[_Repl, str], Optional[Any]]] = {
     "new": sessions._on_new,
     "cls": _on_cls,
@@ -324,18 +300,15 @@ def _run_plugin_command(loop: asyncio.AbstractEventLoop, ctx: "_ChatContext",
         ctx.agent, match, payload,
         session_id=ctx.session_id, user_id=ctx.session_user), f"/{match.name}")
     if finished:
-        print(output)
+        print(printable(output, multiline=True))
 
 
 def _close_own_loop(loop: asyncio.AbstractEventLoop) -> None:
     """Tear down a loop the REPL created itself (standalone use, tests)."""
     try:
-        # Shut MCP down ON THIS loop, before closing it. The standalone
-        # caller has no later shutdown on this loop, while every
-        # subprocess transport (the terminal plugin's shells) belongs to
-        # it. Skipping this fired their __del__ against a closed loop and
-        # printed a "ValueError: I/O operation on closed pipe" cascade
-        # after the goodbye message.
+        # On this loop, before it is closed: every subprocess transport (the
+        # terminal plugin's shells) belongs to it, and one left open complains
+        # about a closed pipe after the goodbye.
         try:
             from ...tools.integration import shutdown_tools
             loop.run_until_complete(shutdown_tools())
@@ -345,6 +318,242 @@ def _close_own_loop(loop: asyncio.AbstractEventLoop) -> None:
     except Exception:
         logger.debug("Event loop teardown failed", exc_info=True)
     loop.close()
+
+
+def _open_terminal(ctx: "_ChatContext", loop: asyncio.AbstractEventLoop, renderer: ChatRenderer) -> _Repl:
+    """The terminal side of the chat: how lines are read, and what the prompt looks like."""
+    # The line editor needs a terminal at both ends: with stdout redirected it
+    # would still turn the tty's echo off and draw into the file.
+    try:
+        interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    except Exception:
+        interactive = False
+    try:
+        piped = not sys.stdin.isatty()
+    except Exception:
+        piped = False
+    editor = prompt_input._build_prompt_editor(
+        context._history_seed(ctx),
+        suggest=lambda line: _completions_for(ctx, agent_setup._available_skills(ctx), line),
+        loop=loop,
+    ) if interactive else None
+    unicode_ok = _draws_unicode(renderer)
+    return _Repl(
+        loop=loop, ctx=ctx, renderer=renderer, editor=editor,
+        prompt="❯ " if unicode_ok else "> ", cont_prompt="… " if unicode_ok else "... ",
+        read_line=editor.read if editor else prompt_input._piped_reader() if piped else None,
+        read_cont=editor.read_continuation if editor else None,
+        ansi=renderer.ansi, interactive=interactive,
+        # Restored before every prompt: a tool's child shell (MSYS bash) switches
+        # the console's input mode, and Enter, Backspace and Ctrl-C go dead.
+        input_mode=snapshot_console_input_mode())
+
+
+def _draws_unicode(renderer: ChatRenderer) -> bool:
+    return renderer.sym is display._UNICODE_SYMBOLS
+
+
+def _print_banner(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
+    dash = "─" if _draws_unicode(renderer) else "-"
+    rule = dash * min(shutil.get_terminal_size((80, 20)).columns, 72)
+    print(rule)
+    print(f"Chat with {ctx.entry_name}   LLM: {ctx.llm_label()}   Session: {ctx.session_id}")
+    print("Type /help for commands, /exit to quit. Ctrl-C cancels the running turn.")
+    if ctx.attachments:
+        print(f"{len(ctx.attachments)} attachment(s) go with the first message "
+              "(/attach lists them).")
+    print(rule)
+
+
+def _next_line(repl: _Repl) -> Optional[tuple[str, Optional[list[str]]]]:
+    """The next line to handle; None: leave the chat.
+
+    With it the reasons where a finished background job started it, None where
+    a person wrote it.
+    """
+    if repl.pending:
+        line = repl.pending.pop(0)
+        print(f"{repl.prompt}{line}")  # keep the transcript complete
+        if repl.editor:
+            repl.editor.remember(line)
+        return line, None
+    interrupted = False  # two Ctrl-C in a row leave
+    while True:
+        restore_console_input_mode(repl.input_mode)
+        try:
+            with context._watch_for_wake(repl.ctx, repl.editor):
+                line = prompt_input._read_input(repl.prompt, cont_prompt=repl.cont_prompt,
+                                                echo=not repl.interactive,
+                                                read_line=repl.read_line,
+                                                read_cont=repl.read_cont)
+            # A reader that ran a loop of its own leaves the thread without a
+            # current one, and a library called during the turn may ask for it.
+            asyncio.set_event_loop(repl.loop)
+            return line, None
+        except EOFError:
+            print()
+            return None
+        except KeyboardInterrupt:
+            if interrupted:
+                print("\nBye.")
+                return None
+            interrupted = True
+            print("\n(Ctrl-C again or /exit to quit)")
+        except context._WokenAtThePrompt:
+            asyncio.set_event_loop(repl.loop)
+            reasons = context._take_wake_mark(repl.ctx)
+            line = wake_text(reasons)
+            print(repl.renderer._colored(
+                f"(woken: {printable('; '.join(reasons)) or INPUT_WAITING})", "90"))
+            print(f"{repl.prompt}{printable(line, multiline=True)}")
+            return line, reasons
+
+
+def _handle_line(repl: _Repl, line: str, wake_reasons: Optional[list[str]]) -> bool:
+    """Do what a line asks: a command, or a turn with it. False: leave the chat."""
+    ctx = repl.ctx
+    # A /word that is not a built-in is looked up as a skill:
+    # "/teach X" runs the teach skill with "X" as its arguments.
+    repl.skill_names = agent_setup._available_skills(ctx)
+    resolution = resolve_chat_input(line, repl.skill_names, ctx.plugin_commands)
+    if resolution.kind == "unknown":
+        repl.skill_names = agent_setup._skills_written_since(ctx)
+        resolution = resolve_chat_input(line, repl.skill_names, ctx.plugin_commands)
+    if repl.editor and resolution.kind != "message":
+        repl.editor.remember_command(line)
+
+    task: Any
+    if resolution.kind == "plugin":
+        # The plugin does the work: no LLM turn, no tokens.
+        _run_plugin_command(repl.loop, ctx, ctx.plugin_commands, resolution.name, resolution.payload)
+        return True
+    if resolution.kind == "message":
+        task = resolution.payload
+    elif resolution.kind == "skill":
+        # The skill becomes the turn: the text an `always` skill puts in the prompt.
+        task = agent_setup._expand_skill(ctx, resolution.name, resolution.payload)
+        if task is not None:
+            print(f"[skill: {resolution.name}]")
+    elif resolution.name == "exit":
+        return False
+    else:
+        handler = _COMMANDS.get("unknown" if resolution.kind == "unknown" else resolution.name)
+        task = handler(repl, resolution.payload) if handler else line
+
+    # A str: a /retry hands over a message with its own parts, and merged into a
+    # second one its text would go twice and its file not at all. Not when woken:
+    # the queued files belong to the message the person is writing.
+    if ctx.attachments and isinstance(task, str) and wake_reasons is None:
+        task = sessions._task_with_attachments(ctx, task, repl.renderer)
+    if task is None:
+        return True
+
+    # A message whose role says that the run is speaking, not the person. A
+    # string up to here, for the echo and the command lookup above.
+    if wake_reasons is not None and task == wake_text(wake_reasons):
+        task = wake_message(wake_reasons)
+    _run_turn(repl, task, woken=wake_reasons is not None)
+    return True
+
+
+def _ask(repl: _Repl, task: Any, *, woken: bool) -> dict:
+    """Run the turn for *task*. A message that never got into the session is noted (``refused_task``), whichever way the
+    turn ended: /undo and /retry would take the exchange before it."""
+    ctx = repl.ctx
+    held = list(context._session_messages(ctx))
+    result: dict = {}
+    try:
+        result = turn._execute_turn(repl.loop, ctx, task, repl.renderer, repl.editor)
+        return result
+    finally:
+        if not woken:
+            stayed_out = result.get("refused") or (
+                not result.get("summary") and list(context._session_messages(ctx)) == held)
+            ctx.refused_task = task if stayed_out else None
+
+
+def _run_turn(repl: _Repl, task: Any, *, woken: bool) -> None:
+    """One turn, and what the chat does with what it brought back: the answer, its cost, the lines typed meanwhile."""
+    ctx, renderer, editor = repl.ctx, repl.renderer, repl.editor
+    started = time.monotonic()
+    if editor:
+        editor.suggestion = None  # it was for the answer this turn replies to
+    result = _ask(repl, task, woken=woken)
+
+    # A half-typed line waits at the next prompt: the person never sent it.
+    if result.get("typed_partial"):
+        if editor:
+            editor.draft = result["typed_partial"]
+        else:
+            print(renderer._colored(f"(unsent: {result['typed_partial']})", "90"))
+
+    # Cancelled or not: the calls before the Ctrl-C were billed.
+    usage = result.get("usage") or {}
+    token_usage._merge_totals(ctx.total_usage, usage)
+
+    # Lines sent during the turn that never reached the agent run next, in order.
+    repl.pending.extend(result.get("typed_queue") or [])
+    if result.get("cancelled") or result.get("interrupted"):
+        # Ctrl-C means stop: nothing queued starts another billed turn, also
+        # where the answer won the race (interrupted, not cancelled).
+        _drop_pending(repl)
+
+    if result.get("cancelled"):
+        print("Turn cancelled.", file=sys.stderr)
+        # The call it cut off reports nothing: said, or no cost line reads as "free".
+        if ctx.show_status:
+            print(renderer._colored(
+                token_usage._format_usage(usage, time.monotonic() - started, renderer.sym)
+                if usage.get("prompt_tokens") or usage.get("completion_tokens")
+                else "(no LLM call finished before the cancel; the one cut off reports no usage)",
+                "90"))
+    else:
+        summary = result.get("summary")
+        if summary:
+            turn._render_answer(renderer, summary)
+        elif not result.get("errors"):
+            print(renderer._colored("(no answer returned)", "90"))
+        if result.get("unanswered"):   # the browser's sentence (C.LATE_MESSAGE in static/js/chat/state.js)
+            print(renderer._colored("The run had already answered when your message arrived -- it is kept in "
+                                    "the session, and the next run answers it.", "90"))
+        if editor:  # offered at the next prompt
+            editor.suggestion = result.get("reply_suggestion") or None
+        if ctx.show_status:
+            context_fill = result.get("context_tokens")
+            print(renderer._colored(
+                token_usage._format_usage(usage, time.monotonic() - started,
+                                          renderer.sym,
+                                          context=(context_fill,
+                                                   result.get("context_window"))
+                                          if context_fill else None), "90"))
+
+    # A cancelled turn too: there may be no next one whose save would do. Not
+    # one refused before it ran: there is nothing of it to save.
+    if not result.get("refused"):
+        context._save_now(repl.loop, ctx)
+
+
+def _drop_pending(repl: _Repl) -> None:
+    """Forget the lines that wait for a turn of their own, and name them."""
+    for dropped in repl.pending:
+        print(repl.renderer._colored(f"(dropped: {dropped})", "90"))
+    repl.pending.clear()
+
+
+def _farewell(ctx: "_ChatContext", renderer: ChatRenderer, seconds: float) -> None:
+    """What the chat cost, and how to come back to its session."""
+    if ctx.total_usage:
+        print(renderer._colored(
+            "Session total: " + token_usage._format_usage(ctx.total_usage, seconds, renderer.sym), "90"))
+    # The session last saved: after /new there is no record of the open one yet. No claim about saving
+    # where the chat saved nothing; the agent writes the session itself when a run ends.
+    named = ctx.session_id if ctx.save_failed == ctx.session_id else ctx.last_saved or ctx.session_id
+    if ctx.save_failed == named:
+        print(f"Session NOT saved: {named} (the last save failed, the log says why)", file=sys.stderr)
+    else:
+        print(f"Session{' saved' if ctx.last_saved else ''}: {named}", file=sys.stderr)
+    ran_by = ctx.last_saved_agent if named == ctx.last_saved else ctx.entry_name
+    print(f"Resume with: {context._resume_hint(ctx, named, ran_by)}", file=sys.stderr)
 
 
 def run_chat_loop(
@@ -371,16 +580,12 @@ def run_chat_loop(
 ) -> None:
     """The chat REPL. Drives one event loop for its whole lifetime.
 
-    Pass ``loop`` to run the turns on a loop the caller keeps alive -- the CLI
-    hands over its shared bootstrap loop, because the external MCP connections
-    made there only make progress while THAT loop runs. Without ``loop`` the
-    REPL creates and, at the end, tears down a private one (standalone use and
-    the tests).
+    ``loop`` stays the caller's: the CLI hands over its bootstrap loop, because
+    the external MCP connections made there only make progress while that one
+    runs. Without it the REPL creates one and tears it down at the end.
 
-    ``session_id`` comes in held by the caller (session presence,
-    core/session_presence/) and the REPL takes that over: it holds what /new
-    and /resume switch to, and lets go of the open session however it ends,
-    from its first line on.
+    ``session_id`` comes in held by the caller (core/session_presence/), and the
+    REPL takes that over: it lets go of the open session however it ends.
 
     ``attachments`` go with the first message, as ``/attach`` would send them."""
     ctx = context._ChatContext(
@@ -393,319 +598,47 @@ def run_chat_loop(
         session_title=session_title, attachments=attachments,
         runtime=runtime, llm_tiers=llm_tiers,
     )
-    ansi = supports_color()
-    renderer = display.ChatRenderer(ansi=ansi)
-    unicode_ok = renderer.sym is display._UNICODE_SYMBOLS
-    prompt = "❯ " if unicode_ok else "> "
-    cont_prompt = "… " if unicode_ok else "... "
-
+    renderer = display.ChatRenderer(ansi=supports_color())
     owns_loop = loop is None
     if loop is None:
         loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
-    chat_started = time.monotonic()
+    started = time.monotonic()
     silenced: list[tuple[Any, int]] = []
-    # The session came in held: from here on, every way out lets go of it.
-    try:
-        # Line editing and the session's own arrow-up history (see
-        # _build_prompt_editor). BOTH ends must be a terminal, not just stdin:
-        # with stdout redirected the editor still puts the tty in raw mode with
-        # echo off and then draws into the file, so `agent-cli chat > log.txt`
-        # would go silent on a terminal that no longer echoes. Redirected either
-        # way, plain input() is the right reader and the echo path below is what
-        # rebuilds the transcript.
-        try:
-            interactive = sys.stdin.isatty() and sys.stdout.isatty()
-        except Exception:
-            interactive = False
-        try:
-            piped = not sys.stdin.isatty()
-        except Exception:
-            piped = False
-        if piped:
-            prompt_input._skip_piped_bom()
-        editor = prompt_input._build_prompt_editor(
-            context._history_seed(ctx),
-            suggest=lambda line: _completions_for(ctx, agent_setup._available_skills(ctx), line),
-            # Waiting for a line has to RUN this loop: a sub-agent started
-            # with blocking=false lives on it, and between two turns nobody
-            # else turns it (see _PromptEditor._ask).
-            loop=loop,
-        ) if interactive else None
-        read_line = editor.read if editor else None
-        read_cont = editor.read_continuation if editor else None
-
-        # Known-good input mode, restored before every prompt: child shells
-        # (terminal.execute -> MSYS bash) switch the console's INPUT mode too,
-        # which kills Enter/Backspace and turns Ctrl-C into a plain character.
-        input_mode = snapshot_console_input_mode()
-
-        # Console logging would write into the live region behind its back.
+    try:   # from here on every way out lets go of the session
+        repl = _open_terminal(ctx, loop, renderer)
         silenced = display._silence_stdout_logging()
-
-        dash = "─" if unicode_ok else "-"
-        rule = dash * min(shutil.get_terminal_size((80, 20)).columns, 72)
-        print(rule)
-        print(f"Chat with {ctx.entry_name}   LLM: {ctx.llm_label()}   Session: {ctx.session_id}")
-        print("Type /help for commands, /exit to quit. Ctrl-C cancels the running turn.")
-        if ctx.attachments:
-            print(f"{len(ctx.attachments)} attachment(s) go with the first message "
-                  "(/attach lists them).")
-        print(rule)
-
-        # Collected once: the set of plugins cannot change while the REPL runs
-        # (unlike the skill folders, which a person can edit mid-chat).
-        plugin_commands = collect_plugin_commands(ctx.agent)
-        ctx.plugin_commands = list(plugin_commands)
-        # What every command handler gets beside the rest of its line.
-        repl = _Repl(loop=loop, ctx=ctx, renderer=renderer, editor=editor,
-                     prompt=prompt, read_cont=read_cont, ansi=ansi,
-                     interactive=interactive, plugin_commands=plugin_commands)
-
-        pending: list[str] = [initial_task.strip()] if initial_task and initial_task.strip() else []
-        interrupts = 0  # consecutive Ctrl-C at the prompt; two in a row exit
-        while True:
-            # Set only by the wake path below: what the REPL starts for a
-            # background job is not a message the person is sending.
-            woken = False
-            if pending:
-                task = pending.pop(0)
-                print(f"{prompt}{task}")  # keep the transcript complete
-                # An initial_task or a line typed ahead during a turn is a
-                # turn like any other, but it never passed the prompt, so the
-                # editor would not have seen it.
-                if editor:
-                    editor.remember(task)
-            else:
-                restore_console_input_mode(input_mode)
-                try:
-                    # The watcher may cut this read short with
-                    # _WokenAtThePrompt -- see _watch_for_wake.
-                    with context._watch_for_wake(ctx, editor):
-                        task = prompt_input._read_input(prompt, cont_prompt=cont_prompt,
-                                                        echo=not interactive,
-                                                        read_line=read_line,
-                                                        read_cont=read_cont)
-                    # Kept for the fallback readers: input() leaves the
-                    # thread alone, but a _PromptEditor without a loop runs
-                    # its own asyncio.run() per prompt, and that leaves the
-                    # thread with NO current event loop -- measured:
-                    # asyncio.get_event_loop() then raises. The REPL names
-                    # its loop everywhere, a library called during the turn
-                    # need not, and it used to find one.
-                    asyncio.set_event_loop(loop)
-                except EOFError:
-                    print()
-                    break
-                except KeyboardInterrupt:
-                    interrupts += 1
-                    if interrupts >= 2:
-                        print("\nBye.")
-                        break
-                    print("\n(Ctrl-C again or /exit to quit)")
-                    continue
-                except context._WokenAtThePrompt:
-                    asyncio.set_event_loop(loop)
-                    # Taken here, not left to the turn's first LLM call: a
-                    # turn that never reaches one would leave the mark set and
-                    # the watcher would start the next turn a tick later.
-                    wake_reasons = context._take_wake_mark(ctx)
-                    task = wake_text(wake_reasons)
-                    woken = True
-                    print(renderer._colored(
-                        f"(woken: {'; '.join(wake_reasons) or INPUT_WAITING})", "90"))
-                    print(f"{prompt}{task}")
-            interrupts = 0
-            task = task.strip()
-            if not task:
+        _print_banner(ctx, renderer)
+        # Once: the plugins cannot change while the REPL runs, only with the agent (/agent).
+        ctx.plugin_commands = list(collect_plugin_commands(ctx.agent))
+        if initial_task and initial_task.strip():
+            repl.pending.append(initial_task.strip())
+        while (found := _next_line(repl)) is not None:
+            line, wake_reasons = found[0].strip(), found[1]
+            if not line:
                 continue
-
-            # Ctrl-C outside a turn: whatever runs synchronously here -- the
-            # skill lookup, building a /model client, reading attachments, a
-            # long /history -- is abandoned, not the chat.
+            word = line.split()[0]
             try:
-                # Skills share the command namespace: anything that is not a
-                # built-in is looked up as a skill, so "/teach X" runs
-                # the teach skill with "X" as its arguments.
-                skill_names = agent_setup._available_skills(ctx)
-                repl.skill_names = skill_names
-                resolution = resolve_chat_input(task, skill_names, repl.plugin_commands)
-                if resolution.kind == "unknown":
-                    repl.skill_names = agent_setup._skills_written_since(ctx)
-                    resolution = resolve_chat_input(task, repl.skill_names, repl.plugin_commands)
-                command = resolution.name if resolution.kind == "command" else (
-                    "unknown" if resolution.kind == "unknown" else None)
-                payload = resolution.payload
-                if editor and resolution.kind != "message":
-                    # Not a message, so no session will hold it: the history
-                    # keeps it for as long as this process runs.
-                    editor.remember_command(task)
-
-                if resolution.kind == "plugin":
-                    # The plugin does the work and prints; no LLM turn, no tokens.
-                    _run_plugin_command(loop, ctx, repl.plugin_commands,
-                                        resolution.name, payload)
-                    continue
-
-                if resolution.kind == "skill":
-                    expanded = agent_setup._expand_skill(ctx, resolution.name, payload)
-                    if expanded is None:
-                        continue
-                    # The skill BECOMES the turn: same text an `always` skill would
-                    # put in the prompt, just triggered by a person.
-                    print(f"[skill: {resolution.name}]")
-                    task = expanded
-                    command = None
-
-                if resolution.kind == "message":
-                    # The "//" escape is resolved HERE, not left to the agent. The
-                    # person typed "//compact" precisely so the model would see
-                    # "/compact"; the terminal used to forward the raw line while
-                    # the web surface stripped it, so the same keystrokes meant two
-                    # different things depending on where they were typed.
-                    task = resolution.payload
-
-                if command == "exit":
+                if not _handle_line(repl, line, wake_reasons):
                     break
-                # Every other command through its handler (_COMMANDS): done and
-                # back to the prompt, or on into a turn with the task it hands
-                # back. A command without a handler falls through as typed.
-                handler = _COMMANDS.get(command) if command else None
-                if handler is not None:
-                    follow_up = handler(repl, payload)
-                    if follow_up is None:
-                        continue
-                    task = follow_up
-
-                # isinstance: a /retry hands over the parts the dropped message
-                # already carried, and merging those into a second multimodal
-                # message would send the text twice and the file not at all.
-                # `woken`: files queued with /attach belong to the message
-                # the person is writing, not to a turn a finished background
-                # job started -- sending them here would spend the queue on
-                # "You were woken because input is waiting" and empty it.
-                if ctx.attachments and isinstance(task, str) and not woken:
-                    task = sessions._task_with_attachments(ctx, task, renderer)
-                    if task is None:
-                        continue
-
-                # Converted here and not where the wake is taken: as a string it
-                # goes through the echo and the command lookup above. The role
-                # is what says the run is speaking, not the person at the
-                # prompt (agent_runner.wake_message).
-                if woken and task == wake_text(wake_reasons):
-                    task = wake_message(wake_reasons)
-
-                started = time.monotonic()
-                if editor:
-                    editor.suggestion = None  # this turn answers the last answer: its suggestion is used up
-                result = turn._execute_turn(loop, ctx, task, renderer, editor)
-
-                # Lines the user SUBMITTED during the turn but that never reached
-                # the agent become the next tasks, in order -- they pressed Enter
-                # on each of them. (typed_ahead used to carry only the first line;
-                # the rest of the queue was silently lost.)
-                queued = result.get("typed_queue") or []
-                # A half-typed fragment is only shown; auto-running it would spend
-                # money on something the user never sent.
-                if result.get("typed_partial"):
-                    print(renderer._colored(
-                        f"(unsent: {result['typed_partial']})", "90"))
-
-                # What the turn spent counts, cancelled or not: the calls before
-                # the Ctrl-C were billed all the same.
-                usage = result.get("usage") or {}
-                token_usage._merge_totals(ctx.total_usage, usage)
-
-                if result.get("cancelled") or result.get("interrupted"):
-                    # Ctrl-C means STOP. Everything queued is dropped -- the lines
-                    # from this turn AND leftovers from earlier turns still sitting
-                    # in `pending`: firing a new billed turn right after Ctrl-C is
-                    # the opposite of what was asked for. That holds when the
-                    # answer won the race too (interrupted, not cancelled).
-                    for line in (*pending, *queued):
-                        print(renderer._colored(f"(dropped: {line})", "90"))
-                    pending.clear()
-                    queued = []
-                if result.get("cancelled"):
-                    print("Turn cancelled.", file=sys.stderr)
-                    # What the calls before the Ctrl-C cost, as after any turn. The call it
-                    # cut off reports nothing -- said, so an empty line is not read as "free".
-                    if ctx.show_status:
-                        print(renderer._colored(
-                            token_usage._format_usage(usage, time.monotonic() - started, renderer.sym)
-                            if usage.get("prompt_tokens") or usage.get("completion_tokens")
-                            else "(no LLM call finished before the cancel; the one cut off reports no usage)",
-                            "90"))
-                    # "The next turn saves anyway" held until somebody stopped
-                    # a turn and then LEFT: there was no next turn, the chat
-                    # had never recorded a save, and the farewell -- which
-                    # names the session only when one happened -- said nothing
-                    # at all. Reported from real use: "then I don't even know
-                    # what the session id is". The turn is over here, nothing
-                    # of it is still running, so this is an ordinary save --
-                    # not for a turn refused before it ran: nothing of it to save.
-                    if not result.get("refused"):
-                        context._save_now(loop, ctx)
-                    continue
-
-                pending.extend(queued)
-
-                summary = result.get("summary")
-                if summary:
-                    turn._render_answer(renderer, summary)
-                elif not result.get("errors"):
-                    print(renderer._colored("(no answer returned)", "90"))
-                if editor:  # offered at the next prompt
-                    editor.suggestion = result.get("reply_suggestion") or None
-
-                if ctx.show_status:
-                    context_fill = result.get("context_tokens")
-                    print(renderer._colored(
-                        token_usage._format_usage(usage, time.monotonic() - started,
-                                                  renderer.sym,
-                                                  context=(context_fill,
-                                                           result.get("context_window"))
-                                                  if context_fill else None), "90"))
-
-                if not result.get("refused"):  # refused before it ran: nothing of it to save
-                    context._save_now(loop, ctx)
             except KeyboardInterrupt:
+                # Ctrl-C outside a turn: what runs synchronously (building a
+                # /model client, a long /history) is abandoned, not the chat.
                 renderer.close()
                 print("\n(interrupted)", file=sys.stderr)
-                # Stop means stop here too: nothing queued runs after it.
-                for line in pending:
-                    print(renderer._colored(f"(dropped: {line})", "90"))
-                pending.clear()
+                _drop_pending(repl)
+            except Exception as e:
+                # A broken command ends the chat as little as a broken turn does (turn._execute_turn).
+                logger.error("%s failed", word, exc_info=True)
+                renderer.close()
+                display._say(f"{word if word.startswith('/') else 'Turn'} failed: {e}", error=True)
     finally:
         context._release_session(ctx, ctx.session_id)
         display._restore_logging(silenced)
-        if ctx.total_usage:
-            print(renderer._colored(
-                "Session total: " + token_usage._format_usage(
-                    ctx.total_usage, time.monotonic() - chat_started,
-                    renderer.sym),
-                "90"))
-        if ctx.last_saved:
-            print(f"Session saved: {ctx.last_saved}", file=sys.stderr)
-            print(f"Resume with: {context._resume_hint(ctx, ctx.last_saved, ctx.last_saved_agent)}",
-                  file=sys.stderr)
-        else:
-            # The id was last seen in the header, scrolled away hours ago.
-            # No claim about saving either way: the agent writes the session
-            # itself when it finalises a request, so "nothing saved" would be
-            # a lie in the very case this line exists for -- and withholding
-            # the way back is what the person actually complained about.
-            print(f"Session: {ctx.session_id}", file=sys.stderr)
-            print(f"Resume with: {context._resume_hint(ctx, ctx.session_id, ctx.entry_name)}",
-                  file=sys.stderr)
-        # A BORROWED loop is not ours to tear down: the CLI's finally still
-        # runs shutdown_tools/shutdown_batch_system on it after we return, and
-        # close_cli_loop() at exit does the cancel/asyncgens/executor/close
-        # dance exactly once. Cancelling all tasks here would kill the MCP
-        # connections and the batch manager out from under those shutdowns.
-        # No `return` in here: it swallowed whatever the chat raised on a
-        # borrowed loop -- which is every chat the CLI starts.
+        _farewell(ctx, renderer, time.monotonic() - started)
+        # A borrowed loop is the caller's to tear down: the CLI still shuts its
+        # tools and the batch system down on it. No `return` in here: it would
+        # swallow what the chat raised.
         if owns_loop:
             _close_own_loop(loop)

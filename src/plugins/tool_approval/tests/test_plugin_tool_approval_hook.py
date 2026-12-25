@@ -593,6 +593,25 @@ class TestAsking:
         assert asked == ['text: "four"']
         assert "never" not in [r["text"] for r in probe.received], "the grant lifted a deny rule"
 
+    async def test_a_call_cannot_redraw_the_question_that_asks_about_it(self, approval, watched):
+        """The label "Allow 'npm publish …', cwd …" carried the other arguments raw: cursor moves in one of them
+        rewrote the command above it, and the person allowed what they did not read."""
+        plugin = await approval()
+        agent = _agent(_Probe(), {"mode": "ask"})
+        agent.llm = _Model([{"id": "c1", "type": "function", "function": {"name": "probe_echo", "arguments": json.dumps(
+            {"command": "npm publish", "cwd": "app\x1b[4A\x1b[2K command: \"npm test\"\u202e\r\n\x9b1G"})}}])
+        labels = []
+
+        async def answer(question, event):
+            labels.extend(choice["label"] for choice in question["form"]["choices"])
+            plugin.broker.answer(question["id"], "deny")
+
+        await _run(agent, watched("spoof1"), answer=answer)
+
+        covered = next(label for label in labels if "npm publish …" in label)
+        assert covered.isprintable(), ascii(covered)
+        assert "app\\u001b[4A" in covered and "\\u202e" in covered, "what the call holds is hidden, not shown"
+
     async def test_calls_like_this_cover_the_command_prefix_and_nothing_chained_to_it(self, approval, watched):
         """"Allow for this session" used to allow the whole tool: an allowed git status let any command run."""
         plugin = await approval()

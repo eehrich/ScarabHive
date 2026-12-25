@@ -14,9 +14,11 @@ from agent_system.chat_actions import (
     measured_context,
     message_role,
     message_text,
+    note_line,
     split_off_last_exchange,
     starts_a_turn,
     transcript_markdown,
+    typed_text,
 )
 
 
@@ -54,6 +56,23 @@ class TestReadingAMessage:
                                  {"type": "image_url", "image_url": {"url": "data:x"}}])
 
         assert message_text(message) == "was ist das? [image_url]"
+
+    @SHAPES
+    def test_what_a_hook_wrote_in_front_is_not_what_was_typed(self, build):
+        message = build("user", "NOTE\n---\nfix the NOTE\n---\n parser")
+        if isinstance(message, dict):
+            message["prefixed_by"] = {"some_hook": "NOTE\n---\n"}
+        else:
+            message.prefixed_by = {"some_hook": "NOTE\n---\n"}
+
+        assert typed_text(message) == "fix the NOTE\n---\n parser"
+        assert typed_text(message, "NOTE\n---\nread otherwise") == "read otherwise"
+        assert typed_text(build("user", "as it is")) == "as it is"
+
+    @SHAPES
+    def test_a_note_names_its_writer(self, build):
+        assert note_line(build("user", "Check your work.", injected_by="some_hook")) == \
+            "[note: some_hook] Check your work."
 
     @SHAPES
     def test_an_empty_message_is_not_a_turn(self, build):
@@ -184,6 +203,16 @@ class TestWritingItOut:
 
         assert len(markdown) < 500
         assert "…" in markdown
+
+    @SHAPES
+    def test_what_a_hook_wrote_under_the_role_user_is_not_the_persons(self, build):
+        """A scripted follow-up stood under "## You" as if its person had typed it."""
+        markdown = transcript_markdown(
+            [build("user", "write it"), build("assistant", "done"),
+             build("user", "Check your work.", injected_by="some_hook")], agent_name="a", session_id="s")
+
+        assert markdown.count("## You") == 1
+        assert "## Note from the run\n\nCheck your work." in markdown
 
     def test_without_an_llm_the_header_does_not_trail_a_dash(self):
         markdown = transcript_markdown([], agent_name="a", session_id="s")

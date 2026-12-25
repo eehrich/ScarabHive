@@ -12,16 +12,16 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional, Sequence
 
-from .llm.message_roles import opens_a_turn
+from .llm.message_roles import is_injected_note, opens_a_turn
 from .utils.fields import field_of
 from .utils.text import one_line
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "message_role", "message_text", "tool_calls_of", "tool_call_summary",
-    "one_line", "last_answer", "starts_a_turn", "split_off_last_exchange",
-    "transcript_markdown", "context_breakdown", "measured_context",
+    "message_role", "message_text", "typed_text", "tool_calls_of", "tool_call_summary",
+    "one_line", "note_line", "NOTE_LINE_LIMIT", "last_answer", "starts_a_turn", "split_off_last_exchange",
+    "transcript_markdown", "context_breakdown", "measured_context", "live_context_window", "profile_context_window",
 ]
 
 #: The groups of a context breakdown and the role of each
@@ -59,6 +59,17 @@ def message_text(message: Any) -> str:
     return "" if content is None else str(content)
 
 
+def typed_text(message: Any, text: Optional[str] = None) -> str:
+    """What the person typed: the message's text without what hooks wrote in front of it (``prefixed_by``).
+
+    *text*: the message as the caller reads it, where that is not message_text.
+    """
+    text = message_text(message) if text is None else text
+    for prefix in (field_of(message, "prefixed_by") or {}).values():
+        text = text.replace(prefix, "", 1)
+    return text
+
+
 def tool_calls_of(message: Any) -> list:
     """The tool calls a message carries, or an empty list."""
     calls = field_of(message, "tool_calls")
@@ -76,7 +87,7 @@ def tool_call_summary(call: Any) -> tuple[str, Any]:
 
 
 def note_line(message: Any) -> str:
-    """How a stored developer note reads in /history and the restored chat; "" for none.
+    """How a note reads in /history and the restored chat; "" for none.
 
     A wake (no marker) opens a turn and reads in full. A note the run or a hook
     left (``injected_by``) is kept once the model answered it, and a hook's
@@ -85,7 +96,7 @@ def note_line(message: Any) -> str:
     text = message_text(message).strip()
     if not text:
         return ""
-    marker = getattr(message, "injected_by", None)
+    marker = field_of(message, "injected_by")
     return f"[note: {marker}] {one_line(text, NOTE_LINE_LIMIT)}" if marker else f"[note] {text}"
 
 
@@ -249,7 +260,12 @@ def transcript_markdown(
     for message in messages:
         role = message_role(message)
         text = message_text(message).strip()
-        if role == "user":
+        if role == "developer" or is_injected_note(message):
+            # Not a turn anybody took: the run or a hook putting something in
+            # front of the model. A transcript that hides it reads as if the
+            # agent knew things nobody told it.
+            lines += ["## Note from the run", "", text, ""]
+        elif role == "user":
             lines += ["## You", "", text, ""]
         elif role == "assistant":
             if text:
@@ -257,11 +273,6 @@ def transcript_markdown(
             for call in tool_calls_of(message):
                 name, arguments = tool_call_summary(call)
                 lines.append(f"- tool `{name}` {one_line(arguments, 120)}")
-        elif role == "developer":
-            # Not a turn anybody took: the run putting something in front of
-            # the model. A transcript that hides it reads as if the agent knew
-            # things nobody told it.
-            lines += ["## Note from the run", "", text, ""]
         elif role == "tool":
             lines.append(f"  -> {one_line(text, 120)}")
     return "\n".join(lines) + "\n"

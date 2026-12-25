@@ -163,7 +163,7 @@ a loop that stays open.
    `cli_utils/chat/context.py`) therefore polls `presence.pending(...)` every half second and
    cuts off the input; the REPL takes the marker (so that a turn that never
    reaches an LLM call does not trigger an endless loop) and starts a
-   turn with `WAKE_TASK`, just as an input would. It takes it with
+   turn with `wake_text(reasons)`, just as an input would. It takes it with
    `take_for_wake`, which also notes the reason in `<session>.woken`: `wake_session`
    (`core/session_presence/wake.py`)
    repeats its ring for as long as the session is held, and the chat holds it
@@ -233,7 +233,7 @@ stderr.
 | `attachments.py` | sort attachments by file kind |
 | `agent_runner.py` | the frame both entry points run in (section 1), agent creation for `agent-run`, the woken run's task |
 | `users.py` | Typer app for `agent-cli users` |
-| `event_loop.py` | the one event loop of an `agent-cli` process (coroutine steps with sync code between them), `drain` for a step a Ctrl-C left pending, the teardown `shut_down_loop` |
+| `event_loop.py` | the one event loop of an `agent-cli`/`agent-run` process (coroutine steps with sync code between them) and its teardown `shut_down_loop`; `run_on` and `drain`, after which a Ctrl-C has left the loop fit for its next run and nothing on it |
 | `help_viewer.py` | `/help <topic>` in the chat: draws the Help library's nodes in the terminal |
 | `questions.py` | a run's questions (ask_user, tool approval) at `agent-cli chat`: drawn, answered with the next typed line |
 | `session_archive_cli.py` | the session archive from the command line: listing, archiving, restoring (`SessionArchive`) |
@@ -245,12 +245,12 @@ stderr.
 | Module | Contents |
 |-------|--------|
 | `repl.py` | `run_chat_loop`: reads a line, resolves it, hands a built-in command to its handler through one table (`_COMMANDS`) or runs a turn; what Tab completion offers |
-| `turn.py` | `run_chat_turn`, `_execute_turn` on the REPL's loop, the two-stage Ctrl-C (`_cancel_turn`) |
+| `turn.py` | `run_chat_turn`, `_execute_turn` on the REPL's loop, the two-stage Ctrl-C (`_cancel_turn`), what a turn holds and gives back (`_Taken`) |
 | `display.py` | `ChatRenderer` (the live region), muting console logging while the region is drawn |
 | `prompt_input.py` | the prompt: `"""` and a trailing `\` for several lines, `_PromptEditor` (prompt_toolkit, history, completion), piped stdin, `/edit` in `$EDITOR` |
 | `typeahead.py` | what is typed while a turn runs (`_KeyReader`, `_poll_typed_input`) |
 | `context.py` | `_ChatContext` and the open session: its messages and the history seed, hold/release/claim (session presence), the wake watch, a fresh session, `_save_now` |
-| `interruptible.py` | work on the REPL's loop that Ctrl-C cancels instead of the chat (`_run_interruptible`) |
+| `interruptible.py` | work on the REPL's loop that Ctrl-C cancels instead of the chat, or waits for (`_run_interruptible`, `_run_to_the_end`) |
 | `token_usage.py` | tokens and cost per call and per chat, the footer line, `/costs` |
 | `sessions.py` | `/new`, `/session`, `/sessions`, `/resume`, `/title`, `/vars`, `/attach` |
 | `agent_setup.py` | `/agent`, `/model`, `/think`, `/tools`, `/skills`, `/context`, running a skill |

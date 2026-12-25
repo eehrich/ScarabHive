@@ -1358,6 +1358,20 @@ test('/model while a request runs: the running one keeps its model', async () =>
   await sent;
 });
 
+test('/history shows what a hook wrote under the role user as a note', async () => {
+  const { chatModule, container } = load([], { session: 'sid7', answers: { '/api/sessions/sid7': { messages: [
+    { role: 'user', content: 'do it' },
+    { role: 'assistant', content: 'done' },
+    { role: 'user', content: 'Check your work.', injected_by: 'a_hook' }] } } });
+  await chatModule.runCommand('history', '');
+  const shown = [];
+  const walk = (node) => { shown.push(node.innerHTML); (node.children || []).forEach(walk); };
+  walk(container);
+  const text = shown.join('\n');
+  assert.ok(text.includes('[note: a_hook] Check your work.'), text);
+  assert.ok(!text.includes('› Check your work.'), text);
+});
+
 test('an escaped command goes to the agent without the escape', async () => {
   const { send, bodies, acted } = load([], { session: 'sid7',
     resolves: { '//compact now': { kind: 'message', name: null, payload: '/compact now', text: '/compact now' } },

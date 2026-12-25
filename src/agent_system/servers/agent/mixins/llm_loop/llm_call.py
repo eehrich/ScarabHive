@@ -21,6 +21,7 @@ from .....core.request_context import current_model_steps
 from .....llm.caller_llm import context_for_tool
 from .....llm.models import ChatMessage, LLMClient, abandon_report, new_call_facts
 from .....llm.structured_output import ResponseFormat
+from .....llm.text_sanitizer import WholeCharacterStream
 from .....tools.status import StatusScope
 from ... import reply_suggestion
 from ...components.waiting import TICK_S, events_while
@@ -450,13 +451,14 @@ class LLMCallMixin:
         suggests = response_format is None and reply_suggestion.enabled(getattr(self, "agent_config", None))
         held = reply_suggestion.StreamFilter() if suggests else None
         # Closed with this generator: a stream left early is closed at once, not when GC finds it.
+        characters = WholeCharacterStream()
         async with contextlib.aclosing(call) as events:
             async for event in events:
-                if held is not None:
+                event = characters.event(event)
+                if held is not None and event is not None:
                     event = _without_suggestion_tag(event, held)
-                    if event is None:
-                        continue
-                yield event
+                if event is not None:
+                    yield event
 
 
 def _without_suggestion_tag(event: Dict[str, Any], held: reply_suggestion.StreamFilter) -> Optional[Dict[str, Any]]:

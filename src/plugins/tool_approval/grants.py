@@ -18,6 +18,8 @@ import json
 import re
 from typing import Any, Mapping, Tuple
 
+from .preview import _escape_invisible
+
 __all__ = ["call_grant"]
 
 #: Words a prefix may take after the first one: ``npm run build``.
@@ -52,6 +54,7 @@ def call_grant(tool_key: str, arguments: Mapping[str, Any]) -> Tuple[str, str, T
         where = "".join(f", {key} {value}" for key, value in sorted(others.items()) if isinstance(value, str))
         if any(not isinstance(value, str) for value in others.values()):
             where += ", the other arguments as in this call"
-        return keys[-1], f"'{' '.join(prefix)} …'{where}", keys
+        # As the preview shows them: a value may move a terminal's cursor and redraw the question it stands in.
+        return keys[-1], f"'{' '.join(prefix)} …'{_escape_invisible(where)}", keys
     key = f"{tool_key}#call:{_digest(dict(arguments))}"
     return key, "this exact call", (key,)

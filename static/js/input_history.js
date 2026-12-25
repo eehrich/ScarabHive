@@ -65,6 +65,14 @@
     }).filter(Boolean).join(' ');
   }
 
+  /** What the person typed: without what hooks wrote in front of it (typed_text in chat_actions.py). */
+  function typedText(message) {
+    var prefixes = message.prefixed_by || {};
+    return Object.keys(prefixes).reduce(function (text, hook) {
+      return text.replace(prefixes[hook], '');
+    }, messageText(message));
+  }
+
   /**
    * One entry. A message read from the session is stored unescaped and gets its "//" back; a line just
    * typed (`typed`) is kept as it was typed -- "/cls" stays a command, "//compact" stays a message.
@@ -87,7 +95,8 @@
     if (input && index !== null) setValue(input, textAt(entries.length), 'end');
     entries = [];
     (messages || []).forEach(function (message) {
-      if (message && message.role === 'user') push(messageText(message));
+      // injected_by: a hook wrote it (a follow-up, a summary), nobody typed it
+      if (message && message.role === 'user' && !message.injected_by) push(typedText(message));
     });
     reset();
   }

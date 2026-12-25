@@ -556,7 +556,9 @@ def test_the_person_at_the_terminal_answers_a_waiting_machine_in_agent_cli_chat(
     """The whole way: agent-cli chat with the machine agent, its wait drawn under the status lines, the line
     typed answering it."""
     from agent_system.cli_utils import chat
-    from agent_system.cli_utils.chat import ChatRenderer, _ChatContext, _execute_turn
+    from agent_system.cli_utils.chat import ChatRenderer
+    from agent_system.cli_utils.chat.context import _ChatContext
+    from agent_system.cli_utils.chat.turn import _execute_turn
 
     class Typist:
         """Types a few ticks after the question is on the screen: a line begun before it was shown is the chat's,

@@ -39,6 +39,21 @@ def test_the_text_as_the_model_wrote_it_where_nothing_is_drawn(monkeypatch, caps
     assert _shown(monkeypatch, capsys, mode, ANSWER, terminal, term) == ANSWER + "\n"
 
 
+#: Clears the screen, writes the clipboard (OSC 52), rings, and reorders the line.
+ACTS = "one\x1b[2Jtwo \x1b]52;c;cm0=\x07three \x9b1Gfour \u202efive"
+
+
+@pytest.mark.parametrize("mode", ["auto", "never"])
+def test_an_answer_does_nothing_to_the_terminal_that_shows_it(monkeypatch, capsys, mode):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    shown = _plain(_shown(monkeypatch, capsys, mode, ACTS, terminal=True))   # without the drawing's own colours
+    assert shown.split() == ["one[2Jtwo", "]52;c;cm0=three", "1Gfour", "five"], ascii(shown)
+
+
+def test_an_answer_goes_into_a_pipe_as_the_model_wrote_it(monkeypatch, capsys):
+    assert _shown(monkeypatch, capsys, "auto", ACTS) == ACTS + "\n"
+
+
 @pytest.mark.parametrize("mode, terminal", [("auto", True), ("ansi", False), ("always", False)])
 def test_markdown_is_drawn_on_a_terminal_and_a_line_break_stays_one(monkeypatch, capsys, mode, terminal):
     out = _shown(monkeypatch, capsys, mode, ANSWER, terminal)

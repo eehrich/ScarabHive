@@ -7,6 +7,7 @@ import weakref
 from uuid import uuid4
 from typing import List, Dict, Any, Optional
 
+from agent_system.chat_actions import typed_text
 from agent_system.core.session_ids import (  # noqa: F401 - EPHEMERAL_SESSION_PREFIX: for importers of this module
     EPHEMERAL_SESSION_PREFIX,
     is_ephemeral_session,
@@ -396,9 +397,7 @@ class SessionService:
                     text = next((part.get("text", "") for part in content
                                  if isinstance(part, dict) and part.get("type") == "text"), None)
                 if text is not None:
-                    for prefix in (msg_dict.get("prefixed_by") or {}).values():
-                        text = text.replace(prefix, "", 1)
-                    return text[:50]
+                    return typed_text(msg_dict, text)[:50]
 
         return DEFAULT_TITLE
 
