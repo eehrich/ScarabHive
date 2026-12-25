@@ -13,5 +13,5 @@ entrypoint = "plugin:PLUGIN_FACTORY"
 type = ["tool-server"]
 category = "creative"
 tags = ["blender", "3d", "modelling", "export"]
-requires = { python = ">=3.10", agent_system = ">=0.6.0" }
+requires = { python = ">=3.12", agent_system = ">=0.6.0" }
 dependencies = []

@@ -11,7 +11,6 @@ import os
 import secrets
 import shutil
 import stat
-import sys
 import threading
 import time
 from contextvars import ContextVar
@@ -316,7 +315,6 @@ def _remove_tree(path: Path, stop: threading.Event) -> None:
     """The folder and all in it; a link in it goes, what it points to stays. What somebody else removes meanwhile is
     gone as well. The error it ends with says whether something is gone already (``partly``)."""
     def failed(remove, entry, error):
-        error = error[1] if isinstance(error, tuple) else error
         if not isinstance(error, FileNotFoundError):
             raise error
 
@@ -324,8 +322,7 @@ def _remove_tree(path: Path, stop: threading.Event) -> None:
     folders: List[str] = [str(path)]
     try:
         if not _WINDOWS:   # by file descriptors: nobody can put a link in the place of a folder on the way
-            # onexc from 3.12 on, where onerror is deprecated; the project runs on 3.11 too
-            shutil.rmtree(path, **({"onexc": failed} if sys.version_info >= (3, 12) else {"onerror": failed}))
+            shutil.rmtree(path, onexc=failed)
             return
         for folder in folders:   # grows on the way
             if is_link(folder):

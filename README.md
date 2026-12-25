@@ -1,7 +1,7 @@
 # ScarabHive
 
 [![CI](https://github.com/eehrich/ScarabHive/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eehrich/ScarabHive/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.14-brightgreen.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13%20%7C%203.14-brightgreen.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 ![Status](https://img.shields.io/badge/status-beta-orange.svg)
 [![YouTube](https://img.shields.io/badge/YouTube-playlist-red.svg?logo=youtube)](https://www.youtube.com/watch?v=IQx1PrSRp5Q&list=PLVydEHPBKRiI)
@@ -46,7 +46,7 @@ Anthropic, Gemini, DeepSeek, or a local model through Ollama, vLLM or llama.cpp.
 
 ## Quick start
 
-You need Python 3.11 to 3.14 (3.12 recommended), git, about 2 GB of disk and an LLM provider.
+You need Python 3.12 to 3.14 (3.12 recommended), git, about 2 GB of disk and an LLM provider.
 For the simplest start, take an [OpenRouter API key](https://openrouter.ai/keys): as shipped,
 every agent that is switched on runs on OpenRouter. To use OpenAI, Anthropic,
 Google Gemini, DeepSeek or a local Ollama instead, point the profiles in `config/llm.yaml` and

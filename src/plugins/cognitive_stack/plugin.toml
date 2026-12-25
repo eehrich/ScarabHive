@@ -10,4 +10,4 @@ author = "Enrico Ehrich"
 entrypoint = "plugin:PLUGIN_FACTORY"
 type = ["tool-server", "hooks"]
 category = "tools"
-requires = { python = ">=3.11", agent_system = ">=0.6.0" }
+requires = { python = ">=3.12", agent_system = ">=0.6.0" }

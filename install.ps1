@@ -15,7 +15,7 @@ function Test-Python([string]$exe, [string[]]$prefix) {
     $ErrorActionPreference = "Continue"  # with "Stop", a mere warning on stderr throws: a healthy .venv would be removed
     if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { return $false }
     # not newer than 3.14 (requires-python in pyproject.toml): some packages (onnxruntime) have no build for 3.15 yet
-    try { & $exe @prefix -c "import sys; sys.exit(not (3, 11) <= sys.version_info < (3, 15))" *> $null } catch { return $false }
+    try { & $exe @prefix -c "import sys; sys.exit(not (3, 12) <= sys.version_info < (3, 15))" *> $null } catch { return $false }
     return $LASTEXITCODE -eq 0
 }
 
@@ -23,19 +23,19 @@ $bin = Join-Path $PSScriptRoot ".venv\Scripts"
 $python = Join-Path $bin "python.exe"
 # A .venv of an earlier run with a Python outside that range: made again, it holds nothing but the installation.
 if ((Test-Path $python) -and -not (Test-Python $python @())) {
-    Write-Host ".venv has a Python that is not 3.11 to 3.14: making it again."
+    Write-Host ".venv has a Python that is not 3.12 to 3.14: making it again."
     Remove-Item -Recurse -Force .venv
 }
 if (-not (Test-Path .venv)) {
     # The py launcher first: "python" may be the Microsoft Store's stand-in. Each version by name: "py -3" is the newest.
     $pyExe = $null
     $pyPrefix = @()
-    foreach ($version in "-3.14", "-3.13", "-3.12", "-3.11") {
+    foreach ($version in "-3.14", "-3.13", "-3.12") {
         if (Test-Python "py" @($version)) { $pyExe = "py"; $pyPrefix = @($version); break }
     }
     if (-not $pyExe -and (Test-Python "python" @())) { $pyExe = "python" }
     if (-not $pyExe) {
-        Write-Host "Python 3.11 to 3.14 is needed: https://www.python.org/downloads/" -ForegroundColor Red
+        Write-Host "Python 3.12 to 3.14 is needed: https://www.python.org/downloads/" -ForegroundColor Red
         exit 1
     }
     Invoke-Checked $pyExe ($pyPrefix + @("-m", "venv", ".venv"))

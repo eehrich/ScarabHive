@@ -554,7 +554,7 @@ Ready
 
 ```yaml
 runtime:
-  language: Python 3.11+
+  language: Python 3.12+
   framework: FastAPI 0.142.2
   server: Uvicorn
 

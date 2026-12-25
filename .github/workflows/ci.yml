@@ -91,10 +91,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.11: the lowest version pyproject.toml accepts (requires-python).
-        # 3.12: the Docker image and the version the README recommends.
+        # 3.12: the lowest version pyproject.toml accepts (requires-python), the Docker image,
+        #       and the version the README recommends.
         # 3.14: the version the project is developed on.
-        python-version: ["3.11", "3.12", "3.14"]
+        python-version: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

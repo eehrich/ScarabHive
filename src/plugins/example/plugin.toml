@@ -11,4 +11,4 @@ entrypoint = "plugin:PLUGIN_FACTORY"
 type = ["tool-server"]
 category = "tools"
 tags = ["example", "reference", "calculator", "formatter", "demo"]
-requires = { python = ">=3.8", agent_system = ">=0.6.0" }
+requires = { python = ">=3.12", agent_system = ">=0.6.0" }

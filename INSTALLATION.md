@@ -6,7 +6,7 @@ This gets ScarabHive running on one machine: the web UI at `http://127.0.0.1:800
 
 ## 1. What you need
 
-- **Python 3.11 to 3.14** (3.12 recommended; the Docker image uses it), and git. Check with
+- **Python 3.12 to 3.14** (3.12 recommended; the Docker image uses it), and git. Check with
   `python --version` (`python3 --version` on Linux and macOS; on Windows `py --version` if
   `python` opens the Microsoft Store). On Debian/Ubuntu also `sudo apt-get install python3-venv`.
   Python 3.15 is too new for some of the packages; where `python3` is 3.15 (Fedora 45), install
@@ -219,7 +219,7 @@ downloaded once, on first use, into `~/.cache/chroma`, so that first use needs n
 
 | What you see | What it means |
 |---|---|
-| `Python 3.11 to 3.14 is needed` | Install one of them beside the Python you have: Fedora `sudo dnf install python3.14`, macOS `brew install python@3.14`, else from [python.org](https://www.python.org/downloads/). Then run the script again. |
+| `Python 3.12 to 3.14 is needed` | Install one of them beside the Python you have: Fedora `sudo dnf install python3.14`, macOS `brew install python@3.14`, else from [python.org](https://www.python.org/downloads/). Then run the script again. |
 | `Could not create the virtual environment` | Debian/Ubuntu: `sudo apt-get install python3-venv`. |
 | `SVG layers in images are off: ...` at the end of the script, or an svg layer answers `SVG layers need reportlab's cairo backend` | The optional part is missing. Run the command the line names (macOS: `brew install cairo pkg-config`; Debian/Ubuntu: `sudo apt-get update && sudo apt-get install -y build-essential libcairo2-dev pkg-config`, plus `python3.X-dev` for your Python 3.X if it lacks its headers; the line names exactly what is missing), then the script again. Everything else works without it. |
 | `running scripts is disabled on this system` | PowerShell's execution policy: start the script as shown in step 2. |

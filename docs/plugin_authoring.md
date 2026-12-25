@@ -416,7 +416,7 @@ category = "tools"
 tags = ["web", "scraping", "api"]
 
 # Framework version constraint (not a pip dependency; agent_system is required)
-requires = { python = ">=3.11", agent_system = ">=0.6.0" }
+requires = { python = ">=3.12", agent_system = ">=0.6.0" }
 
 # Agent plugins only: a promise that the constructor touches nothing but
 # config and an LLM client -- no file, no thread, no socket, no network.
@@ -455,7 +455,7 @@ dependencies = ["requests>=2.25.0", "beautifulsoup4>=4.9.0"]
 
 **Framework & dependencies:**
 - **`requires`**: Framework/runtime version constraints (e.g.
-  `{ python = ">=3.11", agent_system = ">=0.6.0" }`); `agent_system` is
+  `{ python = ">=3.12", agent_system = ">=0.6.0" }`); `agent_system` is
   required. NOT pip packages.
 - **`dependencies`**: the plugin's own pip requirements, as a list of PEP 508
   specs (`["ruamel.yaml>=0.18"]`). List only real PyPI packages — never other

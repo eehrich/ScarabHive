@@ -10,11 +10,11 @@ authors = [{ name = "Enrico Ehrich" }]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 readme = "README.md"
-requires-python = ">=3.11,<3.15"  # onnxruntime has no wheels for 3.15; install.sh and install.ps1 check the same
+requires-python = ">=3.12,<3.15"  # onnxruntime has no wheels for 3.15; install.sh and install.ps1 check the same
 classifiers = [
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Operating System :: OS Independent",
 ]

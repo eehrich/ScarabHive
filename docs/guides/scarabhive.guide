@@ -105,7 +105,7 @@ and every agent can be called as a model through an OpenAI-compatible API
 
 @{h2}1. Install
 
-ScarabHive needs Python 3.11 to 3.14. No Node.js: the web UI is served by
+ScarabHive needs Python 3.12 to 3.14. No Node.js: the web UI is served by
 the Python application itself. The simplest way is the install script in the
 repository folder:
 

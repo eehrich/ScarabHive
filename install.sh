@@ -13,11 +13,11 @@ cd "$(dirname "$0")"
 
 # Not newer than 3.14 (requires-python in pyproject.toml): some packages (onnxruntime) have no build for 3.15 yet, and
 # pip would stop halfway. Fedora's python3 is already 3.15.
-SUPPORTED='import sys; sys.exit(not (3, 11) <= sys.version_info < (3, 15))'
+SUPPORTED='import sys; sys.exit(not (3, 12) <= sys.version_info < (3, 15))'
 # A .venv of an earlier run with a Python outside that range: made again, it holds nothing but the installation.
 for old in .venv/bin/python .venv/Scripts/python.exe; do
   if [ -x "$old" ] && ! "$old" -c "$SUPPORTED" >/dev/null 2>&1; then
-    echo ".venv has a Python that is not 3.11 to 3.14: making it again."
+    echo ".venv has a Python that is not 3.12 to 3.14: making it again."
     rm -rf .venv
   fi
 done
@@ -25,14 +25,14 @@ if [ ! -d .venv ]; then
   # "py -3.x": Windows with python.org's installer but no PATH entry, where python/python3 are the Store's stand-ins.
   # python3.1x: a distribution whose python3 is older or newer than the one installed beside it.
   PY=""
-  for candidate in python3 python python3.14 python3.13 python3.12 python3.11 "py -3.14" "py -3.13" "py -3.12" "py -3.11"; do
+  for candidate in python3 python python3.14 python3.13 python3.12 "py -3.14" "py -3.13" "py -3.12"; do
     if command -v ${candidate%% *} >/dev/null 2>&1 && $candidate -c "$SUPPORTED" >/dev/null 2>&1; then
       PY=$candidate
       break
     fi
   done
   if [ -z "$PY" ]; then
-    echo "Python 3.11 to 3.14 is needed (python3 --version says what is there). Fedora: sudo dnf install python3.14;" >&2
+    echo "Python 3.12 to 3.14 is needed (python3 --version says what is there). Fedora: sudo dnf install python3.14;" >&2
     echo "Debian/Ubuntu: sudo apt-get install python3 python3-venv; macOS: brew install python@3.14. Then run this again." >&2
     exit 1
   fi

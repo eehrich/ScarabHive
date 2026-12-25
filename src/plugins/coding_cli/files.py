@@ -11,7 +11,6 @@ import secrets
 import shutil
 import stat
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -213,7 +212,6 @@ def _remove_tree(path: Path) -> None:
         os.chmod(name, stat.S_IWRITE)
         remove(name)
     try:
-        # onexc from 3.12 on, where onerror is deprecated; the project runs on 3.11 too
-        shutil.rmtree(path, **({"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}))
+        shutil.rmtree(path, onexc=writable)
     except OSError as left:
         logger.warning("coding_cli: %s is left half made -- remove it (%s)", path, left)

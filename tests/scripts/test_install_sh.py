@@ -249,7 +249,7 @@ def test_a_python3_too_new_is_passed_over_for_the_one_beside_it(tmp_path):
 
 def test_without_a_fitting_python_it_says_which_and_installs_nothing(tmp_path):
     run = run_install(tmp_path, venv_there=False, PYTHON3_SUPPORTED_RC=1)
-    assert run.rc == 1 and "Python 3.11 to 3.14 is needed" in run.err and "dnf install python3.14" in run.err, run.err
+    assert run.rc == 1 and "Python 3.12 to 3.14 is needed" in run.err and "dnf install python3.14" in run.err, run.err
     assert not any("pip install" in call for call in run.calls), run.calls
 
 

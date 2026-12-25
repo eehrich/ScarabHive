@@ -33,7 +33,6 @@ import logging
 import os
 import shutil
 import sqlite3
-import sys
 import weakref
 import zipfile
 from dataclasses import dataclass, field
@@ -309,10 +308,9 @@ def _count_files(directory: Path) -> int:
 
 
 def _remove_tree(path: Path, errors: List[str]) -> None:
-    def failed(_function: Callable, failed_path: str, exc: Any) -> None:
-        errors.append(f"{failed_path}: {exc[1] if isinstance(exc, tuple) else exc}")
-    # onexc from 3.12 on, where onerror is deprecated; the project runs on 3.11 too
-    shutil.rmtree(path, **({"onexc": failed} if sys.version_info >= (3, 12) else {"onerror": failed}))
+    def failed(_function: Callable, failed_path: str, exc: BaseException) -> None:
+        errors.append(f"{failed_path}: {exc}")
+    shutil.rmtree(path, onexc=failed)
 
 
 def _remove_all(username: str, sessions_root: Path, archive_root: Path, *kinds: str) -> List[str]:

@@ -16,4 +16,4 @@ lazy = true
 type = ["tool-server"]
 category = "tools"
 tags = ["agent", "execution", "llm", "task", "basic"]
-requires = { python = ">=3.11", agent_system = ">=0.6.0" }
+requires = { python = ">=3.12", agent_system = ">=0.6.0" }
