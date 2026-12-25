@@ -230,10 +230,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     gone (a stopped plugin's holder goes by itself).
 - Model providers:
   - `network.ssl_verify` also reaches speech and decision models and `agent-cli reload`.
-  - A wait of more than 60 seconds that Google asks for is not slept: the call ends at once and the fallback takes
-    over.
-  - OpenRouter is recognised by its host. A proxy whose URL only contains the name no longer gets OpenRouter's routing
-    fields.
   - A process that never loaded a configuration refuses no attachment and no longer loads the default one to decide.
   - Provider clients: `LLMClient.close()` exists on every client; a client with its own `chat_tools_streaming` streams
     without a `supports_streaming` of its own; `chat()` has no `status_scope`.
@@ -243,7 +239,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     gives the model entry of a request, and a `provides_batch` factory may take `ssl_verify`.
   - Batch: `BatchMetrics` counts every ended job; `total_prompt_tokens`, `total_completion_tokens`, `success_rate` and
     `total_tokens`, which nothing filled or read, are gone.
-  - Batch monitor: a job taken over from an ended process shows no time and is in none of the totals.
   - Batch monitor: `/queues` gives `collection_window_seconds` per queue instead of once.
 - Attachments and JSON:
   - **Operator-visible:** `context.timezone` must be a known time zone name; a mistyped one stops the start with the
@@ -648,8 +643,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Setup panel: the Terminal sandbox card judges as a terminal does, so it no longer says "On" for a server that runs as
   root in another user's folder.
 - Text and tool results reach the model as they are spelled: no Unicode normalization, and joiners stay beside a letter
-  or an emoji that is not ASCII (Persian, Hindi, Malayalam). An edit or a file name copied from a tool result matches
-  again.
+  or an emoji that is not ASCII (Persian, Hindi, Malayalam); runs of three or more are removed. An edit or a file name
+  copied from a tool result matches again.
 - OpenAI-compatible providers:
   - A rate limit that a gateway wraps into a 200 answer is one on every route: beside the choices, on the first of them, in
     an event or as one JSON body. A spent quota goes to the fallback at once, a pinned OpenRouter backend is left at
@@ -855,8 +850,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MCP_TOOL_TIMEOUT` to the run's time limit, as it did the idle limit.
 - Runs:
   - A step takes about 0.2 s less: the hook phases no longer wait a fixed tick.
-  - Runs that go through a job (`/events`, and `/run` without files) send no `heartbeat` events; `:keepalive` comments
-    keep `/events` open. `/run` with files still sends them.
+  - Runs send no `heartbeat` events over `/run` and `/events`; `:keepalive` comments keep a stream open.
   - Stop ends a streaming model call whose provider sends nothing after about a second; the run waited for the next
     bytes, up to the read timeout. A call that ends itself keeps its usage and its reason. A blocking client that
     ignores the Stop is left after 75 s, sooner when the stop is forced.
@@ -985,31 +979,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Agent_eval no longer takes a process that reuses its runner's pid for the runner; mail that joins a wake under way
     is not lost.
 - Model providers:
-  - Text and tool results reach the model as they are spelled: no Unicode normalization, and joiners stay beside a
-    letter or an emoji that is not ASCII (Persian, Hindi, Malayalam, a Persian ending on a Latin word). Runs of three
-    or more are removed. An edit or a file name copied from a tool result matches again.
-  - A rate limit that a gateway wraps into a 200 answer is a rate limit on every OpenAI-compatible route: beside the
-    choices or on the first one, in an event or as one JSON body for a stream request. A last event without its line
-    end counts on the httpx and Responses routes. A spent quota goes to the fallback at once, and a 4xx that only
-    quotes a rate limit is a refusal.
+  - A stream's last event without its line end counts on the httpx and Responses routes.
   - A pinned OpenRouter backend that reports its rate limit inside a 200 answer is left at once on the Responses route
     too.
-  - An endpoint that ignores `stream` and answers with one JSON body gives its answer; it was empty.
-  - `"error": null` beside an answer no longer makes the answer an error.
-  - A `Retry-After` header with thousands of digits no longer holds up the server.
-  - Google's retry delay is honoured in every form it is sent. A 400 or 403 that mentions a quota is no longer retried
-    as a rate limit.
-  - A decisions client takes a key replaced in the Setup panel without a restart.
   - Latency and batch discount in the usage records belong to the run's own call when runs share a client.
   - An answer from a client without streaming of its own keeps its usage and its finish reason.
   - Cache markers no longer stay in the run's tool list, where another model could be sent them.
-  - Structured output: a number too large for a float is an error the model is asked to repair; a `pattern` may use
-    named groups (`(?<name>...)`).
-  - A video whose name or tags hold certain characters has its duration on Windows. Durations are read from the
-    header; audio is decoded only when the header names none.
-  - A generated image is written although another program holds the file for a moment, with normal permissions on
-    Linux and macOS.
-  - A failing hook consumer is reported once per provider, phase and error type, for all kinds of clients.
 - Batch:
   - Batch: a second process on the same data directory (a command-line run beside the server) no longer cancels the
     first one's batch jobs at its start. Each process tracks its jobs in a file of its own; the jobs of processes that
