@@ -1316,43 +1316,32 @@ class TestCommandLine:
         assert str(root / "beta") in shown and "lost rights" in shown
 
 
-def test_delete_does_not_follow_nested_junction(tmp_path, monkeypatch):
+def test_delete_does_not_follow_a_folder_swapped_for_a_junction_meanwhile(tmp_path, monkeypatch):
+    """A command of the project may still write in the home that is being deleted."""
     import _winapi
-    from agent_system.utils import path_sandbox
 
-    target = tmp_path / "target"
+    target, home = tmp_path / "target", tmp_path / "home"
     target.mkdir()
     (target / "keep.txt").write_text("untouched", encoding="utf-8")
+    for name in ("a", "z"):
+        (home / name).mkdir(parents=True)
+        (home / name / "f").write_text("x", encoding="utf-8")
+    real, swapped = os.unlink, []
 
-    home = tmp_path / "home"
-    (home / "sub").mkdir(parents=True)
-    junc = home / "sub" / "junc"
-    try:
-        _winapi.CreateJunction(str(target), str(junc))
-    except OSError:
-        junc.mkdir(exist_ok=True)
-        (junc / "inside.txt").write_text("keep", encoding="utf-8")
-        real_is_link = path_sandbox.is_link
-        seen = []
-        monkeypatch.setattr(
-            path_sandbox, "is_link",
-            lambda p: True if os.path.normcase((p.path if isinstance(p, os.DirEntry) else str(p)).removeprefix("\\\\?\\")) == os.path.normcase(str(junc)) else real_is_link(p),
-        )
+    def unlink(path, *args, **kwargs):
+        real(path, *args, **kwargs)
+        if not swapped:   # one folder is being emptied: the other becomes a junction
+            waiting = next(folder for folder in (home / "a", home / "z") if (folder / "f").exists())
+            swapped.append(waiting)
+            real(waiting / "f")
+            os.rmdir(waiting)
+            _winapi.CreateJunction(str(target), str(waiting))
 
-        def drop_link(p):
-            seen.append(p)
-            assert (junc / "inside.txt").read_text(encoding="utf-8") == "keep"
-            (junc / "inside.txt").unlink()
-            os.rmdir(junc)
-
-        monkeypatch.setattr(path_sandbox, "_remove_link", drop_link)
-        ws._delete(home)
-        assert not home.exists() and len(seen) == 1
-        return
-
+    monkeypatch.setattr(os, "unlink", unlink)
     ws._delete(home)
-    assert not home.exists()
+    assert swapped, "fixture: nothing was swapped"
     assert (target / "keep.txt").read_text(encoding="utf-8") == "untouched"
+    assert not home.exists()
 
 
 def test_private_places_includes_installation_env_and_symlinked_config_target(tmp_path, monkeypatch):

@@ -73,25 +73,32 @@ def test_status_error_and_one_shot_sanitize_terminal_escapes(monkeypatch, capsys
     assert "\x1b" not in out and "\x9b" not in out and "\u202e" not in out
 
 
-def test_run_control_run_uses_run_on_so_followup_loop_calls_survive_interrupt(monkeypatch):
+def test_a_ctrl_c_as_the_run_finishes_leaves_the_loop_fit_for_the_next(monkeypatch):
+    """The finished run's stop() is still queued then; left there, it ends the loop's next run at once."""
     import asyncio
     from agent_system.cli_utils.commands import one_shot
 
     loop = asyncio.new_event_loop()
-    used_run_on = []
+    pressed = []
 
-    def spy_run_on(target_loop, awaitable):
-        used_run_on.append(target_loop is loop)
-        return target_loop.run_until_complete(awaitable)
+    def ctrl_c():
+        pressed.append(True)
+        raise KeyboardInterrupt
 
-    async def fake_collect():
+    async def collect():
+        loop.call_soon(ctrl_c)   # runs after this returned, before what the finished task queues
         return {"summary": "ok"}
 
+    async def after():
+        await asyncio.sleep(0)
+        return "ran"
+
     monkeypatch.setattr(one_shot, "get_cli_loop", lambda: loop)
-    monkeypatch.setattr(one_shot, "run_on", spy_run_on)
     try:
-        res = one_shot.RunControl("req-1").run(fake_collect(), "hi")
-        assert res == {"summary": "ok"} and used_run_on == [True]
+        control = one_shot.RunControl("req-1")
+        assert control.run(collect(), "hi") == {"summary": "ok"}
+        assert pressed and control.stopped, "fixture: no Ctrl-C reached the run"
+        assert loop.run_until_complete(after()) == "ran"
     finally:
         loop.close()
 
