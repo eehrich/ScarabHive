@@ -1,6 +1,6 @@
 # Caching Systems in AgentSystem
 
-AgentSystem implements multiple caching layers to optimize performance across different components. This document covers **Plugin Caching** (file-based caching for plugin operations), **MCP Tool Caching** (configuration-aware caching for tool discovery) and **prompt caching at the model providers**, which the core only steers.
+This document covers **plugin caching**, the file cache a plugin keeps its downloads and answers in, the tool lists of external MCP servers, and **prompt caching at the model providers**, which the core only steers.
 
 ## Plugin Caching System
 
@@ -15,8 +15,8 @@ Located in `src/agent_system/plugins/cache.py`, this class provides:
 - **File-based storage**: Cache files stored in `data/cache/{plugin_name}/` directories
 - **TTL support**: Automatic expiration based on configurable time-to-live values
 - **Atomic operations**: Safe concurrent access with atomic temp-file writes
-- **Automatic cleanup**: Expired cache entries are removed automatically
-- **Statistics**: Cache hit/miss tracking and storage information
+- **Automatic cleanup**: an expired entry goes when it is asked for, the others once an hour, when something is written
+- **Statistics**: how many entries there are, how many of them have expired, and their size
 
 ### Supported Plugins
 
@@ -165,22 +165,6 @@ plugins:
 - `AGENT_DATA_DIR` (or `paths.data_dir` in `config/config.yaml`) moves the data directory, and the
   cache root `<data dir>/cache` with it
 
-### Performance Benefits
-
-#### Benchmark Results
-
-Typical performance improvements with caching enabled:
-
-- **Web Scraper**: 95%+ faster for cached pages (30ms vs 800ms average)
-- **DuckDuckGo Search**: 90%+ faster for cached queries (50ms vs 500ms average)
-- **Network Usage**: 80%+ reduction in external API calls and bandwidth
-
-#### Cache Hit Rates
-
-Under normal usage patterns:
-- **Web Scraper**: 60-70% hit rate (varies by browsing patterns)
-- **DuckDuckGo Search**: 40-50% hit rate (varies by query repetition)
-
 ### Best Practices
 
 #### Cache TTL Guidelines
@@ -191,16 +175,15 @@ Under normal usage patterns:
 
 #### Memory and Storage
 
-- Cache files are automatically cleaned up when expired
-- Use `cache_manager.py clean` periodically for maintenance
+- Expired files go by themselves, at the latest with the first write an hour after the last sweep (the `.swept` file in the plugin's folder says when that was). A plugin that writes nothing any more keeps its last files: `cache_manager.py clean` or `clear`
 - Monitor cache size with `cache_manager.py info`
 
 #### Error Handling
 
-The caching system is designed to be resilient:
-- Cache corruption is handled gracefully (falls back to fresh fetch)
-- Network errors during fresh fetch return cached data if available
-- Cache operations never block the main functionality
+The cache raises nothing into the tool call that uses it:
+- A damaged file is a miss and is removed; one that cannot be read at that moment (another process is replacing it) is a miss and stays
+- An entry that cannot be kept (a full disk, a value JSON cannot hold) is logged as an error; `set` returns `False`
+- An expired entry is never returned, also not when the fresh fetch fails
 
 ### Implementation Details
 
@@ -245,229 +228,25 @@ Cache files use JSON format with metadata:
 
 - File operations use atomic writes (write to temp file, then rename)
 - Multiple processes can safely access the same cache
-- Lock-free design prevents deadlocks and race conditions
+- Within a process a cache object reads and removes an entry under one lock, so that an entry written meanwhile stays; between processes that costs the entry in the rare case
+- `set` turns the value into JSON at once: what the caller changes afterwards is not in the entry
 
-## MCP Tool Caching System
+## Tool Lists of External MCP Servers
 
-The tool caching system uses configuration-aware caching to avoid reinitializing tools on every request when working with external MCP servers.
-
-### How It Works
-
-#### Configuration-Hash Based Invalidation
-
-Unlike traditional time-based caching (TTL), the tool cache uses configuration hashing:
-
-1. **Config Hash**: A SHA256 hash is computed from the tool server configuration (servers, blocked tools, etc.)
-2. **Auto-Invalidation**: When the config changes, the hash changes, automatically invalidating stale cache entries
-3. **No Stale Data**: Cache is always fresh when configuration is unchanged
-
-#### Two-Level Caching
-
-The system uses two levels of caching:
-
-1. **ToolServerIntegration.list_all_tools()** - Config-hash-based cache (new)
-   - Caches the combined result of plugin + external tools
-   - Invalidates automatically when tool server configuration changes
-   - No TTL needed (always fresh)
-
-2. **ExternalServerPool.list_tools_by_server()** - Time-based cache in the mcp_client plugin
-   - Internal cache for external server HTTP calls
-   - Uses TTL (default 30s)
-   - Reduces HTTP requests to external servers
-
-### Configuration
-
-tool caching is configured in `config/mcp_servers.yaml`:
-
-#### config/mcp_servers.yaml
+Asking every external server for its tools takes a round trip per server, so the `mcp_client` plugin (`ExternalServerPool` in `src/plugins/mcp_client/manager.py`) keeps the answers. Nothing above it does: `ToolServerIntegration.list_all_tools()` asks the plugin each time.
 
 ```yaml
+# config/mcp_servers.yaml
 external_servers:
   cache:
-    enabled: true         # Enable tool list caching
-    tool_list_ttl: 30.0  # Cache TTL in seconds (30 seconds default)
-    max_size: 1000       # Maximum cache entries (None = unlimited)
+    tool_list_ttl: 3600.0  # seconds (default: 30)
 ```
 
-#### Configuration Options
-
-- **enabled**: Enable/disable the tool cache
-  - Type: `bool`
-  - Default: `true`
-  - When disabled, tools are fetched fresh on every request
-
-- **tool_list_ttl**: Time-to-live for the mcp_client plugin's tool-list cache
-  - Type: `float`
-  - Default: `30.0` seconds
-  - Controls how often external servers are queried via HTTP
-
-- **max_size**: Maximum number of cache entries
-  - Type: `Optional[int]`
-  - Default: `None` (unlimited)
-  - When limit reached, oldest entries are evicted (FIFO)
-
-### Cache Statistics
-
-#### Monitoring
-
-The cache exposes statistics for monitoring:
-
-```python
-stats = await tool_integration.get_cache_statistics()
-```
-
-Returns:
-```json
-{
-  "enabled": true,
-  "size": 1,
-  "max_size": null,
-  "config_hash": "abc123def456",
-  "statistics": {
-    "hits": 45,
-    "misses": 5,
-    "invalidations": 2,
-    "sets": 5,
-    "hit_rate": 90.0
-  }
-}
-```
-
-#### API Endpoint
-
-Cache statistics are exposed via the API: `GET /tools/cache/statistics` (invalidate: `POST /tools/cache/invalidate`).
-
-#### Logging
-
-Cache operations are logged at DEBUG level:
-
-```
-Cache HIT: key=all_tools (hits=45)
-Cache MISS: key=all_tools (misses=5)
-Cache invalidated: cleared 1 entries
-Config hash mismatch: cache=abc123, current=def456
-```
-
-### Performance Impact
-
-#### Before Caching
-- Every request queries all external MCP servers
-- External HTTP calls: ~500-2000ms per server
-- 5 servers × 1000ms = 5 seconds per request
-
-#### After Caching
-- First request: ~5 seconds (cache miss)
-- Subsequent requests: <10ms (cache hit)
-- **99% reduction** in response time
-
-#### Cache Hit Rate
-
-Typical hit rates in production:
-- **90-95%**: Normal operations
-- **<50%**: Frequent config changes or high invalidation
-- **>95%**: Stable configuration, high request volume
-
-### Cache Invalidation
-
-#### Automatic Invalidation
-
-Cache automatically invalidates when:
-- tool server configuration changes (servers added/removed)
-- Blocked tools list changes
-- Plugin registry changes
-
-#### Manual Invalidation
-
-```python
-# Invalidate entire cache
-await tool_integration.invalidate_tools_cache()
-
-# Invalidate specific key
-await tool_integration._tool_cache.invalidate("all_tools")
-```
-
-### Thread Safety
-
-The cache is async-safe:
-- Uses `asyncio.Lock` for concurrent access protection
-- All operations are atomic
-- No race conditions in multi-request scenarios
-
-### Best Practices
-
-1. **Keep cache enabled** unless debugging
-2. **Monitor hit rate** - low rates indicate problems
-3. **Adjust TTL** based on external server stability
-4. **Set max_size** if memory is constrained
-5. **Use statistics** for performance optimization
-
-### Troubleshooting
-
-#### Low Hit Rate
-
-**Symptoms**: Hit rate < 50%
-
-**Possible causes**:
-- Frequent configuration changes
-- Cache disabled
-- max_size too small (causing evictions)
-
-**Solutions**:
-- Check for unnecessary config changes
-- Increase max_size
-- Review invalidation frequency
-
-#### Stale Data
-
-**Symptoms**: Tools not updating after config changes
-
-**Possible causes**:
-- Cache not properly invalidated
-- Config hash not changing
-
-**Solutions**:
-- Manually invalidate cache
-- Check config loading
-- Verify config hash computation
-
-#### Memory Issues
-
-**Symptoms**: High memory usage
-
-**Possible causes**:
-- max_size = null with many servers
-- Large tool schemas
-
-**Solutions**:
-- Set max_size to limit entries
-- Monitor cache size via statistics
-- Consider pruning tool schemas
-
-### Implementation Details
-
-#### Cache Key Strategy
-
-Currently uses a single key: `"all_tools"`
-
-#### Config Hash Computation
-
-```python
-def compute_config_hash(config_data):
-    config_json = json.dumps(config_data, sort_keys=True, default=str)
-    return hashlib.sha256(config_json.encode()).hexdigest()[:16]
-```
-
-Includes:
-- External server URLs
-- Blocked tools lists
-- Plugin server names
-
-#### Eviction Policy
-
-When `max_size` is reached:
-- **Strategy**: FIFO (First-In-First-Out)
-- **Behavior**: Oldest entry is removed
-- **Logging**: Evictions logged at DEBUG level
+- An old list is renewed in the background, one question per server at a time: a run that starts meanwhile gets the known one. Only the first answer after a connection is waited for, at most 10 seconds (less for a server with a shorter `timeout`).
+- A server is also asked when it connects and when it says that its tools changed (`list_changed`). Its `blocked` list holds as the configuration has it now.
+- A server that does not answer keeps its last known tools and is asked again after 30 seconds.
+- Servers and tools come sorted by name, so that a renewal does not cost a running session its prompt cache.
+- `force_refresh: true` on the plugin's `tools` operation and `GET /tools/status?force_refresh=true` ask all servers and wait for them.
 
 ## Prompt caching at the model providers
 
@@ -570,15 +349,13 @@ The gateway's own means, `session_id`, is described in [llm_catalog.md](llm_cata
 ### Plugin Cache Issues
 
 1. **Cache not working**: Check `cache_enabled` configuration
-2. **High memory usage**: Run cache cleanup with `cache_manager.py clean`
+2. **High disk usage**: Run cache cleanup with `cache_manager.py clean`
 3. **Stale data**: Use `ignore_cache=true` or reduce TTL values
 4. **Permission errors**: Ensure write access to cache directory
 
-### MCP Cache Issues
+### Tools of an External Server Are Missing or Old
 
-1. **Low hit rate**: Check for frequent config changes or small max_size
-2. **Stale tools**: Verify cache invalidation after config changes
-3. **Memory issues**: Set max_size to limit cache entries
+Ask for them with `force_refresh: true`, or disconnect the server and connect it again.
 
 ### Debugging
 
@@ -587,7 +364,6 @@ Enable debug logging to monitor cache behavior:
 ```python
 import logging
 logging.getLogger("agent_system.plugins.cache").setLevel(logging.DEBUG)
-logging.getLogger("agent_system.tools.integration").setLevel(logging.DEBUG)
 ```
 
-This will show cache hits, misses, invalidations, and cleanup operations in the logs.
+This shows cache files that could not be removed; damaged ones and cleanups are logged without it.

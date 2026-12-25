@@ -51,21 +51,20 @@ def tool_defs_from_openai(tool_schemas: Any) -> List[ToolDef]:
             if isinstance(schema, dict) and 'function' in schema]
 
 
+def _name_of(tool: Any) -> str:
+    """The name of one entry of a ``list_tools()``: a ToolDef, or a dict with or without the OpenAI ``function``."""
+    if isinstance(tool, dict):
+        return str((tool.get("function") or tool).get("name"))
+    return str(tool.name)
+
+
 def strip_server_prefix(server_name: str, tool_name: str) -> str:
     """*tool_name* without a leading ``"<server_name>_"``, else unchanged."""
     prefix = f"{server_name}_"
     return tool_name[len(prefix):] if tool_name.startswith(prefix) else tool_name
 
 
-#: One status row's worth of text. The WebUI renders it on a single line
-#: (`.progress-message` is nowrap + ellipsis), so anything past this is
-#: invisible there and pure weight everywhere else.
-#:
-#: Deliberately the SAME number as `MAX_LINE` in
-#: tests/plugins/test_status_end_lines.py, which holds every plugin's own end
-#: line to it: an error and a success land in the same row, so two budgets for
-#: one surface would just be a number nobody could justify. (No import across
-#: that boundary -- production must not depend on a test module.)
+#: One status row's worth of text: the WebUI shows a row on a single line, whatever is longer nobody sees there.
 _STATUS_MESSAGE_LIMIT = 140
 
 
@@ -91,25 +90,14 @@ def _error_result_message(result: Any) -> str | None:
     """:func:`tool_error_of` as the status row of a call shows it: one line, and none for a call the user cancelled."""
     if not isinstance(result, dict):
         return None
-    # A user cancellation is not a failure this net reports. The fleet is
-    # split on how it says so -- 11 sites return {"error": "...cancelled by
-    # user", "cancelled": True}, 20 return {"status": "cancelled"} -- and the
-    # second shape is invisible here. Flagging only the first would render the
-    # SAME user action red in one plugin and green in the next; before this
-    # net they all closed alike. Plugins that want a cancellation to show red
-    # already do it themselves (terminal, basic_operations,
-    # sub_agent_manager). Unifying the two shapes is a decision about what a
-    # cancelled call should look like, not a status-line repair.
+    # A call the user cancelled has not failed (call_with_status ends it as cancelled). Only this flag says so:
+    # {"status": "cancelled"} may as well be the state of the job the tool was asked about.
     if result.get("cancelled") is True:
         return None
     text = tool_error_of(result)
     if text is None:
         return None
-    # Capped: the value is a tool's, and a structured `error` (a stack trace,
-    # a list of node messages) would otherwise land whole in the status
-    # stream. The status row is one line -- the full payload is in the result
-    # the caller already has. This caps only what THIS net publishes; a plugin
-    # that calls status.error itself is responsible for its own length.
+    # A tool may put a stack trace into its error; the caller has the whole result.
     return shorten(text, _STATUS_MESSAGE_LIMIT, ellipsis="...")
 
 
@@ -127,96 +115,83 @@ class ToolServer(ABC):
         self.server_config = server_config
         # Cache for list_tools() to avoid creating new ToolDef objects on every call
         self._list_tools_cache: List[ToolDef] | None = None
+        #: Keys of self_tool_descriptions that name no tool of this server, reported already
+        self._unknown_descriptions: set[str] = set()
 
     async def call(self, tool: str, params: dict[str, Any]) -> Any:
-        """Generic tool dispatcher that routes to tool methods by name.
-        
-        Automatically calls the method with the same name as the tool.
-        Derived classes just need to implement methods matching their tool names.
-        
-        Example:
-            If get_tools() returns a tool named "search_tweets",
-            this will call self.search_tweets(params)
-        """
-        # A private method is no tool: no schema names one, and reached by name it
-        # would skip whatever the public entry checks before it calls the helper
-        # (SchemaBasedToolMixin.call refuses the same).
-        if tool.startswith("_"):
-            raise ValueError(f"Tool '{tool}' not found in {self.name}. Available tools: {self._get_available_tool_names()}")
+        """Run the method behind *tool*, which takes the params: ``async def search(self, params)`` for ``search``.
 
-        # Check if the tool method exists
-        if not hasattr(self, tool):
-            raise ValueError(f"Tool '{tool}' not found in {self.name}. Available tools: {self._get_available_tool_names()}")
-        
-        method = getattr(self, tool)
-        
-        # Verify it's callable
-        if not callable(method):
-            raise ValueError(f"Tool '{tool}' exists but is not callable in {self.name}")
-        
-        # Call the tool method; what it returns is awaited when it is awaitable --
-        # async methods, and callables no coroutine-function check recognises
-        # (an object with an async __call__)
-        result = method(params)
+        ValueError for a name this server does not declare as a tool.
+        """
+        result = self._tool_method(tool, await self._declared_tool_names())(params)
+        # Awaited by what it is: an object with an async __call__ is a coroutine function to no check.
         if inspect.isawaitable(result):
             result = await result
         return result
-    
-    def _get_available_tool_names(self) -> list[str]:
-        """Helper to get list of available tool names for error messages."""
+
+    def _tool_method(self, tool: str, declared: list[str]) -> Any:
+        """The method that runs *tool*, one of the *declared* tools named with the server's prefix or without it.
+
+        The other public methods are no tools: an agent's allow and block lists name declared tools, so a method
+        reached by its own name would run past them. A server that declares no tool at all (a search without its key)
+        answers a call itself; one whose schema does not load runs nothing.
+        """
+        method_name = self._get_method_name(tool)
+        known = not declared or tool in declared or f"{self.name}_{tool}" in declared
+        if not known or method_name.startswith("_") or not hasattr(self, method_name):
+            missing = f" Expected method: {method_name}()" if known else ""
+            raise ValueError(f"Tool '{tool}' not found in {self.name}. Available tools: {declared}.{missing}")
+        method = getattr(self, method_name)
+        if not callable(method):
+            raise ValueError(f"Tool '{tool}' exists but is not callable in {self.name}")
+        return method
+
+    def _get_method_name(self, tool_name: str) -> str:
+        """The name of the method that runs *tool_name*."""
+        return tool_name
+
+    async def _declared_tool_names(self) -> list[str]:
+        """The names of the tools this server declares, in ``get_tools()`` or in a ``list_tools()`` of its own; [] for
+        one that declares none."""
         try:
-            tools = self.get_tools()  # type: ignore[attr-defined]  # a server that lists its own has none: []
-            return [t['function']['name'] for t in tools if isinstance(t, dict) and 'function' in t]
+            names = [tool.name for tool in tool_defs_from_openai(self.get_tools())] if hasattr(self, 'get_tools') else []
+            if not names and type(self).list_tools is not ToolServer.list_tools:
+                tools = self.list_tools()
+                names = [_name_of(tool) for tool in (await tools if inspect.isawaitable(tools) else tools) or []]
+        except NotImplementedError:
+            return []
+        return names
+
+    def _get_available_tool_names(self) -> list[str]:
+        """The names ``get_tools()`` declares, [] also where the schema does not load."""
+        try:
+            return [tool.name for tool in tool_defs_from_openai(self.get_tools())]
         except Exception:
             return []
 
     async def call_with_status(self, action: str, params: dict[str, Any]):
-        """Call tool with automatic StatusScope management
-
-        Supports both 'request_id' (Python convention) and 'requestId' (JS convention)
-        for compatibility with different callers.
-        """
+        """``call`` in a status scope of its own: the tool finds it as ``params["_status"]``, and the run's id as
+        ``params["_request_id"]``. The caller names the run as ``request_id`` or ``requestId``."""
         from .status import get_status_bus, status_scope
 
         status_bus = get_status_bus()
-        # Support both snake_case and camelCase request_id for compatibility
-        # Prefer request_id (Python convention) but fallback to requestId (JS convention)
         request_id = params.get("request_id") or params.get("requestId")
 
-        # Extract method name from action (remove plugin prefix if present)
-        # Example: "notes_path_validate" -> "validate()"
         method_name = strip_server_prefix(self.name, action)
         scope_name = f"{self.name}.{method_name}()"
 
         async with status_scope(status_bus, scope_name, request_id=request_id) as status:
-            # Create a copy to avoid mutating the original params
-            params_with_status = params.copy()
-            
-            # Inject status object for the plugin to use
-            params_with_status["_status"] = status
-
-            # Inject request_id into status for plugins to check cancellation
+            # A copy: the caller's params stay as they came
+            params_with_status = {**params, "_status": status}
+            # What a tool asks whether its run was cancelled
             if request_id:
                 params_with_status["_request_id"] = request_id
-            
-            # Inject session_id if provided by agent (for session-aware plugins)
-            if "_session_id" in params:
-                params_with_status["_session_id"] = params["_session_id"]
 
             result = await self.call(action, params_with_status)
 
-            # Safety net for the whole plugin fleet: a handler that RETURNS an
-            # error result without reporting it leaves the scope to close with
-            # its default END "completed" -- the failure then reads as a
-            # success in CLI and WebUI. Audited 2026-09-02: 19 of 45 plugins
-            # had at least one such path. Only fires when the handler said
-            # nothing itself, so a plugin's own status.error/end always wins.
-            # try/except around the whole net: it inspects a value the TOOL
-            # produced, so a dict subclass with a throwing ``get`` or an
-            # object with a throwing ``__bool__`` could turn a call that
-            # returned cleanly into a raise. Reporting must never break the
-            # operation it reports on -- the same contract every method on
-            # StatusScope already keeps.
+            # A tool that returns an error without reporting it would end as "completed". Only when it said nothing
+            # itself. In a try: the value is the tool's, its ``get`` or ``__bool__`` may raise, and reporting must
+            # not break the call it reports on.
             try:
                 if not status.ended:
                     message = _error_result_message(result)
@@ -225,6 +200,8 @@ class ToolServer(ABC):
                         await status.error(
                             message,
                             meta={"error_type": error_type} if error_type else None)
+                    elif isinstance(result, dict) and result.get("cancelled") is True:
+                        await status.end("cancelled")
             except Exception:  # pragma: no cover - reporting must not throw
                 logging.getLogger(__name__).debug(
                     "Could not report the error result of %s", action, exc_info=True)
@@ -232,110 +209,47 @@ class ToolServer(ABC):
             return result
 
     async def list_tools(self) -> List[ToolDef]:
-        """List tools available from this tool server.
-        
-        Plugins must implement this method directly or override get_tools() 
-        to return a list of tool schemas in OpenAI function calling format.
-        
-        This method applies custom self_tool_descriptions from server_config if configured.
-        Results are cached to avoid creating new ToolDef objects on every call.
+        """The tools this server offers, from its ``get_tools()`` (OpenAI function entries); cached.
+
+        NotImplementedError for a server with neither (a plugin of hooks or a web page only).
         """
-        # Return cached tools if available
         if self._list_tools_cache is not None:
             return self._list_tools_cache
-
-        # Try get_tools() method
         if hasattr(self, 'get_tools'):
             try:
-                tool_schemas = self.get_tools()
-                
-                # Apply custom self_tool_descriptions if configured
-                self._apply_custom_tool_descriptions(tool_schemas)
-                
-                tools = tool_defs_from_openai(tool_schemas)
-
-                # Cache the result
-                self._list_tools_cache = tools
-                return tools
+                self._list_tools_cache = tool_defs_from_openai(self._with_own_descriptions(self.get_tools()))
+                return self._list_tools_cache
             except NotImplementedError:
                 pass
-
         raise NotImplementedError(
             f"Plugin {self.name} must implement list_tools() or get_tools() to provide tool schemas"
         )
 
-    def _apply_custom_tool_descriptions(self, tools_schema: List[dict]) -> None:
-        """Apply custom self tool descriptions from tool server configuration.
-        
-        Allows instances to override tool descriptions without modifying the base plugin code.
-        For example, a sysadmin_agent based on basic_agent can customize the description
-        of sysadmin_agent_execute_task to better reflect its SSH capabilities.
-        
-        Args:
-            tools_schema: List of tool schemas to modify in-place
-        """
-        logger = logging.getLogger(__name__)
-
-        if not self.server_config or not hasattr(self.server_config, 'self_tool_descriptions'):
-            return
-        
-        self_tool_descriptions = getattr(self.server_config, 'self_tool_descriptions', None)
-        if not self_tool_descriptions:
-            return
-        
-        # Build set of available tool names for validation
-        available_tool_names = set()
-        for tool_schema in tools_schema:
-            if tool_schema.get("type") == "function" and "function" in tool_schema:
-                tool_name = tool_schema["function"].get("name")
-                if tool_name:
-                    available_tool_names.add(tool_name)
-        
-        # Apply custom descriptions and warn about non-existent tools
-        applied_count = 0
-        for tool_name, new_desc in self_tool_descriptions.items():
-            if tool_name not in available_tool_names:
-                # A key named after another instance came with inheritance
-                # (gamedev: {type: coder} carries coder_execute_task).
-                if not tool_name.startswith(f"{self.name}_"):
-                    logger.debug("Tool server '%s': inherited self_tool_descriptions key '%s' skipped",
-                                 self.name, tool_name)
-                    continue
-                logger.warning(
-                    f"Tool server '{self.name}': self_tool_descriptions contains non-existent tool '{tool_name}'. "
-                    f"Available tools: {sorted(available_tool_names)}"
-                )
-                continue
-            
-            # Find and update the tool schema
-            for tool_schema in tools_schema:
-                if tool_schema.get("type") == "function" and "function" in tool_schema:
-                    if tool_schema["function"].get("name") == tool_name:
-                        old_desc = tool_schema["function"].get("description", "")
-                        tool_schema["function"]["description"] = new_desc
-                        applied_count += 1
-                        logger.debug(
-                            f"Tool server '{self.name}': Overriding self tool description for '{tool_name}': "
-                            f"'{old_desc[:50]}...' -> '{new_desc[:50]}...'"
-                        )
-                        break
-        
-        if applied_count > 0:
-            logger.info(
-                f"Tool server '{self.name}': Applied {applied_count} custom self tool description(s)"
-            )
-
-
+    def _with_own_descriptions(self, tools: List[dict]) -> List[dict]:
+        """*tools* (OpenAI function entries) with the instance's ``self_tool_descriptions`` over the schema's texts: an
+        agent of type basic_agent says what it is for. A changed entry is a copy, the given ones may be a cache."""
+        texts = getattr(self.server_config, 'self_tool_descriptions', None)
+        if not isinstance(texts, dict) or not texts:
+            return tools
+        described, names = [], set()
+        for tool in tools:
+            function = tool.get('function') if isinstance(tool, dict) else None
+            name = function.get('name') if isinstance(function, dict) else None
+            names.add(name)
+            described.append({**tool, 'function': {**function, 'description': texts[name]}} if name in texts else tool)
+        for key in sorted(texts.keys() - names - self._unknown_descriptions):
+            self._unknown_descriptions.add(key)
+            # A key under another instance's name came with inheritance (gamedev: {type: coder} has coder_execute_task).
+            logging.getLogger(__name__).log(
+                logging.WARNING if key.startswith(f"{self.name}_") else logging.DEBUG,
+                "Tool server '%s': self_tool_descriptions names '%s', which is no tool of it. Its tools: %s",
+                self.name, key, sorted(str(name) for name in names))
+        return described
 
 
 class ToolServerRegistry:
-    """The built servers, and -- when bound to a Runtime -- what is declared.
-
-    Unbound it is the plain dict it always was; every test that builds one by
-    hand keeps its behaviour to the letter. Bound, it can answer questions
-    about servers that are DECLARED but not built, which is what lets the
-    per-request walkers stop constructing everything they look at.
-    """
+    """The built servers by name. Bound to a Runtime it also answers for the declared ones (``describe``,
+    ``plugin_types``), so that whoever only looks at a server need not build it."""
 
     def __init__(self) -> None:
         self._servers: dict[str, ToolServer] = {}
@@ -356,13 +270,8 @@ class ToolServerRegistry:
         return self._servers[name]
 
     def describe(self, name: str) -> Any:
-        """``ServerView`` for a walker, or None when unbound/unknown/unsafe.
-
-        None is the honest answer for an unbound registry: it knows nothing
-        beyond what it holds, and a caller must fall back to the instance.
-        ``Runtime.view`` returns None for the same reason whenever a
-        declaration cannot answer for its instance.
-        """
+        """The ``ServerView`` of a declared server. None: ask the instance -- the registry is unbound, the name is
+        unknown, or the declaration cannot answer for its instance (``Runtime.view``)."""
         if self._runtime is None:
             return None
         return self._runtime.view(name)
@@ -370,10 +279,9 @@ class ToolServerRegistry:
     def plugin_types(self) -> list[str]:
         """The plugin types with an enabled instance, sorted; [] when unbound.
 
-        What a prompt asks as ``plugins``: installed AND switched on. Read from
-        the declarations, which are made once at start, so it holds still
-        between the renders of one session -- the system prompt is the cached
-        prefix. An instance whose type is not installed is not declared at all.
+        What a prompt asks as ``plugins``: installed and switched on. From the
+        declarations, which are made once at start: the system prompt is a
+        cached prefix and must read the same in every step of a session.
         """
         if self._runtime is None:
             return []
@@ -381,21 +289,6 @@ class ToolServerRegistry:
                        if decl.factory is not None})
 
     def list(self) -> list[str]:
-        """The BUILT servers -- unchanged, bound or not.
-
-        It is tempting to add the declared-but-unbuilt names here, and the
-        lazy start will need exactly that. It cannot come alone: SIX places
-        ask ``if name in registry.list()`` and then ``registry.get(name)``, so
-        a name that lists but does not get turns a clean "Unknown tool" into a
-        KeyError out of a tool call. ``list()`` and ``get()`` move together,
-        in the stage that stops building at start -- and all six move with
-        them. They are, in ``src/agent_system/``:
-
-            app.py, agent_cli.py, servers/agent/entry.py,
-            servers/agent/components/tool_invocation.py (three times)
-
-        No line numbers on purpose, they rot. The whole set is
-        ``grep -rn "in .*registry\\.list()" src/agent_system/``, minus the
-        plain ``for name in registry.list()`` walks, which are safe.
-        """
+        """The names of the built servers, bound or not. Not the declared ones: callers ask
+        ``if name in registry.list()`` and then ``get(name)``, which knows only the built ones."""
         return list(self._servers.keys())

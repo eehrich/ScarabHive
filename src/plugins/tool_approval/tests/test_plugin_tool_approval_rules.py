@@ -17,7 +17,7 @@ CALLS = [
 ]
 PATTERNS = [
     "terminal/*", "terminal", "terminal/terminal_execute", "*_read_*", "file_ops/file_ops_*",
-    "workspace_file_ops/*", "weather.*", "nothing/*", "*",
+    "workspace_file_ops/*", "weather.*", "nothing/*", "*", "terminal_execute",
 ]
 
 
@@ -28,6 +28,11 @@ def test_a_tool_pattern_matches_what_the_allowlist_matches(pattern):
     rule = parse_rule(pattern, "deny[0]")
     for name, server in CALLS:
         assert rule.matches(name, server, {}) == tool_matches_patterns(name, server, [pattern]), (pattern, name)
+
+
+def test_a_rule_may_name_the_tool_as_the_chat_shows_it():
+    rule = parse_rule("terminal_execute", "deny[0]")
+    assert [name for name, server in CALLS if rule.matches(name, server, {})] == ["terminal_execute"]
 
 
 def test_a_rule_with_wrong_capitals_is_named_once(caplog, monkeypatch):

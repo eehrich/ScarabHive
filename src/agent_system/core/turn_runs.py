@@ -167,20 +167,11 @@ async def started(*, agent: str, system_config: Any, session_id: str, user_id: s
         row = await asyncio.to_thread(lambda: reporter.store.run(session_id))
         if row is not None and row["needs_you"] and row["source"] not in TURN_SOURCES:
             return None
-        # Not cut off half way: cancelled while the start is being written, the run would stand at work with
-        # nobody to end it. Written to its end, then ended.
-        starting = asyncio.ensure_future(reporter.started())
-        try:
-            begun = await asyncio.shield(starting)
-        except asyncio.CancelledError:
-            def ended_at_once(_done: Any) -> None:
-                thread = reporter.end_detached("run.cancelled")
-                if thread is not None:
-                    _ENDING[session_id] = thread      # the session's next turn waits for it, as for any end
+        def cut_off(thread: Optional[threading.Thread]) -> None:
+            if thread is not None:
+                _ENDING[session_id] = thread      # the session's next turn waits for it, as for any end
 
-            starting.add_done_callback(ended_at_once)
-            raise
-        if begun is None:
+        if await reporter.started_in_full(cut_off) is None:
             return None
         reporter.keep_alive()
         turn = _TURNS[session_id] = Turn(reporter, attended, request_id)

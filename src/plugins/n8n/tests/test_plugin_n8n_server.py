@@ -1229,7 +1229,7 @@ async def test_old_marks_are_swept_fresh_ones_stay(monkeypatch, cache_root):
 
 
 async def test_old_watch_records_are_removed_when_a_watch_ends(monkeypatch):
-    """PluginCache drops a record only when its key is read again."""
+    """Nobody reads an old watch's key again."""
     server = make_server()
 
     async def wake_session(*args, **kwargs):
@@ -1238,6 +1238,7 @@ async def test_old_watch_records_are_removed_when_a_watch_ends(monkeypatch):
     monkeypatch.setattr(watching_module, "wake_session", wake_session)
     store = server._store()
     await store.set("exec:old", {"status": "success"}, ttl=-60)
+    assert store._get_cache_file("exec:old").exists()
     await store.set("exec:fresh", {"status": "success"}, ttl=3600)
     server._client.executions["7"] = {"id": "7", "workflowId": "w1", "status": "success"}
     server._watch("w1", "7", "s1", "u1")

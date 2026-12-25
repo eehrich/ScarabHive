@@ -1,7 +1,8 @@
 import asyncio
 from datetime import datetime
 
-from agent_system.tools.status import StatusBus, StatusEvent, publish_status, status_bus
+from agent_system.tools.base import _STATUS_MESSAGE_LIMIT
+from agent_system.tools.status import StatusBus, StatusEvent, StatusPhase, publish_status, status_bus, status_scope
 
 
 class TestStatusEvent:
@@ -44,6 +45,56 @@ class TestStatusBus:
         received = asyncio.run(queue.get())
         assert received == event
         assert queue.empty()
+
+
+class TestHowAScopeEnds:
+    """What the row of a call says at its end, whoever ended it."""
+
+    @staticmethod
+    async def _end_of(bus, block):
+        """Runs *block* in a scope as a task of its own; the last event."""
+        queue = await bus.subscribe()
+        running = asyncio.create_task(block(status_scope(bus, "probe", "r1")))
+        await asyncio.wait({running}, timeout=0.05)
+        if not running.done():
+            running.cancel()
+            await asyncio.wait({running}, timeout=10)
+        running.cancelled() or running.exception()
+        events = [queue.get_nowait() for _ in range(queue.qsize())]
+        assert [e.phase for e in events][0] is StatusPhase.START and len(events) == 2
+        return events[-1]
+
+    async def test_a_cancelled_call_has_not_failed(self):
+        async def waits(scope):
+            async with scope:
+                await asyncio.sleep(60)
+
+        end = await self._end_of(StatusBus(), waits)
+        assert (end.phase, end.message) == (StatusPhase.END, "cancelled")
+
+    async def test_a_stream_its_reader_closed_has_not_failed(self):
+        async def closed_early(scope):
+            async def lines():
+                async with scope:
+                    yield 1
+                    yield 2
+
+            stream = lines()
+            assert await anext(stream) == 1
+            await stream.aclose()
+
+        end = await self._end_of(StatusBus(), closed_early)
+        assert (end.phase, end.message) == (StatusPhase.END, "cancelled")
+
+    async def test_the_text_of_an_exception_is_cut_like_a_returned_error(self):
+        async def fails(scope):
+            async with scope:
+                raise RuntimeError("refused " + "x" * 5000)
+
+        end = await self._end_of(StatusBus(), fails)
+        assert end.phase is StatusPhase.ERROR and end.message.startswith("failed: refused xx")
+        assert len(end.message) <= _STATUS_MESSAGE_LIMIT and end.message.endswith("...")
+        assert end.meta == {"error_type": "RuntimeError"}
 
 
 class TestPublishStatus:

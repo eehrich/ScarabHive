@@ -124,8 +124,7 @@ class ExecutionWatch(N8nBase):
         return bool(entry["read"] or (mark is not None and mark.exists()))
 
     async def _sweep(self) -> None:
-        """Marks and records past their TTL. PluginCache drops a record only when
-        its key is read again, and nobody reads an old watch's key."""
+        """Marks and records past their TTL: nobody asks for an old watch's again."""
         store = self._store()
         if store is None:
             return

@@ -36,8 +36,7 @@ def admits(scope: Optional[Scope], tool_name: str, server_name: Optional[str]) -
     """Whether every layer of *scope* has a pattern that matches *tool_name* (None: no scope, every tool)."""
     if scope is None:
         return True
-    return all(any(pattern == tool_name or tool_matches_patterns(tool_name, server_name or "", [pattern])
-                   for pattern in layer) for layer in scope)
+    return all(tool_matches_patterns(tool_name, server_name or "", layer) for layer in scope)
 
 
 def refusal(scope: Optional[Scope], tool_name: str, server_name: Optional[str]) -> Optional[str]:

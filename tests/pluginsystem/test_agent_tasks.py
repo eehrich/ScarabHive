@@ -9,6 +9,8 @@ the test put there -- what the panel shows of a run.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +22,8 @@ from fastapi.testclient import TestClient
 from agent_system.llm.tls import httpx_verify
 from agent_system.plugins import agent_tasks
 from agent_system.plugins.agent_tasks import AgentTask, AiSettings, AiTaskRoutes, PersonOnly, steps
+from agent_system.run_events import RunEventStore, run_event_store
+from agent_system.services import user_data
 
 TASKS = (AgentTask("assess", "Assessing", "Proposes an assessment.", "assessor", target="finding", batch=True),
          AgentTask("plan", "Planning", "Plans one item.", "planner", target="item"))
@@ -308,6 +312,148 @@ def test_the_runs_outlast_a_restart_and_one_cut_off_reads_as_interrupted(app, tm
 def test_a_run_marked_running_that_no_run_of_this_process_holds_is_interrupted(app):
     app.state.store.save_run({**OTHERS, "who": "local", "state": "running", "process": agent_tasks.PROCESS})
     assert app.state.store.run("other")["state"] == "interrupted"
+
+
+def test_a_start_that_could_not_be_kept_leaves_the_session_free(app, monkeypatch):
+    client = TestClient(app, raise_server_exceptions=False)
+    client.post("/p/ai/assess", json={"mode": "ai"})
+    sid = client.post("/p/ai/assess/run", json={"target": "VULN-1"}).json()["session_id"]
+    store, asked = app.state.store, []
+
+    def locked(run):
+        asked.append(run)
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as busy:
+        busy.setattr(store, "save_run", locked)
+        assert client.post(f"/p/ai/runs/{sid}/reply", json={"text": "more"}).status_code == 500 and asked
+    assert client.post(f"/p/ai/runs/{sid}/reply", json={"text": "more"}).status_code == 200
+
+
+def _launch(app, agent, session_id, **kwargs):
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "query_string": b"", "app": app})
+    return asyncio.create_task(agent_tasks.launch(request, agent, "Do it", "A title", store=app.state.store,
+                                                  task_id="assess", who="local", session_id=session_id, **kwargs))
+
+
+async def _until(holds, what):
+    for _ in range(3000):
+        if holds():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(what)
+
+
+async def test_a_start_cancelled_while_it_is_written_is_written_and_then_ended(app, monkeypatch):
+    """The end must not overtake the start: an end of a run nobody knows is dropped, and the run would stand at work
+    for as long as the process lives. Until it is written the session is taken: the end would end the next run too."""
+    writing, go_on, ending, end = (threading.Event() for _ in range(4))
+    real = RunEventStore.append
+
+    def slow(self, run_id, type_, **fields):
+        begun, wait = (writing, go_on) if type_ == "run.started" else (ending, end)
+        begun.set()
+        assert wait.wait(30)
+        return real(self, run_id, type_, **fields)
+
+    monkeypatch.setattr(RunEventStore, "append", slow)
+    start = _launch(app, "assessor", "left")
+    await _until(writing.is_set, "the start was not written")
+    start.cancel()
+    await asyncio.wait({start})
+    assert start.cancelled()
+    await asyncio.sleep(0.05)
+    assert not ending.is_set() and "left" in agent_tasks._LIVE
+    go_on.set()
+    await _until(ending.is_set, "the run was not ended")
+    assert "left" in agent_tasks._LIVE
+    end.set()
+    await _until(lambda: "left" not in agent_tasks._LIVE, "the session was not freed")
+    assert [event["type"] for event in run_event_store().events("left")] == ["run.started", "run.cancelled"]
+
+
+async def test_a_start_cancelled_while_the_run_is_kept_leaves_the_session_free(app, monkeypatch):
+    saving, go_on = threading.Event(), threading.Event()
+    monkeypatch.setattr(app.state.store, "save_run", lambda run: (saving.set(), go_on.wait(30)))
+    start = _launch(app, "assessor", "early")
+    await _until(saving.is_set, "the run was not kept")
+    assert "early" in agent_tasks._LIVE
+    start.cancel()
+    await asyncio.wait({start})
+    go_on.set()
+    assert start.cancelled() and "early" not in agent_tasks._LIVE
+    assert run_event_store().events("early") == []
+
+
+async def test_a_run_cancelled_while_its_start_still_waits_is_answered_as_cancelled(app):
+    start = _launch(app, "slow", "stopped", wait=30)
+    await _until(lambda: app.state.runs, "the run did not begin")
+    assert await agent_tasks.cancel_run("stopped", "local")
+    answer = await asyncio.wait_for(start, 30)
+    assert answer == {"session_id": "stopped", "agent": "slow", "state": "cancelled"}
+    assert app.state.store.run("stopped")["state"] == "cancelled"
+
+
+def test_an_end_that_could_not_be_kept_leaves_the_session_free(app, monkeypatch):
+    def locked(run):
+        raise sqlite3.OperationalError("database is locked")
+
+    with TestClient(app) as client:
+        client.post("/p/ai/assess", json={"mode": "ai"})
+        with monkeypatch.context() as busy:
+            busy.setattr(app.state.store, "save_end", locked)
+            sid = client.post("/p/ai/assess/run", json={"target": "VULN-1"}).json()["session_id"]
+            for _ in range(500):
+                if (state := client.get("/p/ai/runs").json()["runs"][0]["state"]) != "running":
+                    break
+                time.sleep(0.01)
+            assert state == "interrupted"       # no run works there, and how it ended is not known
+        assert client.post(f"/p/ai/runs/{sid}/reply", json={"text": "more"}).status_code == 200
+    assert not {sid} & (agent_tasks._LIVE | set(agent_tasks._JOBS) | set(agent_tasks._REQUESTS))
+
+
+def test_a_run_reads_as_running_until_its_end_is_kept_and_the_server_goes_on_meanwhile(app, monkeypatch):
+    kept, store = threading.Event(), app.state.store
+    real, asked = store.save_end, threading.Event()
+
+    def slow(run):
+        asked.set()
+        assert kept.wait(30)
+        real(run)
+
+    monkeypatch.setattr(store, "save_end", slow)
+    with TestClient(app) as client:
+        client.post("/p/ai/assess", json={"mode": "ai"})
+        started = client.post("/p/ai/assess/run", json={"target": "VULN-1"}).json()
+        assert asked.is_set() and started["state"] == "running"
+        assert client.get("/p/ai/runs").json()["runs"][0]["state"] == "running"
+        kept.set()
+        for _ in range(500):
+            if (state := client.get("/p/ai/runs").json()["runs"][0]["state"]) != "running":
+                break
+            time.sleep(0.01)
+        assert state == "done"
+
+
+async def test_a_deleted_users_runs_go_and_a_run_that_ends_later_does_not_come_back(app):
+    store = app.state.store
+    store.save_run({**OTHERS, "session_id": "theirs"})
+    store.save_run({**OTHERS, "session_id": "another", "who": "bobby"})
+    store.set("assess", "ai", None, "2026-10-30T09:00:00+00:00", "bob")
+    assert store in user_data.user_data_holders().values()
+    assert await store.remove_user_data("BOB", []) == 1        # one name, however it is spelled
+    assert store.run("theirs") is None and store.run("another") is not None
+    assert (store.get("assess")["mode"], store.get("assess")["changed_by"]) == ("ai", None)
+    store.save_end({**OTHERS, "session_id": "theirs"})
+    assert store.run("theirs") is None
+
+
+async def test_a_removal_made_up_for_later_leaves_what_the_kept_account_did_since(app):
+    store = app.state.store
+    for session_id, ended in (("old", "2026-10-30T09:01:00+00:00"), ("new", "2026-10-30T11:01:00+00:00")):
+        store.save_run({**OTHERS, "session_id": session_id, "ended": ended})
+    assert await store.remove_user_data("bob", [], before=1793354400.0) == 1     # 2026-10-30 10:00 UTC
+    assert store.run("old") is None and store.run("new")["state"] == "done"
 
 
 def test_a_person_answers_the_agent_and_the_same_session_goes_on(app):

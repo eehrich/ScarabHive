@@ -151,7 +151,7 @@ class TestSchemaLoading:
         with patch.object(server, '_get_plugin_directory') as mock_dir:
             mock_dir.return_value = Path("/fake/path")
             
-            with patch('agent_system.plugins.schema_loader.load_schema_from_dir') as mock_loader:
+            with patch('agent_system.core.schema_loader.load_schema_from_dir') as mock_loader:
                 mock_loader.return_value = mock_schema
                 
                 schema = server._load_schema()
@@ -172,7 +172,7 @@ class TestSchemaLoading:
         with patch.object(server, '_get_plugin_directory') as mock_dir:
             mock_dir.return_value = Path("/fake/path")
             
-            with patch('agent_system.plugins.schema_loader.load_schema_from_dir') as mock_loader:
+            with patch('agent_system.core.schema_loader.load_schema_from_dir') as mock_loader:
                 mock_loader.return_value = mock_schema
                 
                 # First call
@@ -195,7 +195,7 @@ class TestSchemaLoading:
         with patch.object(server, '_get_plugin_directory') as mock_dir:
             mock_dir.return_value = Path("/fake/path")
             
-            with patch('agent_system.plugins.schema_loader.load_schema_from_dir') as mock_loader:
+            with patch('agent_system.core.schema_loader.load_schema_from_dir') as mock_loader:
                 mock_loader.return_value = None
                 
                 with pytest.raises(RuntimeError, match="Missing or invalid schema.yaml"):
@@ -289,6 +289,18 @@ class TestGetTools:
             with pytest.raises(RuntimeError, match="must contain 'tools' array"):
                 server.get_tools()
 
+    @pytest.mark.parametrize("entry", [{"name": "greet"}, {"type": "function", "function": {"description": "x"}}, "greet"])
+    def test_an_entry_without_a_function_name_is_an_error_at_load(self, system_config, server_config, entry):
+        """It would be offered to no model, and nobody would hear of it."""
+        class TestServer(SchemaBasedToolServer):
+            pass
+
+        server = TestServer("test", system_config, server_config)
+        named = {"type": "function", "function": {"name": "test_a"}}
+        with patch.object(server, '_load_schema', return_value={"tools": [named, entry]}):
+            with pytest.raises(RuntimeError, match="tool 2 has no function.name"):
+                server.get_tools()
+
     def test_get_tools_not_a_list(self, system_config, server_config):
         """Test error when tools is not a list."""
         class TestServer(SchemaBasedToolServer):
@@ -350,7 +362,7 @@ class TestCacheClear:
         with patch.object(server, '_load_schema', wraps=server._load_schema):
             # Mock the actual loading
             with patch.object(server, '_get_plugin_directory'):
-                with patch('agent_system.plugins.schema_loader.load_schema_from_dir') as mock_loader:
+                with patch('agent_system.core.schema_loader.load_schema_from_dir') as mock_loader:
                     mock_loader.return_value = mock_schema
                     
                     # Load once
@@ -435,6 +447,61 @@ class TestIntegrationWithToolServer:
             await server.call(tool, {})
         assert helped == [], "the private method ran"
         assert await server.call("test_greet", {}) == {"message": "hi"}
+
+    @pytest.mark.asyncio
+    async def test_only_a_declared_tool_runs_by_its_name_or_without_the_prefix(self, system_config, server_config):
+        ran = []
+
+        class TestServer(SchemaBasedToolServer):
+            def get_tools(self):
+                return [{"type": "function", "function": {"name": "test_greet", "description": "Greet"}}]
+
+            async def greet(self, params):
+                ran.append("greet")
+
+            async def execute(self, params):
+                ran.append("execute")
+
+            async def reload_config(self, params):
+                ran.append("reload_config")
+
+        server = TestServer("test", system_config, server_config)
+        for tool in ("test", "test_execute", "execute", "test_reload_config", "reload_config"):
+            with pytest.raises(ValueError, match="not found in test.*test_greet"):
+                await server.call(tool, {})
+        assert ran == []
+        await server.call("test_greet", {})
+        await server.call("greet", {})
+        assert ran == ["greet", "greet"]
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_declares_no_tool_answers_for_itself(self, system_config, server_config):
+        """A search without its key lists nothing, and says so when a script calls it."""
+        class TestServer(SchemaBasedToolServer):
+            def get_tools(self):
+                return []
+
+            async def search(self, params):
+                return {"status": "error", "error": "no key"}
+
+        server = TestServer("test", system_config, server_config)
+        assert await server.call("test_search", {}) == {"status": "error", "error": "no key"}
+
+    @pytest.mark.asyncio
+    async def test_a_server_whose_schema_does_not_load_runs_nothing(self, system_config, server_config):
+        ran = []
+
+        class TestServer(SchemaBasedToolServer):
+            def get_tools(self):
+                raise RuntimeError("schema.yaml: broken")
+
+            async def greet(self, params):
+                ran.append(params)
+
+        server = TestServer("test", system_config, server_config)
+        with pytest.raises(RuntimeError, match="broken"):
+            await server.call("test_greet", {})
+        assert ran == []
 
     @pytest.mark.asyncio
     async def test_list_tools_integration(self, system_config, server_config):

@@ -11,7 +11,7 @@ tools. Speaks the protocol through the official `mcp` SDK.
 - **Resources and prompts** -- a server with `resources_and_prompts: true` that offers them gets
   `<server>.mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts` and `mcp_get_prompt`, reached through
   the same allowlist as its tools. A server's
-  `list_changed` notification drops its cached tool list at once.
+  `list_changed` notification has it asked for its tools at once.
 - **Questions to the person** -- a server that asks during one of its tools (MCP elicitation: a form or an
   address) gets the question into the chat, field by field; answered there like ask_user's, cancelled unasked
   when nobody watches the run (`elicitation: false` turns it off).

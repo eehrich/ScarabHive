@@ -8,7 +8,9 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .archival_records import ARCHIVAL_COLLECTION, _message_text, _synchronized
+from agent_system.utils.synchronized import synchronized
+
+from .archival_records import ARCHIVAL_COLLECTION, _message_text
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +50,7 @@ class ArchivalBase:
         self._owns_vector_store = False
         self._vector_collection = ARCHIVAL_COLLECTION
         # Serializes connection access across event-loop + to_thread threads
-        # (see _synchronized). Reentrant for nested synchronized calls.
+        # (see synchronized). Reentrant for nested synchronized calls.
         self._lock = threading.RLock()
 
         self._init_db()
@@ -184,12 +186,12 @@ class ArchivalBase:
         closes the stores under it. Without this the next chunk would report a
         refused batch, and the log would blame the vector store.
 
-        Deliberately NOT ``@_synchronized``: it is read from the event loop, and
+        Deliberately NOT ``@synchronized``: it is read from the event loop, and
         this lock is held across seconds of another session's embedding.
         """
         return self._db is not None
 
-    @_synchronized
+    @synchronized
     def close(self) -> None:
         """Close database connections."""
         if self._db:

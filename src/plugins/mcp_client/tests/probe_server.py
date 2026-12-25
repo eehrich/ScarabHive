@@ -48,6 +48,15 @@ async def sleep(seconds: float) -> str:
     return "slept"
 
 
+@mcp.tool()
+async def block(seconds: float) -> str:
+    """Answers nothing else meanwhile, as a server does whose one thread is at work."""
+    import time
+
+    time.sleep(seconds)
+    return "done"
+
+
 # 1x1 red PNG, the smallest real image a tool can hand back. Base64 keeps
 # the source ASCII-clean -- an escaped bytes literal got mangled once.
 _TINY_PNG = _b64.b64decode(

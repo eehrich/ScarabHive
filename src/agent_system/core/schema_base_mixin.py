@@ -39,7 +39,7 @@ class SchemaBaseMixin:
             return self._schema_cache
         
         try:
-            from agent_system.plugins.schema_loader import load_schema_from_dir
+            from .schema_loader import load_schema_from_dir
             
             plugin_dir = self._get_plugin_directory()
             template_vars = self.get_template_vars()

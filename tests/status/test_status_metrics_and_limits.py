@@ -15,41 +15,21 @@ def _build_app_with_auth_disabled():
 def clean_status_env(monkeypatch):
     """Ensure status-related env vars are clean before each test."""
     # Remove any status auth env vars that might have been set
-    for var in ["AGENT_STATUS_REQUIRE_AUTH", "AGENT_STATUS_TOKEN", "AGENT_STATUS_MAX_RPS", "AGENT_STATUS_DEBOUNCE_MS"]:
+    for var in ["AGENT_STATUS_REQUIRE_AUTH", "AGENT_STATUS_TOKEN"]:
         monkeypatch.delenv(var, raising=False)
     yield
 
 
-async def test_status_metrics_rate_and_debounce(monkeypatch):
-    # Ensure no auth is required for this test
-    monkeypatch.delenv("AGENT_STATUS_REQUIRE_AUTH", raising=False)
-    monkeypatch.delenv("AGENT_STATUS_TOKEN", raising=False)
-    # Configure small rate limit & generous debounce window to trigger both
-    monkeypatch.setenv("AGENT_STATUS_MAX_RPS", "2")  # low to trigger rate suppression
-    monkeypatch.setenv("AGENT_STATUS_DEBOUNCE_MS", "5000")  # large window ensures duplicate suppression
+async def test_status_meta_counts_every_event():
+    """Every event is numbered and delivered, a repeated one too: the bus holds nothing back."""
     app = _build_app_with_auth_disabled()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
-        # First publish (accepted)
-        await publish_status("lim", "dup", phase=StatusPhase.PROGRESS)
-        # Duplicate within debounce window (suppressed by debounce)
-        await publish_status("lim", "dup", phase=StatusPhase.PROGRESS)
-        # Another distinct message (accepted, but counts toward rate)
-        await publish_status("lim", "another", phase=StatusPhase.PROGRESS)
-        # Exceed rate limit with additional distinct messages
-        await publish_status("lim", "third", phase=StatusPhase.PROGRESS)
-        await publish_status("lim", "fourth", phase=StatusPhase.PROGRESS)  # should be rate suppressed
-
-        meta = await client.get("/status/meta")
-        assert meta.status_code == 200
-        data = meta.json()
-
-        # Basic metrics check - the actual available metrics
-        assert "handlers_count" in data
-        assert "sequence_counter" in data
-        assert "handler_types" in data
-        
-        # Advanced metrics like publish_attempted, suppressed_debounce, etc. 
-        # are not implemented in the current status system
+        before = (await client.get("/status/meta")).json()
+        for message in ("same", "same", "other"):
+            await publish_status("lim", message, phase=StatusPhase.PROGRESS)
+        after = (await client.get("/status/meta")).json()
+    assert after["sequence_counter"] - before["sequence_counter"] == 3
+    assert after["handlers_count"] == len(after["handler_types"])
 
 
 async def test_status_meta_auth(monkeypatch):
@@ -60,4 +40,4 @@ async def test_status_meta_auth(monkeypatch):
         r_fail = await client.get("/status/meta")
         assert r_fail.status_code == 401
         r_ok = await client.get("/status/meta", headers={"X-Status-Token": "secret123"})
-        assert r_ok.status_code == 200
+        assert r_ok.status_code == 200

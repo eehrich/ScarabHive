@@ -55,7 +55,6 @@ Intended direction: downward only. What the code does:
 |---|---|---|
 | `core/` | `servers.agent.components.status_forwarding` | `core/run_questions.py` |
 | `core/` | `services.session_paths`, `auth.agent_access`, `auth.security` | `core/session_presence/` |
-| `core/` | `plugins.schema_loader` | `core/schema_base_mixin.py` |
 | `tools/` | `servers.agent.server.Agent` | `tools/schema_mixin.py` |
 | `plugins/` | `servers.agent.server.Agent` | `plugins/factory_utils.py` |
 | `utils/` | `llm.models`, `llm.capabilities`, `auth.database` (private `_db`) | `utils/multimodal_processor.py`, `utils/path_sandbox.py` |

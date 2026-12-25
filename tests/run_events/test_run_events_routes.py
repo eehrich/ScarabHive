@@ -3,6 +3,7 @@ asking for it, a person reads their own runs only, and the stream reads on where
 import asyncio
 import json
 import threading
+import time
 
 import httpx
 import pytest
@@ -86,6 +87,17 @@ async def read(iterator, count):
     return out
 
 
+def the_whole_run(client, run_id):
+    """The run's events once its end is among them: the end is kept after the run has answered, and a start waits for
+    neither longer than START_WAIT."""
+    for _ in range(1500):
+        events = client.get(f"/api/agent-runs/{run_id}/events").json()["events"]
+        if events[-1]["type"] not in ("run.started", "run.step"):
+            return events
+        time.sleep(0.02)
+    raise AssertionError(f"no end: {events}")
+
+
 def data_of(line):
     return json.loads(line.split("data: ", 1)[1])
 
@@ -94,11 +106,11 @@ def test_a_panel_run_says_it_started_and_how_it_ended(app, events):
     store, _ = events
     with TestClient(app) as client:
         started = client.post("/p/ai/analyse/run", json={}).json()
-        timeline = client.get(f"/api/agent-runs/{started['session_id']}/events").json()
+        timeline = the_whole_run(client, started["session_id"])
         runs = client.get("/api/agent-runs").json()["runs"]
-    assert [e["type"] for e in timeline["events"]] == ["run.started", "run.done"]
-    assert timeline["events"][0]["agent"] == "code_analyst" and timeline["events"][0]["source"] == "code_audit"
-    assert timeline["events"][-1]["payload"] == {"summary": "4 attack vectors"}
+    assert [e["type"] for e in timeline] == ["run.started", "run.done"]
+    assert timeline[0]["agent"] == "code_analyst" and timeline[0]["source"] == "code_audit"
+    assert timeline[-1]["payload"] == {"summary": "4 attack vectors"}
     assert [(r["run_id"], r["state"]) for r in runs] == [(started["session_id"], "done")]
 
 
@@ -224,8 +236,7 @@ def test_a_review_task_from_the_panel_ends_waiting_for_its_person(tmp_path, monk
 
     with TestClient(review_app) as client:
         started = client.post("/p/ai/assess/run", json={}, headers={"Accept-Language": "de"}).json()
-        timeline = client.get(f"/api/agent-runs/{started['session_id']}/events").json()
-    last = timeline["events"][-1]
+        last = the_whole_run(client, started["session_id"])[-1]
     assert (last["type"], last["needs_you"], last["payload"]["check_in"]) == ("run.review_ready", True, "Assess the issues")
     assert sent[0]["request_id"] == f"panel-{started['session_id']}-1"
     # the person checks it without reading code: the agent is asked for three parts in plain words, in German here
@@ -252,7 +263,11 @@ def test_a_task_a_person_does_not_check_asks_for_no_parts(tmp_path, monkeypatch,
         return {"status": "success"}
 
     with TestClient(plain) as client:
-        client.post("/p/ai/analyse/run", json={}, headers={"Accept-Language": "de"})
+        started = client.post("/p/ai/analyse/run", json={}, headers={"Accept-Language": "de"}).json()
+        for _ in range(1500):
+            if started["session_id"] not in agent_tasks._LIVE:
+                break
+            time.sleep(0.02)
     assert len(sent) == 1 and "### Changed" not in sent[0]["task"]
 
 

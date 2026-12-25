@@ -1005,29 +1005,12 @@
       "type": "object"
     },
     "ExternalServerCacheConfig": {
-      "description": "The mcp_client plugin's cache of the servers' tool lists.",
+      "description": "How long the mcp_client plugin keeps the servers' tool lists.",
       "properties": {
-        "enabled": {
-          "default": true,
-          "title": "Enabled",
-          "type": "boolean"
-        },
         "tool_list_ttl": {
           "default": 30.0,
           "title": "Tool List Ttl",
           "type": "number"
-        },
-        "max_size": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Max Size"
         }
       },
       "title": "ExternalServerCacheConfig",

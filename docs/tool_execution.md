@@ -110,7 +110,7 @@ async def build_tool_schemas(available_tools: List[str]) -> tuple[List[Dict], Di
 
 ### 3. Tool Filtering
 
-Tools are filtered via `agent_config.tools.allowed` and `agent_config.tools.blocked`, in two stages (`servers/agent/tool_schema_builder.py`): during discovery `server_matches_patterns` selects the servers or external dotted tools; after expansion into individual tools the tool filter decides; `blocked` is then applied to the individual tools. Patterns: `*`, `server/*`, `server/tool`, exact name, `ext.*` for external servers, otherwise fnmatch globs. An empty `allowed` list means: nothing allowed. An `allowed` pattern that matches no tool (a typo, a tool named without its instance prefix -- `tally/count` for `tally/tally_count` -- or a server that is not enabled) is logged once per agent and pattern when the agent's tools are first built: a warning with the likely meant name, or an INFO line if its servers are configured but disabled; a pattern for an enabled external MCP server is not judged (it may connect only on demand).
+Tools are filtered via `agent_config.tools.allowed` and `agent_config.tools.blocked`, in two stages (`servers/agent/tool_schema_builder.py`): during discovery `server_matches_patterns` selects the servers or external dotted tools; after expansion into individual tools the tool filter decides; `blocked` is then applied to the individual tools. Patterns: `*`, `server/*`, `server/tool`, the tool's name alone (`terminal_execute`), `ext.*` for external servers, otherwise fnmatch globs. An empty `allowed` list means: nothing allowed. An `allowed` pattern that matches no tool (a typo, a tool named without its instance prefix -- `tally/count` for `tally/tally_count` -- or a server that is not enabled) is logged once per agent and pattern when the agent's tools are first built: a warning with the likely meant name, or an INFO line if its servers are configured but disabled; a pattern for an enabled external MCP server is not judged (it may connect only on demand). A `blocked` pattern about one of the agent's servers that matches none of its tools there is a warning too: the tool it means stays open.
 
 Capitals count in every pattern: in both lists, in a tool scope, a tool binding and an approval rule. One that would match a tool if they did not (`Terminal/*`) is logged once as a warning, with the tool it probably means.
 
@@ -133,18 +133,7 @@ plugins:
 
 ### 4. Custom Tool Descriptions
 
-Server instances can override the descriptions of their own tools. `self_tool_descriptions` is set on the server entry (not in `agent_config`) and is applied in `ToolServer._apply_custom_tool_descriptions` (`tools/base.py`); entries for non-existent tools are skipped with a warning.
-
-```python
-def _apply_custom_tool_descriptions(self, tools_schema: List[dict]) -> None:
-    """Apply custom self tool descriptions from tool server configuration."""
-    self_tool_descriptions = getattr(self.server_config, 'self_tool_descriptions', None)
-    if not self_tool_descriptions:
-        return
-    for tool_name, new_desc in self_tool_descriptions.items():
-        # unknown tool_name -> logger.warning, skip
-        ...  # tool_schema["function"]["description"] = new_desc
-```
+A server instance can override the descriptions of its own tools: `self_tool_descriptions` on the server entry (not in `agent_config`), tool name -> text. It holds wherever the tools are listed (`ToolServer._with_own_descriptions` in `tools/base.py`); an entry that names none of the server's tools is skipped with a warning.
 
 #### Example
 ```yaml
@@ -253,8 +242,8 @@ parameters with an empty or null value; that asks for nothing and gets the bound
 matches does not run, because nothing can be put into its call. A parameter a server takes only from bindings
 (`bound_only:`) is described in [Plugin Authoring](plugin_authoring.md#parameters-only-a-runs-caller-sets).
 
-- **Patterns** are the allowlist's (`server/tool`, `server/*`, a wildcard on the full path or the bare name), and the
-  bare tool name besides.
+- **Patterns** are the allowlist's (`server/tool`, `tool`, `server/*`, a wildcard on the full path or the bare
+  name).
 - **What the model sees** stays the same: schemas are shared by every session of an agent, for the prompt cache. A
   refused call is answered with the scope or the bound value named, so the model can do it right.
 - **They hold every call of the run**, whichever way it comes: the model's tool step, `dispatch_tool_call` (scripts,

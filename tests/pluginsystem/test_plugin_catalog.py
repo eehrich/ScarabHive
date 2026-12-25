@@ -108,6 +108,32 @@ def test_config_inheritance_imports_no_plugin():
     assert int(out.split("servers ")[1].split()[0]) > 100, out
 
 
+def test_the_conftest_of_a_plugin_directory_costs_no_discovery(tmp_path, monkeypatch):
+    probe = tmp_path / "plugins" / "conftest_probe"
+    probe.mkdir(parents=True)
+    (probe / "plugin.toml").write_text('[plugin]\nname = "conftest_probe"\n', encoding="utf-8")
+    (probe / "plugin.py").write_text("PLUGIN_FACTORY = dict\n", encoding="utf-8")
+    (tmp_path / "plugins" / "conftest.py").write_text("raise RuntimeError('run')\n", encoding="utf-8")
+    asked = []
+    monkeypatch.setattr("agent_system.plugins.discovery.discover_all_plugins", lambda **kw: asked.append(kw) or {})
+
+    assert PluginCatalog([tmp_path / "plugins"]).types() == {"conftest_probe"} and not asked
+
+    (tmp_path / "plugins" / "single.py").write_text("PLUGIN_FACTORY = dict\n", encoding="utf-8")
+    PluginCatalog([tmp_path / "plugins"]).types()
+    assert asked, "fixture: a single-file plugin no longer asks the discovery"
+
+
+def test_the_manifest_of_a_type_two_directories_have_is_the_loaded_plugin_s(tmp_path):
+    for root in ("one", "two"):
+        probe = tmp_path / root / "twice_probe"
+        probe.mkdir(parents=True)
+        (probe / "plugin.toml").write_text(f'[plugin]\ndescription = "{root}"\n', encoding="utf-8")
+        (probe / "plugin.py").write_text("PLUGIN_FACTORY = dict\n", encoding="utf-8")
+
+    assert PluginCatalog([tmp_path / "one", tmp_path / "two"]).manifest("twice_probe") == {"description": "one"}
+
+
 def test_a_form_the_catalog_cannot_name_falls_back_to_discovery(tmp_path):
     """A legacy directory without a manifest: its name is only known after the
     module ran, so the catalog must not simply drop it."""

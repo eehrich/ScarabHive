@@ -814,13 +814,12 @@ class TestPool:
             await pool.close_all()
 
     @pytest.mark.asyncio
-    async def test_a_partial_tool_listing_is_not_cached(self):
-        """A server that times out must not be frozen out of the catalogue.
-
-        The listing skipped a failing server and cached the result, so one slow
-        answer removed a healthy server from every agent's tool list for a
-        whole TTL -- an hour with the shipped config.
+    async def test_a_partial_tool_listing_is_kept_only_briefly(self, monkeypatch):
+        """A server that times out must not be frozen out of the catalogue for a whole TTL -- an hour with the
+        shipped config -- and one that is broken must not be asked once per tool an agent is offered.
         """
+        from plugins.mcp_client import manager
+
         pool = ExternalServerPool(timeout=30.0, cache_ttl=3600.0)
         pool.configure({"probe": make_config()})
         await pool.connect("probe")
@@ -830,21 +829,37 @@ class TestPool:
 
             connection = pool.get("probe")
             original = connection.list_tools
+            asked = []
 
             async def failing():
+                asked.append(True)
                 raise RuntimeError("timed out")
 
             connection.list_tools = failing
-            pool.invalidate_cache()
-            partial = await pool.list_tools_by_server()
+            partial = await pool.list_tools_by_server(force_refresh=True)
             # The previous knowledge is kept ...
             assert partial["probe"] == good["probe"]
 
-            # ... and the gap is NOT cached: once the server answers again the
-            # very next call sees it, rather than waiting out the TTL.
-            connection.list_tools = original
+            # ... the server is left alone for a moment ...
+            await pool.list_tools_by_server()
+            assert len(asked) == 1
+
+            # ... and asked again soon after, not when the TTL is over.
+            answered = []
+
+            async def answering():
+                answered.append(True)
+                return await original()
+
+            connection.list_tools = answering
+            later = time.monotonic() + manager.LISTING_RETRY_S + 1
+            # The name in the module, not the clock itself: the event loop reads that one.
+            monkeypatch.setattr(manager, "time", types.SimpleNamespace(monotonic=lambda: later))
             assert (await pool.list_tools_by_server())["probe"] == good["probe"]
-            assert pool._tools_cache is not None
+            await asyncio.wait(set(pool._askings))
+            assert answered == [True]
+            assert (await pool.list_tools_by_server())["probe"] == good["probe"]
+            assert not pool._askings and answered == [True]     # it answered: kept for the TTL
         finally:
             await pool.close_all()
 
@@ -888,7 +903,7 @@ class TestPool:
             assert "closed the connection" in str(died.value), died.value
             listing = await pool.list_tools_by_server()
             assert "probe" in listing, "a dead server's tools stay listed"
-            assert await pool.list_tools_by_server() is listing, "and the listing is cached"
+            assert not pool._askings, "and nobody asks it"
             # at once: a call queued while the worker still ends waited the full timeout
             assert await asyncio.wait_for(pool.call_tool("probe", "echo", {"text": "wieder da"}), 10) == "wieder da"
         finally:
@@ -1134,15 +1149,22 @@ class TestPool:
             await pool.close_all()
 
     @pytest.mark.asyncio
-    async def test_tool_list_is_cached_until_invalidated(self):
+    async def test_a_tool_list_is_kept_until_somebody_wants_it_asked_again(self):
         pool = ExternalServerPool(timeout=30.0, cache_ttl=300.0)
         pool.configure({"probe": make_config()})
         await pool.connect("probe")
         try:
             first = await pool.list_tools_by_server()
-            assert await pool.list_tools_by_server() is first  # served from cache
-            pool.invalidate_cache()
-            assert await pool.list_tools_by_server() is not first
+            connection = pool.get("probe")
+            original, asked = connection.list_tools, []
+
+            async def counted():
+                asked.append(True)
+                return await original()
+
+            connection.list_tools = counted
+            assert await pool.list_tools_by_server() == first and not pool._askings and not asked
+            assert await pool.list_tools_by_server(force_refresh=True) == first and asked == [True]
         finally:
             await pool.close_all()
 
@@ -1336,10 +1358,8 @@ class TestOnDemand:
 
     @pytest.mark.asyncio
     async def test_a_connect_during_a_listing_is_not_frozen_out(self):
-        """Run B lists the catalogue while run A connects an on_demand server.
-        B's stale listing lands in the integration's cache AFTER A's
-        invalidation; that cache has no TTL, so A's tools stayed invisible
-        until a restart -- and A's next run saw nothing to connect."""
+        """Run B lists the catalogue while run A connects an on_demand server: B's stale listing must not be what
+        the next one gets."""
         from agent_system.config.models import AgentSystemConfig
         from agent_system.plugins import capabilities
         from agent_system.tools.integration import ToolServerIntegration
@@ -1362,6 +1382,36 @@ class TestOnDemand:
             assert "lazy" not in first["external_servers"], "fixture: the race did not happen"
             plugin.list_external_tools = real_listing
             assert "lazy" in (await integration.list_all_tools())["external_servers"]
+        finally:
+            await plugin.stop_plugin()
+            capabilities.reset()
+
+    @pytest.mark.asyncio
+    async def test_the_integration_keeps_no_listing_of_its_own(self):
+        """What the client plugin knows by now is what the next agent gets -- also after a listing that raised, and
+        whatever a reader did to the answer before."""
+        from agent_system.config.models import AgentSystemConfig
+        from agent_system.plugins import capabilities
+        from agent_system.tools.integration import ToolServerIntegration
+
+        capabilities.reset()
+        plugin = self.plugin_with({"eager": {}})
+        capabilities.register_provider(capabilities.EXTERNAL_TOOLS, plugin)
+        integration = ToolServerIntegration(config=AgentSystemConfig())
+        real_listing = plugin.list_external_tools
+
+        async def raising(**kwargs):
+            raise RuntimeError("no answer")
+
+        try:
+            await plugin.start_plugin()
+            plugin.list_external_tools = raising
+            assert (await integration.list_all_tools())["external_servers"] == {}
+            plugin.list_external_tools = real_listing
+            listed = (await integration.list_all_tools())["external_servers"]
+            assert listed["eager"]
+            listed["eager"].clear()
+            assert (await integration.list_all_tools())["external_servers"]["eager"]
         finally:
             await plugin.stop_plugin()
             capabilities.reset()

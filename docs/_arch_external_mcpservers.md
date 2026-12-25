@@ -281,28 +281,6 @@ One `ServerConnection` (`connection.py`) owns each session inside a single
 task, because the SDK's transports are anyio cancel scopes that must be exited
 by the task that entered them. See the plugin's README for that reasoning.
 
-#### 4.2.3 ToolCache
-
-**File:** `src/agent_system/tools/tool_cache.py`
-
-**Responsibilities:**
-- Cache the aggregated tool list (`ToolServerIntegration.list_all_tools()`)
-- Config-hash-based invalidation (no TTL)
-- Memory management (max size)
-
-**Key Methods:**
-```python
-class ToolCache:
-    async def get(self, key: str, config_hash: str) -> Optional[Any]:
-        """Get cached value (None if the config hash changed)"""
-    
-    async def set(self, key: str, value: Any, config_hash: str) -> None:
-        """Cache value under the current config hash"""
-    
-    async def invalidate(self, key: Optional[str] = None) -> None:
-        """Invalidate one key, or the entire cache"""
-```
-
 ## 5. Connection Management
 
 ### 5.1 Connection Lifecycle
@@ -390,11 +368,7 @@ async def connect_all(self) -> Dict[str, Optional[str]]:
 **Aggregated Tool List:**
 ```python
 async def list_all_tools(self) -> Dict[str, Dict[str, List[Any]]]:
-    """Get tools from all sources, cached under the config hash"""
-    cached = await self._tool_cache.get("all_tools", config_hash)
-    if cached is not None:
-        return cached
-
+    """Get tools from all sources"""
     result = {"plugins": {}, "external_servers": {}}
 
     # 1. Internal plugins: name, description, input_schema per tool
@@ -408,7 +382,6 @@ async def list_all_tools(self) -> Dict[str, Dict[str, List[Any]]]:
         except Exception as e:
             logger.warning(f"Could not list external tools: {e}")
 
-    await self._tool_cache.set("all_tools", result, config_hash)
     return result
 ```
 
@@ -434,17 +407,14 @@ async def call_tool(self, server_name: str, tool_name: str, arguments: dict, ser
 
 | Item | Cache Location | TTL | Invalidation |
 |------|----------------|-----|--------------|
-| **Tool Lists** | `ExternalServerPool` (mcp_client) | `cache.tool_list_ttl` (3600s in the shipped config) | Manual, TTL, config change |
-| **Aggregated List** | `ToolCache` | none | Manual, config hash |
+| **Tool Lists** | `ExternalServerPool` (mcp_client) | `cache.tool_list_ttl` (3600s in the shipped config); 30s for a server that did not answer | TTL, connect and `list_changed`: asked in the background, the known list is served meanwhile. `force_refresh` waits |
 | **Tool Results** | Not cached | N/A | N/A |
 
 **Configuration in `external_servers:` section:**
 ```yaml
 external_servers:
   cache:
-    enabled: true
     tool_list_ttl: 3600.0  # 1 hour
-    max_size: null         # Unlimited
 ```
 
 ---
@@ -609,14 +579,14 @@ ToolServerIntegration.list_all_tools()
     │
     ├─► External MCP Servers
     │   │
-    │   ├─► Check pool tool-list cache
+    │   ├─► What the pool knows of each server
     │   │   │
-    │   │   ├─► Cache HIT → Return cached
-    │   │   ├─► Cache MISS → Query server
+    │   │   ├─► Known → Return it; if it is old, ask in the background
+    │   │   ├─► Never answered yet → Wait for the first answer (10s at most)
     │   │       │
     │   │       ├─► tools/list (SDK session)
     │   │       ├─► Parse response
-    │   │       ├─► Cache results (TTL=tool_list_ttl)
+    │   │       ├─► Keep it (TTL=tool_list_ttl)
     │   │       │
     │   │       ▼
     │   │   External Tools

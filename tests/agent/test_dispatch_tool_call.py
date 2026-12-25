@@ -19,6 +19,7 @@ import pytest
 
 from agent_system.config.models import AgentConfig, ToolConfig
 from agent_system.core.request_context import current_tool_bindings, current_tool_scope
+from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from agent_system.servers.agent.server import Agent
 from agent_system.servers.agent.tool_discovery import ToolDiscoveryService
 from agent_system.servers.agent.tool_schema_builder import (
@@ -33,6 +34,7 @@ from agent_system.servers.agent.components.tool_execution import (
 from agent_system.tools.base import ToolDef
 from agent_system.tools.base import ToolServerRegistry
 from test_agent_blocked_tools import _agent as real_agent, _Model
+from agent_system.tools.schema_based import SchemaBasedToolServer
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +47,8 @@ MATCH_MATRIX = [
     ("app_json_manage_json", "app_json", ["app_json"], True),
     ("app_json_manage_json", "app_json", ["app_json/app_json_manage_json"], True),
     ("app_json_manage_json", "app_json", ["other/*"], False),
-    ("app_json_manage_json", "app_json", ["app_json_manage_json"], False),  # no slash = server-level
+    ("app_json_manage_json", "app_json", ["app_json_manage_json"], True),  # the name the model calls
+    ("app_json_manage_json", "app_json", ["app_json_manage"], False),
     ("debate_forum_post_message", "debate_forum", ["debate_forum/*"], True),
     ("doc_graph_batch_link", "doc_graph", ["*batch*"], True),
     ("doc_graph_batch_link", "doc_graph", ["doc_graph/doc_graph_*"], True),
@@ -295,6 +298,36 @@ class TestDispatchToolCall:
         assert params.get("_agent_name") != "boss"   # real agent re-injected
         assert params["_agent"] is agent
         assert params["operation"] == "merge"        # real args survive
+
+
+class Vault(SchemaBasedToolServer):
+    """A server with one tool, and with public methods that are none."""
+
+    ran: tuple = ()
+
+    def get_tools(self):
+        return [{"type": "function", "function": {"name": "vault_open", "description": "Open", "parameters": {}}}]
+
+    async def open(self, params):
+        self.ran += ("open",)
+        return {"status": "success"}
+
+    async def reload_config(self, params):
+        self.ran += ("reload_config",)
+
+    async def execute(self, params):
+        self.ran += ("execute",)
+
+
+@pytest.mark.parametrize("name", ["vault_reload_config", "vault_execute", "vault"])
+async def test_a_public_method_that_is_no_declared_tool_does_not_run(name):
+    """``vault/*`` admits every name on the server: the server itself knows which of them is a tool."""
+    vault = Vault("vault", AgentSystemConfig(), ToolServerConfig())
+    agent = make_agent({"vault": vault}, allowed=["vault/*"], blocked=["vault/vault_execute"])
+    with pytest.raises((ValueError, ToolDispatchError)):
+        await agent.dispatch_tool_call(name, {"x": 1})
+    assert vault.ran == ()
+    assert await agent.dispatch_tool_call("vault_open", {}) == {"status": "success"} and vault.ran == ("open",)
 
 
 class TestInjectRuntimeParams:

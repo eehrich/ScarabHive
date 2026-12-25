@@ -31,9 +31,9 @@ def scope_pattern_problem(agent: str, pattern: str, config: Any) -> Optional[str
     tools = getattr(getattr(config, "agent_config", None), "tools", None)
     allowed = [str(entry) for entry in getattr(tools, "allowed", None) or []]
     servers = [entry.partition("/")[0] if "/" in entry else entry for entry in allowed]
-    # a wildcard without a slash matches bare tool names (tool_matches_patterns): any server's tools may pass it
-    any_server = any("/" not in entry and "*" in entry for entry in allowed)
-    if not any_server and not any(fnmatch.fnmatchcase(server_part, entry) or fnmatch.fnmatchcase(entry, server_part)
+    # without a slash an entry names tools too (tool_matches_patterns): a wildcard any server's, a name its own server's
+    by_tool = any("/" not in entry and ("*" in entry or entry.startswith(f"{server_part}_")) for entry in allowed)
+    if not by_tool and not any(fnmatch.fnmatchcase(server_part, entry) or fnmatch.fnmatchcase(entry, server_part)
                                   for entry in servers):
         return (f"tools: {pattern!r} matches no tool {agent} may call -- its allowlist reaches no server "
                 f"{server_part!r} ({', '.join(allowed) or 'nothing allowed'})")

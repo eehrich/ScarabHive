@@ -261,8 +261,7 @@ class Agent(ToolServer):
 - Connection health monitoring
 
 **Key Components:**
-- External MCP connections live in the `mcp_client` plugin
-- `ToolCache` - Tool list caching
+- External MCP connections and their tool lists live in the `mcp_client` plugin
 
 #### 4.2.6 Hook System (`hooks/`)
 

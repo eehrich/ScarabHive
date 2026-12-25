@@ -5,8 +5,8 @@ The package holds two layers that only look like one:
 * the **plugin base** -- ``base``, ``status``, ``schema_mixin``,
   ``schema_based``, ``hook_tool_server`` -- which every plugin is written
   against, and
-* the **integration layer** -- ``tool_cache``, ``integration`` -- which
-  bootstraps plugins and finds whoever federates external tools.
+* the **integration layer** -- ``integration`` -- which bootstraps plugins and
+  finds whoever federates external tools.
 
 The upper layer may know the base. The base must never know the upper layer.
 That independence is what allowed the external MCP client to move out into the
@@ -39,7 +39,6 @@ PLUGIN_BASE_MODULES = [
 #: The integration layer. None of it may be dragged in by the modules above.
 PROTOCOL_CLIENT_MODULES = {
     "agent_system.tools.integration",
-    "agent_system.tools.tool_cache",
 }
 
 
@@ -85,7 +84,7 @@ def test_package_init_stays_lazy():
     submodules = sorted(m for m in loaded if m.startswith("agent_system.tools."))
     assert not submodules, (
         f"agent_system.tools imported submodules eagerly: {submodules}. "
-        "Re-exports belong in _LAZY_EXPORTS, not in a top-level import."
+        "Re-exports belong in lazy_exports(...), not in a top-level import."
     )
 
 
@@ -124,7 +123,7 @@ def test_lazy_exports_all_resolve():
     """Every name in __all__ must actually be reachable.
 
     A lazy re-export fails at ATTRIBUTE ACCESS, not at import, so a typo in
-    _LAZY_EXPORTS would otherwise surface only when some caller happens to
+    lazy_exports() would otherwise surface only when some caller happens to
     touch that one name.
     """
     import agent_system.tools as pkg

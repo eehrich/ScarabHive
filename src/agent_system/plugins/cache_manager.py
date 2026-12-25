@@ -1,7 +1,5 @@
-"""
-Cache management utility for AgentSystem plugins.
+"""The command line for the plugins' file caches (``cache.py``).
 
-Usage:
     python -m agent_system.plugins.cache_manager --help
     python -m agent_system.plugins.cache_manager info
     python -m agent_system.plugins.cache_manager clean --plugin web_scraper
@@ -10,30 +8,19 @@ Usage:
 import argparse
 import asyncio
 import sys
-from pathlib import Path
 from typing import Optional
 from agent_system.plugins.cache import PluginCache, default_cache_root
 
 
-def find_cache_root() -> Path:
-    """The cache root PluginCache actually writes to (<project>/data/cache).
-
-    Used to re-derive the path independently (as <project>/.cache from cwd),
-    which never matched the real cache -- every command reported "no cache".
-    """
-    return default_cache_root()
-
-
 async def show_cache_info(plugin_name: Optional[str] = None):
     """Show cache information for all plugins or a specific plugin."""
-    cache_root = find_cache_root()
+    cache_root = default_cache_root()
     
     if not cache_root.exists():
         print("No cache directory found.")
         return
     
     if plugin_name:
-        # Show info for specific plugin
         if not (cache_root / plugin_name).exists():
             print(f"No cache found for plugin: {plugin_name}")
             return
@@ -42,7 +29,6 @@ async def show_cache_info(plugin_name: Optional[str] = None):
         info = cache.get_cache_info()
         print_cache_info(info)
     else:
-        # Show info for all plugins
         total_files = 0
         total_size = 0
         
@@ -69,16 +55,12 @@ def print_cache_info(info: dict, indent: str = ""):
           f"{info.get('valid_files', 0)} valid, "
           f"{info.get('expired_files', 0)} expired")
     print(f"{indent}Size: {info.get('total_size_mb', 0):.2f} MB")
-    print(f"{indent}TTL: {info.get('default_ttl', 0)} seconds")
     print(f"{indent}Path: {info.get('cache_dir', 'Unknown')}")
-    
-    if 'error' in info:
-        print(f"{indent}Error: {info['error']}")
 
 
 async def cleanup_cache(plugin_name: str):
     """Clean up expired entries for a specific plugin."""
-    cache_root = find_cache_root()
+    cache_root = default_cache_root()
     
     if not (cache_root / plugin_name).exists():
         print(f"No cache found for plugin: {plugin_name}")
@@ -92,14 +74,13 @@ async def cleanup_cache(plugin_name: str):
 
 async def clear_cache(plugin_name: Optional[str] = None, all_plugins: bool = False):
     """Clear cache for a specific plugin or all plugins."""
-    cache_root = find_cache_root()
+    cache_root = default_cache_root()
     
     if not cache_root.exists():
         print("No cache directory found.")
         return
     
     if all_plugins:
-        # Clear all plugin caches
         total_deleted = 0
         
         for plugin_dir in cache_root.iterdir():
@@ -112,7 +93,6 @@ async def clear_cache(plugin_name: Optional[str] = None, all_plugins: bool = Fal
         print(f"\nTotal: Cleared {total_deleted} cache files")
         
     elif plugin_name:
-        # Clear specific plugin cache
         if not (cache_root / plugin_name).exists():
             print(f"No cache found for plugin: {plugin_name}")
             return
@@ -126,7 +106,7 @@ async def clear_cache(plugin_name: Optional[str] = None, all_plugins: bool = Fal
 
 
 def main():
-    """Main CLI entry point."""
+    """Do what the command line asks for; exit code 1 when that failed or was interrupted."""
     parser = argparse.ArgumentParser(
         description="AgentSystem Plugin Cache Manager",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -142,15 +122,12 @@ Examples:
     
     subparsers = parser.add_subparsers(dest='command', help='Available commands')
     
-    # Info command
     info_parser = subparsers.add_parser('info', help='Show cache information')
     info_parser.add_argument('--plugin', help='Show info for specific plugin')
     
-    # Clean command
     clean_parser = subparsers.add_parser('clean', help='Clean expired cache entries')
     clean_parser.add_argument('--plugin', required=True, help='Plugin name to clean')
     
-    # Clear command
     clear_parser = subparsers.add_parser('clear', help='Clear cache entries')
     clear_group = clear_parser.add_mutually_exclusive_group(required=True)
     clear_group.add_argument('--plugin', help='Plugin name to clear')
@@ -162,7 +139,6 @@ Examples:
         parser.print_help()
         return
     
-    # Run appropriate command
     try:
         if args.command == 'info':
             asyncio.run(show_cache_info(args.plugin))
@@ -181,4 +157,4 @@ Examples:
 
 
 if __name__ == "__main__":
-    main()
+    main()

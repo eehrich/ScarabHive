@@ -168,7 +168,7 @@ def test_the_matcher_tells_a_renamed_prefix_from_a_parameter():
     """
     assert not _matches("/mcp/status", "/tools/status")
     assert not _matches("/tools/status", "/tools")           # deeper than the route
-    assert not _matches("/tools/cache/statistics", "/tools/cache/invalidate")
+    assert not _matches("/tools/servers/statistics", "/tools/servers/reload")
     assert _matches("/tools/status", "/tools/status")
     assert _matches("/api/sessions/", "/api/sessions/{session_id}")   # interpolated id
     assert _matches("/tools/status", "/tools/status/{name}")          # literal stops early

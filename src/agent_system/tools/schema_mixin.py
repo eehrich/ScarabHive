@@ -1,24 +1,15 @@
-"""Schema-based Tool Mixin for tool servers and agents with tool support.
+"""The tools of a server from its plugin's ``schema.yaml``: shared by SchemaBasedToolServer and SchemaBasedAgent.
 
-This mixin extends SchemaBaseMixin to add tool-specific functionality:
-- Tool loading from schema.yaml
-- Generic tool dispatcher (routes calls to methods automatically)
-- Tool validation and error handling
-
-For non-tool components (hooks, web UI), use SchemaBasedHookMixin or SchemaBasedWebMixin.
+Hooks and web pages that read a schema too are ``hooks.schema_based`` and ``plugins.web_base``.
 """
 from __future__ import annotations
 
-import inspect
 import logging
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 from agent_system.core.schema_base_mixin import SchemaBaseMixin
 
 from .base import strip_server_prefix
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
@@ -35,57 +26,35 @@ def server_declaration(server: Any, name: str) -> Any:
 
 
 class SchemaBasedToolMixin(SchemaBaseMixin):
-    """Mixin providing schema-based tool loading and dispatching.
+    """Gives a ToolServer its tools from ``schema.yaml`` and the names of the methods that run them.
 
-    This mixin can be used by any ToolServer subclass to add automatic
-    schema.yaml loading and generic tool dispatching.
+    Named before ToolServer in the bases, or its ``_get_method_name`` is not the one that counts::
 
-    Classes using this mixin should:
-    1. Call super().__init__() to initialize caches
-    2. Optionally override get_template_vars() for custom template variables
-    3. Optionally override _get_method_name() for custom tool → method routing
-    4. Implement methods matching their tool names
-
-    Example:
-        class MyServer(ToolServer, SchemaBasedToolMixin):
+        class MyServer(SchemaBasedToolMixin, ToolServer):
             def __init__(self, ...):
                 super().__init__(...)
                 self._init_schema_mixin()
 
-            async def my_tool(self, params: dict) -> Any:
-                # Tool implementation
-                pass
+    A subclass may override ``get_template_vars`` (what the schema template sees) and ``_get_method_name``.
     """
 
-    # Type hints for attributes that will be provided by ToolServer
-    name: str
+    name: str  # from ToolServer
 
     def _init_schema_mixin(self) -> None:
-        """Initialize schema mixin caches.
-
-        Must be called in __init__ of classes using this mixin.
-        """
-        self._init_schema_base()  # Initialize base schema cache
+        """Set the caches up; to be called in ``__init__``."""
+        self._init_schema_base()
         self._tools_cache: list[dict[str, Any]] | None = None
 
     def get_tools(self) -> list[dict[str, Any]]:
-        """Load tools from the plugin's schema.yaml file.
+        """The ``tools:`` of the plugin's schema.yaml, in OpenAI function format; cached.
 
-        This method automatically loads and parses the schema.yaml file
-        from the plugin's directory.
-
-        Returns:
-            List of tool definitions in OpenAI function format.
-
-        Raises:
-            RuntimeError: If schema is missing, invalid, or doesn't use multi-tool format.
+        RuntimeError when the schema is missing or broken, has no ``tools`` list, or an entry has no name.
         """
         if self._tools_cache is not None:
             return self._tools_cache
 
         schema_data = self._load_schema()
 
-        # Only support multi-tool format
         if 'tools' not in schema_data:
             raise RuntimeError(
                 f"{self.name} plugin schema must contain 'tools' array. "
@@ -106,21 +75,24 @@ class SchemaBasedToolMixin(SchemaBaseMixin):
         # refused. Copies: the loaded schema itself stays as it was read.
         # `untrusted_output: true`: the tool's result is content from outside (a web page, a file, command
         # output) -- the model's copy says so (servers/agent/components/data_notice.py).
-        self._status_query_tools = {}
+        status_query: dict[str, frozenset[str]] = {}
         untrusted: set[str] = set()
-        for tool in tools:
-            declared = tool.get("status_query") if isinstance(tool, dict) else None
+        for position, tool in enumerate(tools, 1):
+            function = tool.get("function") if isinstance(tool, dict) else None
+            name = function.get("name") if isinstance(function, dict) else None
+            if not name:
+                raise RuntimeError(f"{self.name} plugin schema: tool {position} has no function.name")
+            declared = tool.get("status_query")
             if declared:
                 ignore = declared.get("ignore") if isinstance(declared, dict) else None
-                self._status_query_tools[str((tool.get("function") or {}).get("name"))] = frozenset(
-                    str(key) for key in (ignore if isinstance(ignore, list) else ()))
-            if isinstance(tool, dict) and tool.get("untrusted_output") is True:
-                untrusted.add(str((tool.get("function") or {}).get("name")))
+                status_query[name] = frozenset(str(key) for key in (ignore if isinstance(ignore, list) else ()))
+            if tool.get("untrusted_output") is True:
+                untrusted.add(name)
+        self._status_query_tools = status_query
         self._untrusted_output_tools = frozenset(untrusted)
-        tools = [{k: v for k, v in tool.items() if k not in ("status_query", "untrusted_output")}
-                 if isinstance(tool, dict) else tool for tool in tools]
-        self._tools_cache = tools
-        return tools
+        self._tools_cache = self._with_own_descriptions(
+            [{k: v for k, v in tool.items() if k not in ("status_query", "untrusted_output")} for tool in tools])
+        return self._tools_cache
 
     @property
     def bound_only_parameters(self) -> frozenset[str]:
@@ -146,140 +118,14 @@ class SchemaBasedToolMixin(SchemaBaseMixin):
         return getattr(self, "_untrusted_output_tools", frozenset())
 
     def clear_schema_cache(self) -> None:
-        """Clear the cached schema and tools data.
-
-        This forces the schema to be reloaded on the next access.
-        Useful for development and testing.
-        """
-        super().clear_schema_cache()  # Clear base schema cache
+        """Read the schema again at the next access."""
+        super().clear_schema_cache()
         self._tools_cache = None
         logger.debug(f"Cleared tools cache for {self.name}")
 
     def _get_method_name(self, tool_name: str) -> str:
-        """Convert tool name to method name with optional prefix stripping.
-
-        This method handles multiple tool naming patterns:
-
-        1. **Prefixed tools**: "server_name_method" → "method"
-           Example: "cognitive_stack_push" → "push"
-
-        2. **Exact match**: "server_name" → "execute" (default handler)
-           Example: "cognitive_stack" → "execute"
-           This allows single-tool servers where tool name = server name
-
-        3. **Unprefixed**: "method" → "method"
-           Example: "search" → "search"
-
-        Override this method in subclasses for more complex routing logic.
-
-        Args:
-            tool_name: The tool name from the tool call
-
-        Returns:
-            The method name to call on self
-        """
-        # Special case: If tool name exactly matches server name (e.g., "cognitive_stack"),
-        # route to default "execute" method. This supports single-tool servers where
-        # the tool name is just "{{ name }}" in schema.yaml
+        """The method that runs *tool_name* on a server called ``files``: ``files_read`` -> ``read``, ``read`` ->
+        ``read``, and ``files``, the one tool of a server named like it, -> ``execute``."""
         if tool_name == self.name:
             return "execute"
-
-        # Strip the "{name}_" prefix if present; unprefixed names stay as-is
         return strip_server_prefix(self.name, tool_name)
-
-    def _get_available_tool_names(self) -> list[str]:
-        """Helper to get list of available tool names for error messages."""
-        try:
-            tools = self.get_tools()
-            tool_names = []
-            for t in tools:
-                if isinstance(t, dict):
-                    # Support both formats: {"function": {...}} and {"name": ...}
-                    if 'function' in t:
-                        name = t['function'].get('name')
-                    else:
-                        name = t.get('name')
-                    if name:
-                        tool_names.append(name)
-            return tool_names
-        except Exception:
-            return []
-
-    async def call(self, tool: str, params: dict[str, Any]) -> Any:
-        """Generic tool dispatcher that routes to tool methods by name.
-
-        Automatically calls the method matching the tool name.
-        Derived classes just need to implement methods matching their tool names.
-
-        The method name is determined by _get_method_name(), which can be
-        overridden for custom routing (e.g., stripping prefixes).
-
-        Example:
-            If get_tools() returns a tool named "search_tweets",
-            this will call self.search_tweets(params)
-
-        Args:
-            tool: The tool name to execute
-            params: Parameters to pass to the tool method
-
-        Returns:
-            The result from the tool method
-
-        Raises:
-            ValueError: If tool is not found or not callable
-        """
-        # Special case: If this is an Agent and tool name equals agent name,
-        # delegate to Agent.call() which handles run/execute/ask actions
-        if tool == self.name and hasattr(super(), 'call'):
-            # Check if parent class has a different call() implementation (Agent class)
-            # This allows agents to be called by their name as a tool
-            from ..servers.agent.server import Agent
-            if isinstance(self, Agent):
-                # Call Agent.call() directly, skipping SchemaBasedToolMixin
-                return await Agent.call(self, tool, params)
-
-        # Convert tool name to method name
-        method_name = self._get_method_name(tool)
-
-        # A private method is no tool: no schema names one, and reached by name
-        # ("<server>__<method>" strips to "_<method>") it would skip whatever
-        # the public entry checks before it calls the helper.
-        if method_name.startswith("_"):
-            raise ValueError(
-                f"Tool '{tool}' not found in {self.name}. "
-                f"Available tools: {self._get_available_tool_names()}."
-            )
-
-        # Check if the tool method exists
-        if not hasattr(self, method_name):
-            available = self._get_available_tool_names()
-            raise ValueError(
-                f"Tool '{tool}' not found in {self.name}. "
-                f"Available tools: {available}. "
-                f"Expected method: {method_name}()"
-            )
-
-        method = getattr(self, method_name)
-
-        # Verify it's callable
-        if not callable(method):
-            raise ValueError(
-                f"Tool '{tool}' exists but is not callable in {self.name}"
-            )
-
-        # An agent's role gate (metadata.min_role) covers every tool it serves,
-        # not only the runs Agent.call and run_events guard: `<agent>_list_available_tools`
-        # answers what GET /agents/{name}/tools refuses. The calling run's user is asked.
-        if getattr(self, "min_role", None) is not None:
-            from ..servers.agent.server import Agent
-            if isinstance(self, Agent):
-                denial = self._tool_call_denial(params)
-                if denial:
-                    return {"status": "error", "error": denial}
-
-        # Call the tool method; an awaitable result is awaited (async methods, and
-        # an object with an async __call__, which no coroutine-function check sees)
-        result = method(params)
-        if inspect.isawaitable(result):
-            result = await result
-        return result

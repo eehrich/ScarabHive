@@ -254,10 +254,14 @@ PLUGIN_FACTORY = MyPluginServer
   (`pkg.mod:X`) are not loaded.
 - A module-level `register()` function wins; it returns `(name, factory)`.
 - Otherwise the named factory is used, falling back to `PLUGIN_FACTORY`.
-- A missing module file or a missing factory skips the folder with a **DEBUG**
-  log only; an import error logs a WARNING.
+- What does not load is a WARNING in the log and stands in the System panel: a
+  module that fails to import, and an `entrypoint` of the manifest whose module
+  or factory does not exist. A folder without a manifest `entrypoint` and
+  without `plugin.py` is a library, not a failure.
 - The plugin type is the **folder name** (unless the module sets `PLUGIN_NAME`),
-  not `name` from `plugin.toml`.
+  not `name` from `plugin.toml`. Of two plugins with the same type the first one
+  found stays, with a WARNING; within a directory they are read by name, folders
+  before single files.
 - The runtime calls the factory as `factory(name, system_config, server_config)`,
   plus `registry=` only if the factory carries `_accepts_registry = True`.
 
@@ -833,12 +837,10 @@ web_ui:
       handler: "perform_action"
       response_type: "json"
       description: "Perform plugin action"
-    - path: "/static/{file_path:path}"
-      method: "GET"
-      handler: "serve_static"
-      response_type: "response"
-      description: "Static assets (CSS, JS, images)"
 ```
+
+CSS, scripts and images need no endpoint: return their folder from `get_static_assets()`, see
+[Static Assets and Templates](#static-assets-and-templates).
 
 ### Web UI Fields Reference
 
@@ -946,11 +948,9 @@ Use `SchemaBasedToolServer` for automatic schema loading and generic dispatching
 **A plugin that is a tool server AND a hook inherits
 `SchemaBasedHookToolServer`** (`agent_system/tools/hook_tool_server.py`) and
 calls `super().__init__(name, system_config, server_config)` once. Do not call
-the two base initialisers by hand: their signatures disagree, so
-`ToolServer.__init__` does not call up the chain, and the six plugins that
-wired it themselves ended up with four spellings and three behaviours -- two of
-them never ran `PluginHook.__init__` at all, so they had no `self.config` and
-`get_order_spec()` raised. The base builds the hook config from the schema's
+the two base initialisers by hand: their signatures disagree, and a plugin
+that forgets the second one has no `self.config`. The base builds the hook
+config from the schema's
 `config:` block with the plugins.yaml `hook_config` block on top, and builds it
 lazily: a schema whose template reads the subclass's own attributes cannot be
 rendered while the base initialiser is still running.
@@ -1001,7 +1001,7 @@ class WebScrapingServer(SchemaBasedToolServer):
             f"user_agent={self.user_agent}, max_retries={self.max_retries}"
         )
 
-    # Tool methods - routed by SchemaBasedToolMixin.call():
+    # Tool methods - routed by ToolServer.call():
     # tool "{name}_fetch_url" -> method fetch_url (prefix stripped)
 
     async def fetch_url(self, params: dict) -> dict:
@@ -1082,12 +1082,14 @@ PLUGIN_FACTORY = WebScrapingServer
 **How the Generic Dispatcher Works:**
 
 1. Agent calls tool: `await server.call_with_status("web_scraper_fetch_url", {"url": "https://example.com"})` — this opens the status scope and injects `_status`
-2. `SchemaBasedToolMixin.call()` receives the request
+2. `ToolServer.call()` receives the request and looks the tool up among the declared ones
 3. `_get_method_name()` maps the tool name to a method name
 4. Automatically invokes `self.fetch_url(params)` (sync or async)
 5. Returns result to caller
 
-**No manual `call()` override needed!** The `SchemaBasedToolMixin` base class handles all routing automatically.
+**No manual `call()` override needed!** The base class handles all routing.
+
+**Only declared tools can be called**, by their name or without the instance's prefix. Every other public method (`reload_config`, a helper) is refused with the list of the declared names, also for a script or a slash command. That holds for a tool the template leaves out too (`{% if not read_only %}`): what is not offered does not run.
 
 **Method Naming Rule** (`SchemaBasedToolMixin._get_method_name`, for every schema-based server and agent):
 - Tool name `{{ name }}_fetch_url` (rendered `web_scraper_fetch_url`) → method `fetch_url`
@@ -1098,7 +1100,6 @@ PLUGIN_FACTORY = WebScrapingServer
 **Architecture Note:**
 Both `SchemaBasedToolServer` and `SchemaBasedAgent` inherit from `SchemaBasedToolMixin`, which provides:
 - `get_tools()` - loads from schema.yaml with caching
-- `call()` - generic dispatcher with customizable routing
 - `_get_method_name()` - override to customize tool → method mapping
 - `get_schema_data()` - access full schema (not just tools)
 - `clear_schema_cache()` - development/testing utility
@@ -1112,7 +1113,7 @@ For plugins that only provide web endpoints (no tools), you can use **schema-bas
 """Web-only plugin - provides dashboard endpoints using schema-based routing"""
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import HTMLResponse
 from pathlib import Path
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
@@ -1157,19 +1158,9 @@ class DashboardWebEndpoints:
         """System status endpoint"""
         return {"status": "healthy", "uptime": "2d 14h 23m"}
 
-    async def serve_static(self, request: Request, file_path: str) -> FileResponse:
-        """Serve static assets (CSS, JS, images)"""
-        from fastapi import HTTPException
-
-        static_dir = Path(__file__).parent / "static"
-        file_full_path = static_dir / file_path
-
-        if not file_full_path.exists():
-            raise HTTPException(status_code=404)
-
-        return FileResponse(file_full_path)
-
 # src/plugins/my_dashboard/plugin.py
+from pathlib import Path
+
 from .web_endpoints import DashboardWebEndpoints
 from agent_system.config import AgentSystemConfig, ToolServerConfig
 from agent_system.plugins.web_base import SchemaBasedPluginWebInterface
@@ -1184,6 +1175,10 @@ class DashboardPlugin(SchemaBasedPluginWebInterface):
 
     def get_web_router(self):
         return self.web_endpoints.get_web_router()
+
+    def get_static_assets(self):
+        """Served at /plugins/<instance>/static/"""
+        return Path(__file__).parent / "static"
 
 PLUGIN_FACTORY = DashboardPlugin
 ```
@@ -1235,12 +1230,6 @@ web_ui:
       handler: "get_status"
       response_type: "json"
       description: "System status information"
-
-    - path: "/static/{file_path:path}"
-      method: "GET"
-      handler: "serve_static"
-      response_type: "response"
-      description: "Serve static assets"
 ```
 
 > **Note:** For more details on schema-based routing, see [Schema-Based Web Routing](./schema_based_web_routing.md).
@@ -1721,7 +1710,7 @@ For plugins that provide tools, your server class must implement:
 2. **Tool Methods**: Tool `{{ name }}_fetch_url` → `async def fetch_url(self, params: dict)`
 3. **Tool Discovery**: Inherit from `SchemaBasedToolServer` for automatic `list_tools()` or implement manually
 
-**No `call()` override needed** - `SchemaBasedToolMixin.call()` routes tool calls to the matching methods.
+**No `call()` override needed** - `ToolServer.call()` routes the calls of declared tools to the matching methods.
 
 ### Runtime Parameters
 
@@ -2226,17 +2215,6 @@ class MyWebEndpoints(PluginWebInterface):
     def get_web_router(self) -> APIRouter:
         router = APIRouter(prefix=f"/plugins/{self.name}")
 
-        # Serve static files (CSS, JS, images)
-        @router.get("/static/{file_path:path}")
-        async def serve_static(file_path: str):
-            from fastapi import HTTPException
-            from fastapi.responses import FileResponse
-
-            file_full_path = self.static_dir / file_path
-            if not file_full_path.exists():
-                raise HTTPException(status_code=404)
-            return FileResponse(file_full_path)
-
         # Template-based pages
         @router.get("/panel", response_class=HTMLResponse)
         async def panel(request: Request):
@@ -2249,15 +2227,35 @@ class MyWebEndpoints(PluginWebInterface):
         return router
 
     def get_static_assets(self) -> Optional[Path]:
-        """Return path to static assets directory"""
+        """Served at /plugins/<instance>/static/"""
         return self.static_dir if self.static_dir.exists() else None
 ```
+
+Do not write a route of your own that joins a path from the URL to a folder: `static/../server.py`, or an
+absolute path, then reads any file the server can. `get_static_assets()` stays inside the folder. What lies in it
+is served to every signed-in user, also when the plugin's routes are for admins only.
 
 Panel templates build on the UI kit: they extend `kit/panel_base.html`
 (`{% extends "kit/panel_base.html" %}`, blocks `title`, `toolbar`, `content`, `scripts`),
 and panel scripts import from `/static/kit/panel-kit.js`. `ui_templates()` is what lets
 a plugin template reach the kit templates. The component catalogue renders at `/ui/kit`;
 the full guide is `.claude/skills/panel-authoring/SKILL.md`.
+
+#### Who May Call the Routes
+
+By default every route asks for a signed-in user (`auth.plugin_security` in the config: the default role, an entry per
+plugin, rules per path). A plugin whose routes need more says so itself, and keeps that role under every instance name:
+
+```python
+    def get_security_config(self) -> dict:
+        return {"min_role": "admin"}
+```
+
+- `min_role`: the least role. A rule in the config may ask for more, not for less.
+- `accept_api_keys: True`: a user's API key (`X-API-Key`, or as the Bearer value) opens the routes too. Without it only
+  a login does.
+- The default is `{}`: nothing beyond the config. A method that raises keeps the plugin from being served at all, with
+  an error in the log: its role would be unknown.
 
 ### CLI Support (Optional)
 

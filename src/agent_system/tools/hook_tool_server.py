@@ -1,41 +1,11 @@
-"""The base class for a plugin that serves tools AND hooks at once.
+"""The base class for a plugin that serves tools and hooks at once.
 
-Six plugins do both today (todo, memory, lessons_learned, context_engineer,
-context_summarizer, sub_agent_manager), and until now each one wired the two
-halves together itself. The two base classes cannot be combined by a plain
-``super().__init__()``: their signatures disagree -- a tool server is built
-from ``(name, system_config, server_config)``, a hook from ``(name, config)``
--- so ``ToolServer.__init__`` deliberately does not call up the chain, and
-whoever inherits both had to call both by hand.
+The two bases disagree about their constructors -- ``(name, system_config, server_config)`` for a tool server,
+``(name, config)`` for a hook -- so ``ToolServer.__init__`` does not call up the chain, and a plugin that inherits both
+by hand easily leaves ``PluginHook.__init__`` out and has no ``self.config``.
 
-Four spellings of that had grown, and measured against a live object they did
-three different things:
-
-    todo                  hook config = schema.yaml defaults (own copy of the
-                          extractor), so a ``hook_config:`` block in
-                          plugins.yaml was silently ignored
-    context_engineer      hook config = plugins.yaml ``hook_config`` only, so
-    context_summarizer    the defaults written in schema.yaml never applied
-    sub_agent_manager
-    memory                PluginHook.__init__ never ran: no ``self.config``,
-    lessons_learned       no ``self.enabled``, and ``get_order_spec()`` --
-                          which ``HookRegistry.register_hook`` calls whenever a
-                          caller passes no explicit order -- raised
-                          AttributeError. Latent, not live: the one production
-                          registration path (``discovery.py``) always passes an
-                          order, and nobody reads ``hook.enabled``. So what
-                          this class fixes is the config rule; the missing
-                          attributes were a trap, not a crash.
-
-This class is the single answer: the hook config is the schema defaults with
-the plugins.yaml block on top, the same rule ``SchemaBasedPluginHook`` uses for
-hook-only plugins.
-
-It is built LAZILY, on the first read of ``config``, and that is not a
-performance detail: rendering a schema may need the subclass's own state
-(``sub_agent_manager``'s template asks for ``phase_filtering_enabled``), which
-does not exist yet while the base initialiser runs. A constructor that reads
-the schema would therefore work for five plugins and raise for the sixth.
+The hook config is the schema's ``config:`` defaults with the ``hook_config:`` block of plugins.yaml on top. It is built
+at the first read of ``config``: rendering the schema may need state the subclass sets up after ``super().__init__()``.
 """
 
 from __future__ import annotations
@@ -66,18 +36,14 @@ class SchemaBasedHookToolServer(SchemaBasedToolServer, PluginHook):
     its compaction strategy) just sets them and the lazy build steps aside.
     """
 
-    # Class-level so that even a subclass which never reaches this __init__
-    # (the hand-rolled `SchemaBasedToolServer.__init__(self, ...)` that all six
-    # plugins used before this class existed) reads a config instead of an
-    # AttributeError out of the property below.
+    # On the class: a subclass that calls SchemaBasedToolServer.__init__ instead of this one's still has a config.
     _hook_config: dict[str, Any] | None = None
     _hook_enabled: bool | None = None
     _hook_config_warned: bool = False
 
     def __init__(self, name: str, system_config: AgentSystemConfig,
                  server_config: ToolServerConfig):
-        # Before the tool half: its initialiser may already touch `config`,
-        # and the property below must find the cache attribute in place.
+        # First: the tool half's initialiser may already read `config`.
         self._hook_config = None
         self._hook_enabled = None
         self._hook_config_warned = False
@@ -92,13 +58,8 @@ class SchemaBasedHookToolServer(SchemaBasedToolServer, PluginHook):
             try:
                 self._hook_config = self._build_hook_config()
             except Exception as exc:
-                # A schema.yaml that cannot be read, a `config:` that is not a
-                # mapping, a `hook_config:` that is not one either: all of that
-                # is a bad config, not a reason to fail every LLM call this hook
-                # runs in. Nothing is cached here, so a repaired file takes
-                # effect without a restart -- the price is that a broken one is
-                # read again on every call, which is why the warning is said
-                # once and not per step.
+                # A broken schema or `hook_config:` must not fail every LLM call this hook runs in. Not kept, so a
+                # repaired file counts without a restart; read again on every call, so the warning is said once.
                 if not self._hook_config_warned:
                     self._hook_config_warned = True
                     logger.warning("Hook config for %s unusable (%s) -- running on "
@@ -124,29 +85,14 @@ class SchemaBasedHookToolServer(SchemaBasedToolServer, PluginHook):
     # -- how the config is built --------------------------------------------
 
     def _build_hook_config(self) -> dict[str, Any]:
-        """Schema defaults, with the plugins.yaml ``hook_config`` block on top.
-
-        Both sources, in that order: the schema is where a plugin writes what
-        its hook does by default, and plugins.yaml is where the operator says
-        otherwise. Taking only one of them is what the six plugins used to do,
-        each a different one.
-
-        Raises whatever the schema throws -- the caller decides what a broken
-        schema costs, and it must not cost a cached wrong answer.
-        """
+        """Schema defaults, with the ``hook_config`` block of plugins.yaml on top; raises what a broken one raises."""
         config = config_defaults_from_schema(
             (self.get_schema_data() or {}).get("config", {}))
         config.update(getattr(self.server_config, "hook_config", None) or {})
         return config
 
     def _operator_config(self) -> dict[str, Any]:
-        """Only what plugins.yaml says, and only if it is readable at all.
-
-        The fallback for a build that failed, so it may not fail for the same
-        reason: a ``hook_config:`` written as a list or a string is exactly one
-        of the things that can break the build, and re-reading it unchecked
-        would raise out of the property instead of the hook running without
-        its options.
-        """
+        """Only what plugins.yaml says, for a build that failed. Checked: a ``hook_config:`` that is no mapping may be
+        why it did."""
         raw = getattr(self.server_config, "hook_config", None)
         return dict(raw) if isinstance(raw, dict) else {}

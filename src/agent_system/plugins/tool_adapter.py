@@ -1,20 +1,18 @@
-"""
-Plugin to tool-source adapter
-
-Wraps an AgentSystem plugin so that callers can list and call its tools the same
-way they use an external server of the mcp_client plugin.
+"""The registry of the running plugins, each behind an adapter that lists and calls its tools the way an external
+server of the mcp_client plugin does.
 """
 
 from __future__ import annotations
 
+import inspect
 import logging
 import sys
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 from pathlib import Path
 
-from ..tools.base import ToolDef, ToolServerCapability, tool_def_from_function, tool_defs_from_openai
+from ..tools.base import ToolDef, ToolServerCapability, tool_defs_from_openai
 from . import capabilities
-from .web_adapter import PluginWebInterface, plugin_web_registry
+from .web_adapter import plugin_web_registry
 from .schema_loader import load_schema_from_dir
 
 if TYPE_CHECKING:
@@ -24,12 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 class PluginToolAdapter:
-    """Presents an AgentSystem plugin as a source of tools: list_tools() and call_tool().
-
-    Deliberately no base class. It used to inherit an abstract JSON-RPC server
-    that carried resources and prompts nobody ever implemented or called; what
-    remained of it were these three attributes.
-    """
+    """Presents an AgentSystem plugin as a source of tools: list_tools() and call_tool()."""
 
     def __init__(self, plugin_name: str, plugin_server, plugin_schema: Optional[Dict[str, Any]] = None):
         self.name = plugin_name
@@ -40,75 +33,41 @@ class PluginToolAdapter:
         self._tools_cache: Optional[List[ToolDef]] = None
 
     async def list_tools(self) -> List[ToolDef]:
-        """List tools available from the plugin - converts plugin interfaces to ToolDef objects"""
-        if self._tools_cache is not None:
-            return self._tools_cache
+        """The plugin's tools: from its ``list_tools()``, sync or async, else its OpenAI ``get_tools()``; cached.
 
-        tools = []
+        NotImplementedError from either means "not offered"; any other error is the plugin's own and is raised.
+        """
+        if self._tools_cache is None:
+            self._tools_cache = await self._listed()
+        return self._tools_cache
 
-        # If the plugin_server offers list_tools(), delegate to it. Duck-typed
-        # on purpose: the old check additionally required ToolServer among the
-        # DIRECT bases, which a hybrid wrapper (plain class delegating
-        # list_tools to its inner server, e.g. SubAgentManagerHybridPlugin)
-        # never satisfies -- the adapter then fell through all fallbacks and
-        # FABRICATED a single tool named like the server. TypeError joins the
-        # excused set so a sync list_tools() drops through to get_tools()
-        # instead of erroring out.
+    async def _listed(self) -> List[ToolDef]:
+        # Asked by attribute, not by class: a wrapper around its server is no ToolServer.
         if hasattr(self.plugin_server, 'list_tools'):
             try:
-                tools = await self.plugin_server.list_tools()
-                self._tools_cache = tools
-                return tools
-            except (NotImplementedError, AttributeError, TypeError):
+                tools = self.plugin_server.list_tools()
+                return await tools if inspect.isawaitable(tools) else tools
+            except NotImplementedError:
                 pass
-
-        # Handle plugins with get_tools() method (OpenAI function format)
         if hasattr(self.plugin_server, 'get_tools'):
             try:
-                tools = tool_defs_from_openai(self.plugin_server.get_tools())
-            except (NotImplementedError, AttributeError):
+                if tools := tool_defs_from_openai(self.plugin_server.get_tools()):
+                    return tools
+            except NotImplementedError:
                 pass
-
-        # Use external schema file if available
-        if not tools and self.plugin_schema:
-            if 'functions' in self.plugin_schema:
-                tools = [tool_def_from_function(func_def)
-                         for func_def in self.plugin_schema['functions']]
-
-        if not tools and (hasattr(self.plugin_server, 'call')
-                          or hasattr(self.plugin_server, 'call_with_status')):
-            # Legacy generic-action plugin: callable, but lists no tools.
-            # Only fabricate the catch-all tool when call_tool() can actually
-            # dispatch it -- for hook-/web-only plugins (no call path) the
-            # fabricated tool existed only to fail on every invocation; they
-            # legitimately have zero tools.
-            tool = ToolDef(
-                name=self.name,
-                description=f"Generic action for {self.name}",
-                input_schema={
-                    "type": "object",
-                    "properties": {},
-                    "additionalProperties": True
-                }
-            )
-            tools.append(tool)
-
-        self._tools_cache = tools
-        return tools
+        # One tool of the plugin's name for a plugin that can be called but lists nothing; hooks and web pages only
+        # are no tool, every call of it would fail.
+        if not (hasattr(self.plugin_server, 'call') or hasattr(self.plugin_server, 'call_with_status')):
+            return []
+        return [ToolDef(name=self.name, description=f"Generic action for {self.name}",
+                        input_schema={"type": "object", "properties": {}, "additionalProperties": True})]
 
     async def call_tool(self, name: str, arguments: Dict[str, Any]) -> Any:
-        """Call a tool on the underlying plugin"""
+        """What the plugin answers to the call; its error is logged and raised."""
+        from ..servers.agent.components.tool_invocation import call_server  # the agent server imports this module
+
         try:
-            # Prefer call_with_status() for automatic status scope management
-            if hasattr(self.plugin_server, 'call_with_status'):
-                result = await self.plugin_server.call_with_status(name, arguments)
-                return result
-            elif hasattr(self.plugin_server, 'call'):
-                # Fallback to call() for plugins without status support
-                result = await self.plugin_server.call(name, arguments)
-                return result
-            else:
-                raise Exception(f"Plugin {self.name} does not support tool calls")
+            return await call_server(self.plugin_server, name, arguments)
         except Exception as e:
             logger.error(f"Tool call failed on plugin {self.name}: {e}")
             raise
@@ -124,14 +83,13 @@ def _plugin_dir(factory: Any) -> Optional[Path]:
 def _load_plugin_schema(name: str, plugin_server: Any, factory: Any = None) -> Optional[Dict[str, Any]]:
     """The schema of a plugin the registry has just built; None if none is found.
 
-    Asked of the server first, then read from ``schema.yaml`` / ``schema.json``
+    Asked of the server first, then read from ``schema.yaml``
     in the plugin's directory: the folder of the module that defines
     *factory*, else ``src/plugins/<name>`` / ``plugins/<name>`` below the
     working directory. register_existing_plugin_instance asks the instance
     only.
     """
     schema = None
-    schema_file = None
 
     # Try to get schema from plugin server first (handles templates properly)
     if hasattr(plugin_server, 'get_schema_data'):
@@ -149,16 +107,11 @@ def _load_plugin_schema(name: str, plugin_server: Any, factory: Any = None) -> O
         if factory_dir is not None:
             candidates.append(factory_dir)
         candidates.extend(Path(plugin_dir) / name for plugin_dir in ("src/plugins", "plugins"))
-        schema_file = next((directory / filename for directory in candidates
-                            for filename in ("schema.yaml", "schema.json")
-                            if (directory / filename).exists()), None)
+        schema_dir = next((folder for folder in candidates if (folder / "schema.yaml").exists()), None)
 
-        if schema_file:
+        if schema_dir:
             try:
-                # Use template-aware loader for consistency
-                schema_dir = schema_file.parent
-                template_vars = {'name': name}
-                schema = load_schema_from_dir(schema_dir, template_vars)
+                schema = load_schema_from_dir(schema_dir, {'name': name})
                 logger.debug(f"Loaded schema for plugin {name} from file with template support")
             except Exception as e:
                 logger.warning(f"Failed to load schema for plugin {name}: {e}")
@@ -166,14 +119,9 @@ def _load_plugin_schema(name: str, plugin_server: Any, factory: Any = None) -> O
 
 
 def _register_web_capabilities(name: str, plugin_server: Any) -> None:
-    """Hand a plugin the registry has just built to the web registry, if it serves web routes."""
-    if isinstance(plugin_server, PluginWebInterface):
+    """Hand a plugin to the web registry, if it serves web routes (a PluginWebInterface or anything like one)."""
+    if hasattr(plugin_server, 'get_web_router'):
         plugin_web_registry.register_web_plugin(name, plugin_server)
-        logger.debug(f"Registered web capabilities for plugin {name}")
-    elif hasattr(plugin_server, 'get_web_router'):
-        # Handle hybrid plugins that implement web methods but don't inherit PluginWebInterface
-        plugin_web_registry.register_web_plugin(name, plugin_server)
-        logger.debug(f"Registered hybrid web capabilities for plugin {name}")
 
 
 class PluginToolRegistry:
@@ -188,7 +136,6 @@ class PluginToolRegistry:
 
     def discover_plugins(self, plugin_dirs: List[str]) -> None:
         """Discover plugins from directories"""
-        # Import here to avoid circular dependency
         from .discovery import _add_plugins, _ModuleNames
 
         module_names = _ModuleNames()
@@ -208,10 +155,8 @@ class PluginToolRegistry:
             logger.debug(f"Plugin {name} already registered, skipping duplicate registration")
             return
             
-        # Load schema if available
         schema = None
         
-        # Try to get schema from plugin server
         if hasattr(plugin_instance, 'get_schema_data'):
             try:
                 schema = plugin_instance.get_schema_data()
@@ -219,7 +164,6 @@ class PluginToolRegistry:
             except Exception as e:
                 logger.warning(f"Failed to load schema from plugin instance {name}: {e}")
         
-        # Create tool adapter
         tool_adapter = PluginToolAdapter(name, plugin_instance, schema)
         # The instance's hook default travels with it: hook registration looks it up in the calling agent's config,
         # and an agent built on another config (a test's, a CLI's) does not know this server -- without this its
@@ -227,11 +171,7 @@ class PluginToolRegistry:
         tool_adapter.instance_hook_config = getattr(server_config, "hook_config", None)
         self.plugin_servers[name] = tool_adapter
         
-        # Register web capabilities if supported
-        if hasattr(plugin_instance, 'get_web_router'):
-            plugin_web_registry.register_web_plugin(name, plugin_instance)
-            logger.debug(f"Registered web capabilities for existing plugin {name}")
-        
+        _register_web_capabilities(name, plugin_instance)
         logger.info(f"Registered existing plugin instance {name} in plugin_tool_registry")
     
     async def register_plugin(self, name: str, config: Optional[Dict[str, Any]] = None, parent_config: Optional[Dict[str, Any]] = None) -> None:
@@ -240,34 +180,27 @@ class PluginToolRegistry:
         if name not in self.plugin_factories:
             raise Exception(f"Unknown plugin: {name}")
 
-        # Check if already registered and log for debugging
         if name in self.plugin_servers:
-            logger.warning(f"Plugin {name} already registered in tool registry. Re-registering with new config: {config}")
-            # Continue to re-register instead of skipping
+            logger.warning(f"Plugin {name} already registered in tool registry. Re-registering with new config: {sorted(config or {})}")
 
-        # Create plugin instance with parent config injection
         factory = self.plugin_factories[name]
         plugin_config = dict(config or {})  # copy to avoid mutating original
         # `type` is the server entry's own key, not one of the plugin's settings
         if 'type' in plugin_config:
             plugin_config.pop('type', None)
 
-        # Inject parent_llm configuration if available and not already present
         if parent_config and isinstance(plugin_config, dict) and 'parent_llm' not in plugin_config:
             parent_llm = {}
-            # Include LLM system configuration
             if 'llm_system' in parent_config:
                 parent_llm['llm_system'] = parent_config['llm_system']
             if 'agent_llm_profiles' in parent_config:
                 parent_llm['agent_llm_profiles'] = parent_config['agent_llm_profiles']
-            # Include minimal LLM config for backwards compatibility
             parent_llm['llm'] = {}
             if parent_llm:
                 plugin_config['parent_llm'] = parent_llm
                 logger.debug(f"Injected parent_llm configuration into plugin {name}")
 
-        # Ensure generic Agent plugin factories receive a full AgentConfig via parent_agent_config.
-        # bootstrap() already injects this, but the CLI adapter path builds its own instances.
+        # An agent plugin's factory expects the caller's AgentConfig as parent_agent_config.
         try:  # pragma: no cover - defensive
             if 'parent_agent_config' not in plugin_config and parent_config is not None:
                 try:
@@ -275,7 +208,6 @@ class PluginToolRegistry:
                     if isinstance(parent_config, AgentConfig):
                         plugin_config['parent_agent_config'] = parent_config
                     elif isinstance(parent_config, dict):
-                        # Attempt to reconstruct AgentConfig from dict (expects llm_system key)
                         if 'llm_system' in parent_config:
                             plugin_config['parent_agent_config'] = AgentConfig.model_validate(parent_config)  # type: ignore[arg-type]
                 except Exception:
@@ -284,29 +216,23 @@ class PluginToolRegistry:
             pass
 
         try:
-            logger.info(f"tool registry creating plugin {name} with config: {plugin_config}")
-            # Modern factory signature: (name, system_config, server_config)
-            # Extract or build the required config objects
+            # The keys only: the values hold API keys and passwords.
+            logger.info(f"tool registry creating plugin {name} with config: {sorted(plugin_config)}")
             from agent_system.config.models import AgentSystemConfig, ToolServerConfig, AgentConfig
             
-            # Build system_config from parent_config if available
             if parent_config and isinstance(parent_config, AgentSystemConfig):
                 system_config = parent_config
             elif parent_config and isinstance(parent_config, dict):
-                # Try to build AgentSystemConfig from dict
                 try:
                     system_config = AgentSystemConfig.model_validate(parent_config)
                 except Exception:
-                    # Fallback to minimal config
                     system_config = AgentSystemConfig()
             else:
                 system_config = AgentSystemConfig()
             
-            # Build server_config from plugin_config
             if isinstance(plugin_config, ToolServerConfig):
                 server_config = plugin_config
             else:
-                # Build ToolServerConfig from dict
                 agent_config = plugin_config.get('parent_agent_config') or AgentConfig()
                 server_config = ToolServerConfig(
                     type=name,
@@ -315,20 +241,16 @@ class PluginToolRegistry:
                     **{k: v for k, v in plugin_config.items() if k not in ['parent_agent_config', 'parent_llm']}
                 )
             
-            # Call factory with modern signature
             plugin_server = factory(name, system_config, server_config)
         except Exception as e:
             logger.error(f"Failed to create plugin {name}: {e}")
             raise
 
-        # Load schema if available
         schema = _load_plugin_schema(name, plugin_server, factory)
 
-        # Create tool adapter
         tool_adapter = PluginToolAdapter(name, plugin_server, schema)
         self.plugin_servers[name] = tool_adapter
 
-        # Register web capabilities if plugin supports them
         _register_web_capabilities(name, plugin_server)
 
         await self.start_plugin(name)
@@ -356,24 +278,18 @@ class PluginToolRegistry:
             await self.start_plugin(name)
 
     async def unregister_plugin(self, name: str) -> None:
-        """Unregister a plugin tool server"""
+        """Stop a plugin and forget it, its web side too."""
         if name in self.plugin_servers:
             adapter = self.plugin_servers[name]
-            # Counterpart to start_plugin: give the plugin the chance to close
-            # sockets and tasks before its last reference goes away.
+            # Before its last reference goes: it may have sockets and tasks to close.
             await capabilities.stop_plugin(getattr(adapter, "plugin_server", adapter))
             self._started.discard(name)
-            # Also unregister web capabilities
             plugin_web_registry.unregister_web_plugin(name)
             del self.plugin_servers[name]
             logger.info(f"Unregistered plugin {name}")
 
     async def shutdown_all(self) -> None:
-        """Stop every started plugin, keeping them registered.
-
-        Used at application shutdown, where the goal is to release resources,
-        not to tear down the registry. Plugins stay startable afterwards.
-        """
+        """Stop every started plugin at the app's shutdown. They stay registered and can be started again."""
         for name in list(self._started):
             adapter = self.plugin_servers.get(name)
             if adapter is None:
@@ -383,7 +299,7 @@ class PluginToolRegistry:
             logger.debug("Stopped plugin %s", name)
 
     def get_server(self, name: str) -> Optional[PluginToolAdapter]:
-        """Get a plugin tool server by name"""
+        """The adapter of a running plugin, by instance name."""
         return self.plugin_servers.get(name)
 
     def get_plugin(self, name: str) -> Any:
@@ -395,15 +311,15 @@ class PluginToolRegistry:
         return getattr(self.plugin_servers.get(name), "plugin_server", None)
 
     def list_servers(self) -> List[str]:
-        """List all registered plugin tool servers"""
+        """The instance names of the registered plugins."""
         return list(self.plugin_servers.keys())
 
     def list_available_plugins(self) -> List[str]:
-        """List all available plugins (not necessarily registered)"""
+        """The discovered plugin types, registered or not."""
         return list(self.plugin_factories.keys())
 
     async def get_all_tools(self) -> Dict[str, List[ToolDef]]:
-        """Get all tools from all registered plugins"""
+        """The tools of every registered plugin by its name; [] for one whose listing fails."""
         all_tools = {}
         for name, server in self.plugin_servers.items():
             try:
@@ -415,7 +331,7 @@ class PluginToolRegistry:
         return all_tools
 
     async def call_plugin_tool(self, plugin_name: str, tool_name: str, arguments: Dict[str, Any]) -> Any:
-        """Call a tool on a specific plugin"""
+        """Call a tool of the running plugin *plugin_name*."""
         server = self.get_server(plugin_name)
         if not server:
             raise Exception(f"Plugin {plugin_name} not registered")
@@ -423,5 +339,5 @@ class PluginToolRegistry:
         return await server.call_tool(tool_name, arguments)
 
 
-# Global plugin registry instance
-plugin_tool_registry = PluginToolRegistry()
+#: The process's registry.
+plugin_tool_registry = PluginToolRegistry()

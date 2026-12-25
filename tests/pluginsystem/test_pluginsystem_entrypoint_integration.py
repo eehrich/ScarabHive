@@ -14,13 +14,8 @@ class FakeEP:
     def load(self):
         return self._load
 
-
-class FakeDist:
-    def __init__(self, eps):
-        self._eps = eps
-
-    def entry_points(self):
-        return self._eps
+    def matches(self, group):
+        return group == self.group
 
 
 @pytest.mark.asyncio
@@ -45,14 +40,7 @@ async def test_plugins_integration_discover_entrypoint_and_filesystem(monkeypatc
         return X(name)
 
     fake_ep = FakeEP('ep_example', 'agent_system.tool_plugins', factory)
-    fake_dist = FakeDist([fake_ep])
-
-    # monkeypatch metadata.distributions or entry_points depending on API
-    try:
-        monkeypatch.setattr(metadata, 'entry_points', lambda: [fake_ep])
-    except Exception:
-        # older API
-        monkeypatch.setattr(metadata, 'distributions', lambda: [fake_dist])
+    monkeypatch.setattr(metadata, 'entry_points', lambda: metadata.EntryPoints([fake_ep]))
 
     # Discover all plugins (filesystem + entrypoint)
     plugins_map = plugins.discover_all_plugins(dirs=[default_dir])

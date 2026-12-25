@@ -132,7 +132,8 @@ not unpacked.
 @{table}
 What | Limit
 the handshake of a new connection | the server's timeout, but at least 60 seconds; then "did not complete the handshake"
-one call or tool listing | the server's timeout; then "did not answer within Ns", and the call is abandoned
+one call | the server's timeout; then "did not answer within Ns", and the call is abandoned
+one tool listing | the same, but at most 10 seconds; the last known tools stay
 closing a connection | the server's timeout, then the connection is cancelled
 @{body}
 
@@ -184,8 +185,8 @@ in Ns". A restarted HTTP server that forgot the session gets a new one.
 A dead server's tools stay in the agents' tool list.
 
 A server that says its tools, resources or prompts changed
-(@{tt}list_changed@{utt}) has its list dropped at once: the next run
-lists them afresh instead of waiting out @{tt}tool_list_ttl@{utt}.
+(@{tt}list_changed@{utt}) is asked for them at once: the next run gets
+the new list instead of waiting out @{tt}tool_list_ttl@{utt}.
 
 @{h2}Resources and prompts
 
@@ -277,11 +278,13 @@ oauth}@{utt} only, see @{" Setting it up " link setup}.
 answers @{tt}success: false@{utt}, "was not connected" -- an answer, not
 an error.
 @{bullet}@{tt}tools@{utt} with the name of a server that is not
-connected answers an empty list for it. The tool list is kept for
-@{tt}external_servers.cache.tool_list_ttl@{utt} seconds, and dropped on
-every connect and disconnect; @{tt}force_refresh: true@{utt} asks the
-servers again. A server that does not answer the listing keeps its last
-known tools.
+connected answers an empty list for it. A tool list is kept for
+@{tt}external_servers.cache.tool_list_ttl@{utt} seconds and then renewed
+in the background: a run that starts meanwhile gets the known one, so a
+busy server holds nobody up. Only the first answer after a connection is
+waited for, 10 seconds at most. @{tt}force_refresh: true@{utt} asks the
+servers again and waits for them. A server that does not answer keeps
+its last known tools, and is asked again after 30 seconds.
 @{bullet}Without @{tt}server@{utt}, connect and disconnect answer "Parameter
 'server' is required".
 
@@ -556,7 +559,6 @@ elicitation_timeout | 300 | seconds a server's question waits for an answer
 Key | Default | Meaning
 connection.timeout | 5 | seconds, for servers without their own timeout
 cache.tool_list_ttl | 30 (shipped file: 3600) | seconds the plugin keeps the tool lists
-cache.enabled, cache.max_size | true, none | the runtime's catalogue of all tools, which is kept until a connect, disconnect or configuration change
 network.ssl_verify | true | check HTTPS certificates
 @{body}
 

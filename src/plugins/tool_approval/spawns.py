@@ -14,9 +14,7 @@ anything (``coder_sam`` is a sub_agent_manager):
   ``instance_id``); the operation inferred as the manager infers it when the
   model left it out.
 * an agent called as a tool: the server itself is an Agent -- any of its tools
-  but a schema agent's ``list_available_tools``, which is routed to a method
-  that only lists (a plain Agent runs itself on any name, and a script's call
-  reaches names no model was offered).
+  but a schema agent's ``list_available_tools``, which only lists.
 * ``coding_cli`` ``run_task``: Claude Code, a process of its own that passes
   no hook of ours -- never guarded.
 * ``stategraph`` ``run_machine``, ``send_event``, and ``control_run`` with an
@@ -98,15 +96,10 @@ def _is_agent(instance: Any) -> bool:
 
 
 def _reads_only(instance: Any, tool: str) -> bool:
-    """Whether calling ``tool`` on the agent ``instance`` only reads: a schema
-    agent routes the name to its method of that name (``list_available_tools``
-    lists tools). A plain Agent -- a machine agent is one -- runs itself on ANY
-    name it is called with (``Agent.call``), and a script's call reaches names
-    no model was offered."""
-    if tool not in _AGENT_READS_ONLY:
-        return False
+    """Whether calling ``tool`` on the agent ``instance`` only reads. A schema agent runs a tool by its name; a plain
+    Agent -- a machine agent is one -- runs itself on any name it is called with (``Agent.call``)."""
     from agent_system.tools.schema_mixin import SchemaBasedToolMixin
-    return isinstance(instance, SchemaBasedToolMixin) and callable(getattr(instance, tool, None))
+    return tool in _AGENT_READS_ONLY and isinstance(instance, SchemaBasedToolMixin)
 
 
 def agent_is_guarded(instance: Any, hook_name: str) -> bool:

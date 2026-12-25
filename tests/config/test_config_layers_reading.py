@@ -94,11 +94,11 @@ def test_a_list_where_entries_belong_is_refused_by_name(tmp_path):
 
 def test_external_servers_of_two_files_are_all_there(tmp_path):
     master = _tree(tmp_path, {"config.yaml": "includes: [one.yaml, two.yaml]\n", "one.yaml": REMOTE.format("alpha"),
-                              "two.yaml": REMOTE.format("beta") + "  cache:\n    enabled: false\n"})
+                              "two.yaml": REMOTE.format("beta") + "  cache:\n    tool_list_ttl: 12.5\n"})
 
     external = load_settings(master).external_servers
 
-    assert sorted(external.remote_servers) == ["alpha", "beta"] and external.cache.enabled is False
+    assert sorted(external.remote_servers) == ["alpha", "beta"] and external.cache.tool_list_ttl == 12.5
 
 
 def test_a_file_named_like_the_llm_file_leaves_the_models_alone(tmp_path):

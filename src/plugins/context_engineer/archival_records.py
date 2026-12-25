@@ -1,9 +1,8 @@
 """The archive's records and pure helpers: the shared vector collection, a message's text and stable id,
-the lock decorator, rank fusion of the two searches, and `ArchivedMessage`."""
+rank fusion of the two searches, and `ArchivedMessage`."""
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import logging
@@ -72,21 +71,6 @@ def _entry_id(session_id: str, message: dict[str, Any], occurrence: int = 0) -> 
                       _message_text(message), message.get("tool_call_id"),
                       message.get("name")], default=str, ensure_ascii=False)
     return f"arch_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]}"
-
-
-def _synchronized(method):
-    """Serialize a store method on the instance's reentrant lock.
-
-    ArchivalMemory's single sqlite3.Connection (check_same_thread=False) is hit
-    both synchronously from the event loop (handler search/get_stats) and from
-    worker threads via asyncio.to_thread (compaction store), so concurrent
-    access must be serialized to avoid recursive-cursor errors / corruption.
-    """
-    @functools.wraps(method)
-    def wrapper(self, *args, **kwargs):
-        with self._lock:
-            return method(self, *args, **kwargs)
-    return wrapper
 
 
 #: Reciprocal rank fusion constant. 60 is the value from the original paper

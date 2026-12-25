@@ -61,11 +61,22 @@ def transaction(db: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     try:
         yield db
     except BaseException:
+        _end(db, commit=False)
+        raise
+    _end(db, commit=True)
+
+
+def _end(db: sqlite3.Connection, *, commit: bool) -> None:
+    if not db.in_transaction:
+        return
+    try:
+        db.execute("COMMIT" if commit else "ROLLBACK")
+    except BaseException:
+        # A refused COMMIT (disk full, a violated deferred constraint) leaves the transaction open, and with it every
+        # later BEGIN of a kept connection failed.
         if db.in_transaction:
             db.execute("ROLLBACK")
         raise
-    if db.in_transaction:
-        db.execute("COMMIT")
 
 
 @contextmanager
@@ -101,7 +112,7 @@ class Guard:
     def __exit__(self, exc_type, exc, tb) -> None:
         self._depth -= 1
         try:
-            if self._depth == 0 and self.db.in_transaction:
-                self.db.execute("ROLLBACK" if exc_type else "COMMIT")
+            if self._depth == 0:
+                _end(self.db, commit=exc_type is None)
         finally:
             self._lock.release()

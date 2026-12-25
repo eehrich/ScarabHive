@@ -153,6 +153,10 @@ def _patch_capture_data_dirs():
         return real(*parts)
 
     paths.data_path = data_path
+    # What a pytest plugin given with -p imports holds the name already: it is imported before this file.
+    for module in list(sys.modules.values()):
+        if getattr(module, "__dict__", {}).get("data_path") is real:
+            module.data_path = data_path
 
 
 _patch_capture_data_dirs()

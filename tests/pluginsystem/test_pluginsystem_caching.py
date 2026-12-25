@@ -1,9 +1,15 @@
 """
 Tests for plugin cache system functionality.
 """
+import json
+import os
+import threading
+import time
+
 import pytest
 import asyncio
 from unittest.mock import patch
+from agent_system.plugins import cache as caching
 from agent_system.plugins.cache import PluginCache, create_cache_key
 
 
@@ -182,16 +188,12 @@ class TestPluginCache:
         value = {"atomic": True}
         
         # Mock a failure during write to test cleanup
-        with patch('builtins.open', side_effect=OSError("Write failed")):
+        with patch('os.replace', side_effect=OSError("Write failed")) as refused:
             result = await cache.set(key, value)
-            assert result is False
+            assert result is False and refused.called
         
         # Verify no partial files left behind
-        cache_file = cache._get_cache_file(key)
-        temp_file = cache_file.with_suffix('.tmp')
-        
-        assert not cache_file.exists()
-        assert not temp_file.exists()
+        assert [path.name for path in cache.cache_dir.iterdir()] == [".swept"]
 
 
 class TestWebScraperCaching:
@@ -355,6 +357,70 @@ class TestCacheIntegration:
         for i, result in enumerate(results):
             assert result["operation_id"] == i
 
+# --- nothing a value or a file holds raises into the tool call -----------
+
+HALF_AN_EMOJI = "cut here: \ud83d"
+
+
+@pytest.mark.asyncio
+async def test_a_text_cut_in_the_middle_of_an_emoji_is_kept_and_found(tmp_path):
+    """A search engine cuts its snippets anywhere; the search whose answer could not be kept had succeeded."""
+    cache = PluginCache(plugin_name="p", cache_dir=tmp_path, default_ttl=60)
+    assert await cache.set(HALF_AN_EMOJI, {"snippet": HALF_AN_EMOJI}) is True
+    assert await cache.get(HALF_AN_EMOJI) == {"snippet": HALF_AN_EMOJI}
+
+
+@pytest.mark.asyncio
+async def test_a_value_json_cannot_hold_is_not_kept_and_leaves_no_file(tmp_path):
+    cache = PluginCache(plugin_name="p", cache_dir=tmp_path, default_ttl=60)
+    circular: dict = {}
+    circular["itself"] = circular
+    for value in (circular, {"an object": object()}):
+        assert await cache.set("k", value) is False
+    assert list(cache.cache_dir.iterdir()) == [] and await cache.get("k") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [b"[1, 2]", b'{"data": "\xff\xfe", "expires_at": 9999999999}', b"{", b"",
+                                 b'{"data": 1, "expires_at": null}', b'{"data": 1}'])
+async def test_a_damaged_entry_is_a_miss_and_goes_whoever_meets_it(tmp_path, raw):
+    cache = PluginCache(plugin_name="p", cache_dir=tmp_path, default_ttl=60)
+    entry = cache._get_cache_file("k")
+
+    entry.write_bytes(raw)
+    info = cache.get_cache_info()
+    assert (info["total_files"], info["expired_files"], info["valid_files"]) == (1, 1, 0)
+    assert await cache.get("k") is None and not entry.exists()
+    entry.write_bytes(raw)
+    assert await cache.cleanup_expired() == 1 and not entry.exists()
+
+
+# --- what nobody asks for again ------------------------------------------
+
+@pytest.mark.asyncio
+async def test_expired_entries_and_abandoned_temp_files_go_with_a_later_write_once_in_a_while(tmp_path):
+    cache = PluginCache(plugin_name="p", cache_dir=tmp_path, default_ttl=60)
+    old, now = time.time() - 7200, time.time()
+
+    async def leave_behind(name):
+        assert await cache.set(name, 1, ttl=-1) is True
+        temp = cache.cache_dir / f".{name}.json.0badcafe.tmp"
+        temp.write_text("half", encoding="utf-8")
+        os.utime(temp, (old, old))
+        return cache._get_cache_file(name), temp
+
+    first = await leave_behind("first")         # this write began the hour
+    in_use = cache.cache_dir / ".other.json.0badcafe.tmp"
+    in_use.write_text("half", encoding="utf-8")
+    assert await PluginCache(plugin_name="p", cache_dir=tmp_path).set("second", 2)
+    assert all(path.exists() for path in first), "swept twice within the hour"
+
+    os.utime(cache.cache_dir / ".swept", (now - 3700, now - 3700))
+    assert await PluginCache(plugin_name="p", cache_dir=tmp_path).set("third", 3)
+    assert not any(path.exists() for path in first)
+    assert in_use.exists() and await cache.get("second") == 2
+
+
 # --- several processes on one cache --------------------------------------
 # Production runs many agent-cli processes, and a plugin's cache directory is
 # shared by all of them. Two things broke there, both about files another
@@ -397,3 +463,56 @@ async def test_two_writers_of_one_key_do_not_share_a_temp_file(tmp_path):
 
     assert await cache.set("k", {"answer": 42}) is True
     assert await cache.get("k") == {"answer": 42}
+
+
+# --- several threads of one process --------------------------------------
+
+@pytest.mark.asyncio
+async def test_what_a_caller_changes_later_is_not_what_was_kept(tmp_path, monkeypatch):
+    cache = PluginCache(plugin_name="p", cache_dir=tmp_path, default_ttl=60)
+    real, value = caching.atomic_write_text, {"answer": 42}
+
+    def slow(path, text):
+        value.clear()
+        real(path, text)
+
+    monkeypatch.setattr(caching, "atomic_write_text", slow)
+    dump, threads = json.dumps, []
+    monkeypatch.setattr(caching.json, "dumps", lambda *a, **k: (threads.append(threading.current_thread()), dump(*a, **k))[1])
+    assert await cache.set("k", value) is True
+    assert await cache.get("k") == {"answer": 42}
+    assert threads == [threading.main_thread()], "read in a thread, beside the caller that may go on changing it"
+
+
+@pytest.mark.asyncio
+async def test_a_value_nested_too_deep_costs_the_entry_only(tmp_path):
+    cache = PluginCache(plugin_name="p", cache_dir=tmp_path, default_ttl=60)
+    deep: dict = {}
+    level = deep
+    for _ in range(100_000):
+        level["in"] = level = {}
+    assert await cache.set("k", deep) is False and await cache.get("k") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meets_it", ["get", "cleanup_expired"])
+async def test_an_entry_renewed_while_the_old_one_is_read_stays(tmp_path, monkeypatch, meets_it):
+    """The old one is read, a call writes a new one, and what was read (expired) removes it."""
+    cache = PluginCache(plugin_name="p", cache_dir=tmp_path, default_ttl=60)
+    await cache.set("k", "old", ttl=-1)
+    read, real = threading.Event(), caching._read_entry
+
+    def slow(path):
+        entry = real(path)
+        if not read.is_set():
+            read.set()
+            time.sleep(0.3)     # the renewal has the time to come in between
+        return entry
+
+    monkeypatch.setattr(caching, "_read_entry", slow)
+    looking = asyncio.create_task(cache.get("k") if meets_it == "get" else cache.cleanup_expired())
+    while not read.is_set():
+        await asyncio.sleep(0.001)
+    assert await cache.set("k", "new") is True
+    await looking
+    assert await cache.get("k") == "new"

@@ -249,6 +249,41 @@ class TestEnhancedToolServer:
         assert result["data"] == "legacy"
 
 
+class TestOwnDescriptions:
+    """``self_tool_descriptions`` of an instance over the texts of its type's schema.yaml."""
+
+    @staticmethod
+    def _todo(**config):
+        from plugins.todo.plugin import PLUGIN_FACTORY
+        return PLUGIN_FACTORY("list", AgentSystemConfig(), ToolServerConfig(type="todo", enabled=True, **config))
+
+    async def test_they_reach_the_tools_of_a_plugin_that_wraps_its_server(self):
+        """The object the registry holds hands out its inner server's ``get_tools()``."""
+        plain, described = self._todo(), self._todo(self_tool_descriptions={"list": "Only for the shopping"})
+        [name] = [tool["function"]["name"] for tool in plain.get_tools()]
+        assert name == "list" and plain.get_tools()[0]["function"]["description"] != "Only for the shopping"
+        assert described.get_tools()[0]["function"]["description"] == "Only for the shopping"
+        # and only the text differs
+        shown = {**described.get_tools()[0]["function"], "description": plain.get_tools()[0]["function"]["description"]}
+        assert shown == plain.get_tools()[0]["function"]
+
+    async def test_the_tools_a_server_hands_out_keep_their_own_text(self, test_configs, caplog):
+        entries = [{"type": "function", "function": {"name": "shared_a", "description": "of the type"}}]
+
+        class Server(ToolServer):
+            def get_tools(self):
+                return entries
+
+        config = ToolServerConfig(self_tool_descriptions={"shared_a": "of the instance", "shared_gone": "x"})
+        server = Server("shared", test_configs[0], config)
+        assert [tool.description for tool in await server.list_tools()] == ["of the instance"]
+        assert entries[0]["function"]["description"] == "of the type"
+        assert [r.levelname for r in caplog.records if "shared_gone" in r.getMessage()] == ["WARNING"]
+        server._list_tools_cache = None
+        await server.list_tools()
+        assert len([r for r in caplog.records if "shared_gone" in r.getMessage()]) == 1, "said at every listing"
+
+
 class TestErrorConditions:
     """Test error conditions and edge cases."""
     
@@ -292,4 +327,4 @@ class TestErrorConditions:
 
 if __name__ == "__main__":
     # Run tests if executed directly
-    pytest.main([__file__, "-v"])
+    pytest.main([__file__, "-v"])

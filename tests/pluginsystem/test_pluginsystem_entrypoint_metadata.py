@@ -1,6 +1,9 @@
 
 
 
+from importlib import metadata
+
+
 def test_entrypoint_plugin_metadata(monkeypatch, tmp_path):
     # Create a fake package directory with plugin.toml
     pkg_dir = tmp_path / "fakepkg"
@@ -25,6 +28,9 @@ def test_entrypoint_plugin_metadata(monkeypatch, tmp_path):
         def load(self):
             return self._factory
 
+        def matches(self, group):
+            return group == self.group
+
         def __repr__(self):
             return f"<FakeEP {self.name}>"
 
@@ -33,7 +39,7 @@ def test_entrypoint_plugin_metadata(monkeypatch, tmp_path):
     ep.group = "agent_system.tool_plugins"
 
     # Monkeypatch importlib.metadata.entry_points to return our fake entrypoint
-    monkeypatch.setattr("importlib.metadata.entry_points", lambda: [ep])
+    monkeypatch.setattr("importlib.metadata.entry_points", lambda: metadata.EntryPoints([ep]))
 
     # Monkeypatch importlib.util.find_spec to return a spec with submodule_search_locations
     from types import SimpleNamespace

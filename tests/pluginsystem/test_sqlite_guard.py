@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_system.plugins.sqlite_guard import Guard, connection, open_db
+from agent_system.plugins.sqlite_guard import Guard, connection, open_db, transaction
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 WRITERS, ROUNDS = 4, 60
@@ -58,6 +58,21 @@ def test_an_exception_rolls_the_transaction_back(tmp_path):
         raise RuntimeError("boom")
     with connection(path) as db:
         assert db.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("use", [Guard, transaction])
+def test_a_refused_commit_leaves_the_connection_usable(tmp_path, use):
+    """Any COMMIT may fail (a full disk); a violated deferred foreign key fails one here."""
+    db = open_db(tmp_path / "d.db", foreign_keys=True)
+    db.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+    db.execute("CREATE TABLE child (parent INTEGER REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED)")
+    with pytest.raises(sqlite3.IntegrityError), use(db):
+        db.execute("INSERT INTO child VALUES (7)")
+    assert not db.in_transaction
+    with use(db):
+        db.execute("INSERT INTO parent VALUES (1)")
+    assert [tuple(row) for row in db.execute("SELECT * FROM child UNION ALL SELECT * FROM parent")] == [(1,)]
+    db.close()
 
 
 def test_the_guard_is_one_transaction_for_nested_use_and_threads_take_turns(tmp_path):

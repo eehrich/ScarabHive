@@ -4,19 +4,10 @@ A plugin names its tasks -- the work an agent can take on, each with a default a
 per task in its own SQLite file: ``person`` (the panel offers no agent) or ``ai`` (the panel offers to start the chosen
 agent). Work only a person may do is named too (``PersonOnly``), so the panel can say so instead of staying silent.
 
-An agent is started the way the chat starts one: a run on ``/run`` in a session of its own, under the identity of
-the person who clicked (their cookie or key is passed on), so every gate of /run applies -- auth, the agent's role
-gate, the LLM permission. The run goes on in the background. The panel follows it where the person is: it asks for
-the run (``GET {base}/ai/runs/{session_id}``) -- its state and what the agent said and did so far, read from the
-session as the person may read it -- and shows that beside the work, with no need to switch to the chat. A person
-answers the agent there too (``POST {base}/ai/runs/{session_id}/reply``): the same session goes on with their text.
-
-Each run is kept in the plugin's SQLite file next to the choices, so a restart keeps the list. A run of an earlier
-process that was still running when it ended reads as ``interrupted``: runs go on in the process that started them.
-
-Every run also tells what it is doing as run events (``agent_system.run_events``): started, a heartbeat while it
-works, its end -- and the steps a hook plugin reports for it. ``GET /api/agent-runs/stream`` streams
-them; the panel no longer has to wait for the end to know the agent is alive.
+An agent is started as the chat starts one: a run on ``/run`` in a session of its own, with the cookie or key of the
+person who clicked, so every gate of /run applies. It goes on in the background, in the process that started it; the
+panel follows it (``AiTaskRoutes``) and hears of it as run events (``agent_system.run_events``). The runs are kept
+beside the choices; one that a restart cut off reads as ``interrupted``.
 """
 
 from __future__ import annotations
@@ -24,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -38,6 +30,7 @@ from agent_system.chat_actions import last_answer, message_role, message_text, o
 from agent_system.llm.tls import httpx_verify
 from agent_system.plugins.sqlite_guard import connection
 from agent_system.run_events import RunReporter
+from agent_system.services.user_data import register_user_data_holder
 from agent_system.utils.id import short_id
 
 logger = logging.getLogger(__name__)
@@ -45,12 +38,10 @@ logger = logging.getLogger(__name__)
 MODES = ("person", "ai")
 #: Request headers that carry who is asking; passed on to /run, nothing else.
 _IDENTITY = ("cookie", "authorization", "x-api-key")
-#: Runs started here, kept referenced until they end (a bare task may be collected while it runs).
+#: The runs started here, each until its end is kept and told (a bare task may be collected while it runs).
 _RUNNING: set[asyncio.Task] = set()
-#: The sessions a run of this process is working on now.
+#: The sessions a run of this process is working on now, until the run's end is kept.
 _LIVE: set[str] = set()
-#: The run events that end a run, kept referenced until written.
-_ENDING: set[asyncio.Task] = set()
 #: The request id of each run of this process at work, by session: what a cancel names (/api/requests/{id}/cancel).
 _REQUESTS: dict[str, str] = {}
 #: The job of each run of this process at work, by session: cancelled itself when no job of the server knows the id.
@@ -112,7 +103,12 @@ def llm_profiles(request: Request) -> dict[str, Any]:
 
 
 class AiSettings:
-    """A person's choice per task -- mode, agent and the LLM it runs on -- in a table of the plugin's own SQLite file."""
+    """A person's choice per task -- mode, agent and the LLM it runs on -- and the runs people started, in tables of
+    the plugin's own SQLite file.
+
+    Its owner has to keep the object for as long as the plugin runs: the removal of a deleted user's data reaches the
+    runs through it, and knows it by a weak reference only (services/user_data.py).
+    """
 
     def __init__(self, path: Path, tasks: tuple[AgentTask, ...]):
         self.path, self.tasks = path, {task.id: task for task in tasks}
@@ -128,6 +124,7 @@ class AiSettings:
                        "agent TEXT NOT NULL, title TEXT NOT NULL, who TEXT NOT NULL, started TEXT NOT NULL, ended TEXT, "
                        "state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', "
                        "process TEXT NOT NULL, turns INTEGER NOT NULL DEFAULT 1)")
+        register_user_data_holder(f"AI runs in {path}", self)
 
     # ── the runs ──────────────────────────────────────────────────────────────
 
@@ -140,6 +137,23 @@ class AiSettings:
                        f"({', '.join('?' for _ in RUN_FIELDS)})", values)
             db.execute("DELETE FROM ai_runs WHERE session_id NOT IN "
                        "(SELECT session_id FROM ai_runs ORDER BY started DESC LIMIT ?)", (MAX_RUNS,))
+
+    def save_end(self, run: dict[str, Any]) -> None:
+        """Keep how a run ended -- one that is gone by now (its user's data was removed) stays gone."""
+        with self._lock, connection(self.path) as db:
+            db.execute("UPDATE ai_runs SET ended = ?, state = ?, error = ?, summary = ? WHERE session_id = ?",
+                       (run["ended"], run["state"], run["error"], run["summary"], run["session_id"]))
+
+    async def remove_user_data(self, username: str, session_ids: list[str], before: float | None = None) -> int:
+        """Delete the runs a user started, and their name from the choices they made (services/user_data.py)."""
+        def remove() -> int:
+            until = _stamp(before) if before is not None else "~"      # after every date
+            with self._lock, connection(self.path) as db:
+                db.execute("UPDATE ai_tasks SET changed_by = NULL WHERE changed_by = ? COLLATE NOCASE AND changed <= ?",
+                           (username, until))
+                return db.execute("DELETE FROM ai_runs WHERE who = ? COLLATE NOCASE AND COALESCE(ended, started) <= ?",
+                                  (username, until)).rowcount
+        return await asyncio.to_thread(remove)
 
     @staticmethod
     def _shown(row: tuple) -> dict[str, Any]:
@@ -236,8 +250,12 @@ def _outcome(run: dict[str, Any], done: asyncio.Task) -> None:
     run["ended"] = _now()
 
 
+def _stamp(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds")
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return _stamp(time.time())
 
 
 async def report_end(reporter: RunReporter, run: dict[str, Any], review: bool = False, check_in: str = "") -> None:
@@ -267,7 +285,8 @@ async def launch(request: Request, agent: str, task: str, title: str, wait: floa
     refusal; one still running after that goes on in the background. With a ``store`` the run is kept there as it
     starts and as it ends, for the panel to follow (``record``: the run it goes on with). Either way it says what it
     does as run events (``source``: the plugin that started it); a ``review`` task ends waiting for its person to
-    check the work (``check_in``: where); ``llm_profile`` names the LLM it runs on (empty: the agent's own). The run has a request id of its own, so ``cancel_run`` can stop it.
+    check the work (``check_in``: where); ``llm_profile`` names the LLM it runs on (empty: the agent's own). The run
+    has a request id of its own, so ``cancel_run`` can stop it.
     A session a run of this process is still working in is refused (409): one run per session at a time.
     """
     wait = START_WAIT if wait is None else wait
@@ -279,11 +298,25 @@ async def launch(request: Request, agent: str, task: str, title: str, wait: floa
               "ended": None, "state": "running", "error": "", "summary": "", "process": PROCESS}
     record["turns"] = int(record.get("turns") or 0) + 1
     _LIVE.add(session_id)
-    if store is not None:
-        await asyncio.to_thread(store.save_run, record)
+    try:
+        if store is not None:
+            await asyncio.to_thread(store.save_run, record)
+    except BaseException:   # the file is locked, or the request was cancelled: no run will end and free the session
+        _LIVE.discard(session_id)
+        raise
     reporter = RunReporter(session_id, agent, who=str(record.get("who") or who or "local"), title=record["title"],
                            source=source, task=str(record.get("task") or task_id))
-    await reporter.started()
+
+    def cut_off(ending: threading.Thread | None) -> None:
+        """The request was cancelled meanwhile: the session is free once that end is written, it would end the next
+        run as well."""
+        def free() -> None:
+            if ending is not None:
+                ending.join()
+            _LIVE.discard(session_id)
+        asyncio.get_running_loop().run_in_executor(None, free)
+
+    await reporter.started_in_full(cut_off)
     reporter.keep_alive()
     headers = {name: value for name, value in request.headers.items() if name.lower() in _IDENTITY}
     if review:
@@ -301,38 +334,34 @@ async def launch(request: Request, agent: str, task: str, title: str, wait: floa
             return await client.post("/run", json=body, headers=headers)
 
     job = asyncio.create_task(run(), name=f"agent-task-{agent}-{session_id}")
-    _RUNNING.add(job)
     _JOBS[session_id] = job
 
-    def finished(done: asyncio.Task) -> None:
-        _RUNNING.discard(done)
-        _LIVE.discard(session_id)
-        if _JOBS.get(session_id) is done:
-            del _JOBS[session_id]
-        if _REQUESTS.get(session_id) == request_id:
-            del _REQUESTS[session_id]
-        _outcome(record, done)
-        ending = asyncio.ensure_future(report_end(reporter, {**record, "cancelled_by": _CANCELLED_BY.pop(session_id, "")},
-                                                  review=review, check_in=check_in))
-        _ENDING.add(ending)
-        ending.add_done_callback(_ENDING.discard)
-        if store is not None:
-            try:
-                store.save_run(record)
-            except Exception:  # the run's end is logged below either way; the list just misses it
-                logger.exception("the end of agent task %s in session %s was not kept", agent, session_id)
-        if done.cancelled():
-            return
-        if done.exception() is not None:
-            logger.error("agent task %s in session %s failed: %s", agent, session_id, done.exception())
-        elif done.result().status_code >= 400:
-            logger.warning("agent task %s in session %s refused: %s", agent, session_id, done.result().text[:300])
+    async def follow() -> None:
+        """The run's end, kept before it is told: whoever hears of it reads the run at once."""
+        try:
+            await asyncio.wait({job})
+            _outcome(record, job)
+            if record["state"] in ("failed", "refused"):
+                logger.warning("agent task %s in session %s %s: %s", agent, session_id, record["state"],
+                               record["error"][:300])
+            if store is not None:
+                await asyncio.to_thread(store.save_end, record)
+        except Exception:  # the list misses the end; the run events have it
+            logger.exception("the end of agent task %s in session %s was not kept", agent, session_id)
+        finally:
+            del _JOBS[session_id], _REQUESTS[session_id]
+            _LIVE.discard(session_id)
+        await report_end(reporter, {**record, "cancelled_by": _CANCELLED_BY.pop(session_id, "")}, review=review,
+                         check_in=check_in)
 
-    job.add_done_callback(finished)
-    try:
-        answer = await asyncio.wait_for(asyncio.shield(job), timeout=wait)
-    except asyncio.TimeoutError:
+    following = asyncio.create_task(follow(), name=f"agent-task-end-{session_id}")
+    _RUNNING.add(following)
+    following.add_done_callback(_RUNNING.discard)
+    if not (await asyncio.wait({following}, timeout=wait))[0]:
         return {"session_id": session_id, "agent": agent, "state": "running"}
+    if job.cancelled():
+        return {"session_id": session_id, "agent": agent, "state": "cancelled"}
+    answer = job.result()
     if answer.status_code >= 400:
         raise HTTPException(status_code=answer.status_code if answer.status_code < 500 else 502,
                             detail=f"{agent} could not start: {_detail(answer)}")

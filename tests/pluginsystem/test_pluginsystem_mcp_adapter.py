@@ -2,12 +2,14 @@
 Tests for Tool plugin Integration
 """
 
+import logging
+
 import pytest
 from unittest.mock import AsyncMock
 from typing import Any, Dict
 
 from agent_system.plugins.tool_adapter import PluginToolAdapter, PluginToolRegistry
-from agent_system.tools.base import ToolServerCapability
+from agent_system.tools.base import ToolDef, ToolServerCapability
 
 
 class MockPluginServer:
@@ -132,41 +134,42 @@ class TestPluginToolAdapterWithoutSchema:
         assert tools[0].input_schema["type"] == "object"
 
 
-class TestPluginToolAdapterWithExternalSchema:
-    """Test plugin adapter with external schema"""
+class TestWhatAnAdapterLists:
+    TOOL = ToolDef(name="probe_run", description="runs", input_schema={"type": "object"})
 
-    @pytest.fixture
-    def plugin_with_external_schema(self):
-        class PluginWithExternalSchema:
-            def __init__(self):
-                self.name = "external_schema_plugin"
+    async def test_a_list_tools_that_is_not_async_is_read_too(self):
+        class Plugin:
+            def list_tools(self):
+                return [TestWhatAnAdapterLists.TOOL]
 
-            async def call(self, tool: str, params: Dict[str, Any]) -> Any:
-                return f"Called {tool}"
+        assert await PluginToolAdapter("probe", Plugin()).list_tools() == [self.TOOL]
 
-        schema = {
-            "functions": [
-                {
-                    "name": "external_tool",
-                    "description": "Tool from external schema",
-                    "parameters": {"type": "object"}
-                }
-            ]
-        }
+    @pytest.mark.parametrize("method", ["list_tools", "get_tools"])
+    @pytest.mark.parametrize("error", [AttributeError, TypeError])
+    async def test_an_error_inside_the_plugin_is_raised_not_replaced_by_a_made_up_tool(self, method, error):
+        class Plugin:
+            async def call(self, tool, params):
+                return {}
 
-        plugin_server = PluginWithExternalSchema()
-        return PluginToolAdapter("external_schema_plugin", plugin_server, schema)
+        def broken(self):
+            raise error("a bug of the plugin")
 
-    @pytest.mark.asyncio
-    async def test_plugins_mcp_adapter_list_tools_from_external_schema(self, plugin_with_external_schema):
-        tools = await plugin_with_external_schema.list_tools()
+        setattr(Plugin, method, broken)
+        with pytest.raises(error, match="a bug of the plugin"):
+            await PluginToolAdapter("probe", Plugin()).list_tools()
 
-        assert len(tools) == 1
-        # Newer adapter behavior may use the plugin name as the tool name
-        # when schemas are external; accept either the explicit function
-        # name from the schema or the plugin name to remain compatible.
-        assert tools[0].name in ("external_tool", "external_schema_plugin")
-        assert "external" in (tools[0].description or "").lower()
+    async def test_a_plugin_that_offers_no_list_tools_answers_with_its_get_tools(self):
+        class Plugin:
+            async def list_tools(self):
+                raise NotImplementedError
+
+            def get_tools(self):
+                return [{"type": "function", "function": {"name": "probe_run"}}]
+
+        assert [tool.name for tool in await PluginToolAdapter("probe", Plugin()).list_tools()] == ["probe_run"]
+
+    async def test_a_plugin_that_cannot_be_called_has_no_tool(self):
+        assert await PluginToolAdapter("probe", object()).list_tools() == []
 
 
 class TestPluginToolRegistry:
@@ -196,6 +199,17 @@ class TestPluginToolRegistry:
 
         assert "test_plugin" in registry.list_servers()
         assert registry.get_server("test_plugin") is not None
+
+    @pytest.mark.asyncio
+    async def test_the_log_names_the_settings_of_a_registered_plugin_not_their_values(self, registry, caplog):
+        registry.plugin_factories["test_plugin"] = lambda name, config, ssl_verify=True: MockPluginServer(name)
+        with caplog.at_level(logging.DEBUG):
+            for _ in range(2):      # the second time it says that it was registered before
+                await registry.register_plugin("test_plugin", {"api_key": "value-of-the-key"},
+                                               {"llm_system": {"profiles": {"p": {"api_key": "value-of-the-other"}}}})
+        said = [r.getMessage() for r in caplog.records if "test_plugin" in r.getMessage()]
+        assert sum("'api_key'" in line for line in said) >= 2, said
+        assert "value-of-the" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_plugins_tool_registry_register_unknown_plugin(self, registry):
@@ -249,4 +263,4 @@ class TestPluginToolRegistry:
     @pytest.mark.asyncio
     async def test_plugins_tool_registry_call_plugin_tool_unknown_plugin(self, registry):
         with pytest.raises(Exception, match="Plugin unknown not registered"):
-            await registry.call_plugin_tool("unknown", "tool", {})
+            await registry.call_plugin_tool("unknown", "tool", {})

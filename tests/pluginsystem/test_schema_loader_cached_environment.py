@@ -8,7 +8,7 @@ from pathlib import Path
 
 import jinja2
 
-from agent_system.plugins import schema_loader
+from agent_system.core import schema_loader
 
 BASIC_AGENT_DIR = Path(__file__).resolve().parents[2] / "src" / "plugins" / "basic_agent"
 

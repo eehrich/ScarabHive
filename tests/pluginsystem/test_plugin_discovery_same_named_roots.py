@@ -93,6 +93,25 @@ def test_a_roots_conftest_is_no_plugin(tmp_path, monkeypatch):
     assert "tool" in found and "conftest" not in found and not ran.exists()
 
 
+@pytest.mark.parametrize("pair", [("a_folder/plugin.py", "b_folder/plugin.py"), ("a_folder/plugin.py", "a_file.py"),
+                                  ("a_file.py", "b_file.py")])
+@pytest.mark.parametrize("form", ["PLUGIN_NAME = 'twin'\nPLUGIN_FACTORY = Probe\n",
+                                  "def register():\n    return 'twin', Probe\n"])
+def test_two_plugins_of_one_name_in_one_root_the_first_is_kept_and_the_other_named(tmp_path, monkeypatch, caplog, pair, form):
+    monkeypatch.setattr(discovery, "discover_entrypoint_plugins", lambda group, failures=None: {})
+    root = tmp_path / "twin_root"
+    for place in pair:
+        (root / place).parent.mkdir(parents=True, exist_ok=True)
+        (root / place).write_text(f"class Probe:\n    origin = '{place}'\n\n\n{form}", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="agent_system.plugins.discovery"):
+        found = discovery.discover_all_plugins([root])
+
+    assert found["twin"].origin == pair[0]
+    warned = [r.getMessage() for r in caplog.records]
+    assert len(warned) == 1 and "'twin'" in warned[0] and str(root / pair[1]) in warned[0], warned
+
+
 def test_a_single_file_plugin_both_roots_have_stays_the_first_root_s(roots):
     one, two = roots
     for root, origin in ((one, "one"), (two, "two")):

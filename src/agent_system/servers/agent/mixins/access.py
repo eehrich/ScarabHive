@@ -1,7 +1,7 @@
 """Who may run the agent: its role gate (``metadata.min_role``) and the user a session is held for.
 
 The agent's access checks in one place, asked by run_events, Agent.call, the tool session and
-SchemaBasedToolMixin.call: whether the caller may run this agent (_run_denial, _tool_call_denial),
+SchemaBasedAgent.call: whether the caller may run this agent (_run_denial, _tool_call_denial),
 which user a run's tool calls run for (tool_user), and whether a session is held for another user
 (_foreign_session).
 """

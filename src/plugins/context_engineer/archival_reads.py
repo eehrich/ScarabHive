@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from agent_system.utils.synchronized import synchronized
+
 from .archival_base import ArchivalBase
-from .archival_records import ArchivedMessage, _synchronized
+from .archival_records import ArchivedMessage
 
 logger = logging.getLogger(__name__)
 
@@ -14,7 +16,7 @@ logger = logging.getLogger(__name__)
 class ArchivalReads(ArchivalBase):
     """Reading the archive back: a session's messages, one entry, counts and stats."""
 
-    @_synchronized
+    @synchronized
     def get_session_messages(
         self,
         session_id: str | None = None,
@@ -65,7 +67,7 @@ class ArchivalReads(ArchivalBase):
         cursor = self._db.execute(query, params)
         return [ArchivedMessage.from_row(row) for row in cursor.fetchall()]
 
-    @_synchronized
+    @synchronized
     def get(self, entry_id: str) -> ArchivedMessage | None:
         """One archived message by its id — a primary-key lookup.
 
@@ -84,7 +86,7 @@ class ArchivalReads(ArchivalBase):
         ).fetchone()
         return ArchivedMessage.from_row(row) if row else None
 
-    @_synchronized
+    @synchronized
     def count_session_messages(self, session_id: str | None = None,
                                role: str | None = None) -> int:
         """How many archived messages a session has — the total a pager needs
@@ -98,7 +100,7 @@ class ArchivalReads(ArchivalBase):
         row = self._db.execute(query, params).fetchone()
         return int(row[0]) if row else 0
 
-    @_synchronized
+    @synchronized
     def get_stats(self, session_id: str | None = None) -> dict[str, Any]:
         """Get statistics about archived messages.
         

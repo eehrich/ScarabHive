@@ -664,6 +664,9 @@ class TestErrorResultsReachTheStatusStream:
             async def fine(self, params):
                 return {"status": "success", "rows": 3}
 
+            async def stopped(self, params):
+                return {"status": "error", "error": "Cancelled by user", "cancelled": True}
+
             async def speaks_for_itself(self, params):
                 await params["_status"].error("host unreachable: db-1")
                 return {"status": "error", "error": "host unreachable: db-1"}
@@ -743,6 +746,14 @@ class TestErrorResultsReachTheStatusStream:
         server = self._server(system_config, server_config)
         _, events = await self._events(server, action)
         assert [e.phase for e in events] == [StatusPhase.START, StatusPhase.END]
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_was_stopped_ends_as_cancelled(self, system_config, server_config):
+        from agent_system.tools.status import StatusPhase
+
+        server = self._server(system_config, server_config)
+        _, events = await self._events(server, "stopped")
+        assert [(e.phase, e.message) for e in events[1:]] == [(StatusPhase.END, "cancelled")]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("action,phase,message", [
@@ -837,3 +848,45 @@ class _AsyncCallableGreet:
 async def test_a_tool_whose_call_is_async_is_awaited(simple_server):
     simple_server.greet = _AsyncCallableGreet()
     assert await simple_server.call('greet', {'name': 'Ada'}) == "Hello, Ada!"
+
+
+@pytest.mark.parametrize("tool", [
+    ToolDef("own_search", "", {}),
+    {"type": "function", "function": {"name": "own_search", "parameters": {}}},
+    {"name": "own_search", "input_schema": {}},
+], ids=["ToolDef", "openai", "flat"])
+async def test_a_list_tools_of_its_own_says_what_can_be_called(system_config, server_config, tool):
+    class Own(ToolServer):
+        async def list_tools(self):
+            return [tool]
+
+        async def own_search(self, params):
+            return "found"
+
+        async def wipe(self, params):
+            return "wiped"
+
+    server = Own("own", system_config, server_config)
+    assert await server.call("own_search", {}) == "found"
+    for name in ("wipe", "own_wipe"):
+        with pytest.raises(ValueError, match="own_search"):
+            await server.call(name, {})
+
+
+async def test_the_declared_tools_are_not_listed_anew_for_a_call(system_config, server_config):
+    """A list_tools() of its own that renders the schema again (an agent list in it) is asked by whoever lists."""
+    class Rendering(ToolServer):
+        listed = 0
+
+        def get_tools(self):
+            return [{"type": "function", "function": {"name": "spawn", "parameters": {}}}]
+
+        async def list_tools(self):
+            self.listed += 1
+            return await super().list_tools()
+
+        async def spawn(self, params):
+            return "spawned"
+
+    server = Rendering("own", system_config, server_config)
+    assert await server.call("spawn", {}) == "spawned" and server.listed == 0

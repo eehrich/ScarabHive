@@ -54,8 +54,8 @@ async def test_a_plugin_of_another_root_gets_its_schema(factory, tmp_path, monke
     registry = PluginToolRegistry()
     registry.plugin_factories["schemaplug"] = factory
     await registry.register_plugin("schemaplug")
-    tools = await registry.get_server("schemaplug").list_tools()
-    assert [tool.name for tool in tools] == ["schemaplug_ping"]
+    schema = registry.get_server("schemaplug").plugin_schema
+    assert [function["name"] for function in schema["functions"]] == ["schemaplug_ping"]
 
 
 def test_without_a_factory_the_plugins_folder_below_cwd_is_used(tmp_path, monkeypatch):

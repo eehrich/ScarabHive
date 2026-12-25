@@ -645,6 +645,23 @@ class RunReporter:
             keep_awake.hold(self)
         return event
 
+    async def started_in_full(self, cut_off: Callable[[threading.Thread | None], None] | None = None,
+                              ) -> dict[str, Any] | None:
+        """``started`` for a caller that may be cancelled while the start is being written: cut off there, the run would
+        stand at work with nobody to end it. It is written to its end, the run is ended as cancelled then, and
+        ``cut_off`` hears of the thread that writes it (``end_detached``): the session's next run waits for that."""
+        starting = asyncio.ensure_future(self.started())
+        try:
+            return await asyncio.shield(starting)
+        except BaseException:
+            def end(_started: asyncio.Future) -> None:
+                thread = self.end_detached("run.cancelled")
+                if cut_off is not None:
+                    cut_off(thread)
+
+            starting.add_done_callback(end)
+            raise
+
     async def step(self, label: str, *, index: int | None = None, total: int | None = None, key: str = "",
                    labels: dict[str, str] | None = None, touching: Iterable[str] = (),
                    progress: float | None = None, eta_s: int | None = None) -> dict[str, Any] | None:

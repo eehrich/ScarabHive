@@ -31,9 +31,7 @@ external_servers:
     timeout: 5.0
 
   cache:
-    enabled: true
-    tool_list_ttl: 30.0
-    max_size: 1000
+    tool_list_ttl: 30.0   # seconds the tool lists are kept
 ```
 
 **Note**: System-wide settings (ports, security, etc.) are configured in `config/config.yaml`.

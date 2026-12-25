@@ -6,6 +6,11 @@ test process sees it -- each plugin built from its entry in the real config, by 
 with the ``data_path`` its module bound at import. A path the entry sets itself, wherever it points, would bypass
 the conftest and turns this red. A test that starts an agent in a process of its own is out of this reach.
 """
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 from agent_system import paths
 from agent_system.config.settings import load_settings
 from agent_system.paths import PROJECT_ROOT
@@ -44,6 +49,20 @@ def test_the_usage_tracker_keeps_its_database_in_the_directory_of_the_run():
     plugin = PLUGIN_FACTORY("context_usage_tracker", None, _server("context_usage_tracker"))
     assert plugin.tracker.db_path.name == "usage.db", plugin.tracker.db_path
     _in_the_directory_of_the_run(plugin.tracker.db_path, "context_usage_tracker.json")
+
+
+def test_a_module_imported_before_the_conftest_is_sent_there_too():
+    """As a pytest plugin given with ``-p`` does: pytest imports it before the conftest."""
+    script = ("from agent_system import run_events\nimport conftest\n"
+              "print('stores', conftest._TEST_CAPTURE_DIR, run_events.data_path('run_events', 'run_events.db'), sep='|')\n")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(PROJECT_ROOT / "src"), str(PROJECT_ROOT))),
+           "AGENT_SYSTEM_TEST_NO_REAP": "1"}
+    done = subprocess.run([sys.executable, "-c", script], cwd=PROJECT_ROOT, env=env, capture_output=True, text=True,
+                          timeout=120)
+    assert done.returncode == 0, done.stderr
+    [line] = [line for line in done.stdout.splitlines() if line.startswith("stores|")]  # among the conftest's own
+    run, opened = map(Path, line.split("|")[1:])
+    assert run in opened.parents, f"a test run captures into {opened}"
 
 
 def test_the_run_events_keep_their_database_in_the_directory_of_the_run():

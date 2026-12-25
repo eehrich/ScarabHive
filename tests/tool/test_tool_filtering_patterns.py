@@ -65,6 +65,11 @@ class TestToolFilteringPatterns:
         would be for nothing."""
         assert server_matches_patterns("files", [pattern]) is passes
 
+    def test_the_name_of_a_tool_lets_its_server_through(self):
+        assert server_matches_patterns("terminal", ["terminal_execute"])
+        assert not server_matches_patterns("term", ["terminal_execute"])
+        assert not server_matches_patterns("terminal.execute", ["terminal_execute"])  # an external tool: with the dot
+
     def test_server_name_still_matches(self):
         """Test that bare server names can still be matched."""
         assert server_matches_patterns("web_scraper", ["web_scraper"])

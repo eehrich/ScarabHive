@@ -8,9 +8,10 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from agent_system.llm.token_utils import estimate_content_tokens
+from agent_system.utils.synchronized import synchronized
 
 from .archival_base import ArchivalBase
-from .archival_records import _entry_id, _message_text, _synchronized
+from .archival_records import _entry_id, _message_text
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ class ArchivalWrites(ArchivalBase):
             self._index_semantic([entry_id], [document], [vector_meta])
         return entry_id
 
-    @_synchronized
+    @synchronized
     def _store_row(
         self,
         message: dict[str, Any],
@@ -204,7 +205,7 @@ class ArchivalWrites(ArchivalBase):
             return False
         return self._index_semantic(ids, documents, metadatas)
 
-    @_synchronized
+    @synchronized
     def _store_many_rows(
         self,
         messages: list[dict[str, Any]],

@@ -1,16 +1,11 @@
-"""
-Plugin Web Interface and Registry
-
-Provides web capabilities for AgentSystem plugins including endpoints,
-static assets, and UI panels. Includes centralized security enforcement
-for all plugin-provided HTTP endpoints.
-"""
+"""The web side of plugins: what one may serve (``PluginWebInterface``), the registry that mounts it in the app, and who
+may call it (``PluginEndpointSecurityEnforcer``, the ``auth.plugin_security`` of the config)."""
 
 from __future__ import annotations
 
 import fnmatch
 import logging
-from typing import Any, Dict, Optional, TYPE_CHECKING
+from typing import Any, Awaitable, Callable, Dict, Optional, TYPE_CHECKING
 from pathlib import Path
 from abc import ABC
 
@@ -30,58 +25,32 @@ class PluginWebInterface(ABC):
     """Base interface for plugins with web capabilities"""
     
     def get_web_router(self) -> Optional[APIRouter]:
-        """Return FastAPI router with plugin endpoints
-        
-        Returns:
-            Optional[APIRouter]: Router with plugin-specific endpoints,
-                                or None if plugin has no web endpoints
-        """
+        """The plugin's routes; None when it has none."""
         return None
     
     def get_static_assets(self) -> Optional[Path]:
-        """Return path to plugin static assets (JS/CSS/HTML)
-        
-        Returns:
-            Optional[Path]: Path to static assets directory,
-                           or None if plugin has no static assets
+        """The folder served at ``/plugins/{name}/static/`` (JS, CSS, images); None when there is none.
+
+        The plugin's own check does not cover it: its files go to whoever the app lets in, never put data there.
         """
         return None
     
     def get_security_config(self) -> Dict[str, Any]:
-        """Return security configuration for endpoints
-        
-        Returns:
-            Dict[str, Any]: Security configuration with keys:
-                - require_auth: bool, whether endpoints require authentication
-                - cors_origins: List[str], allowed CORS origins 
-                - rate_limit: str, rate limit spec like "10/minute" (optional)
-                - content_security_policy: str, CSP header value (optional)
+        """What the plugin asks of whoever calls its routes, whatever the config says (``auth.plugin_security``):
+
+        - ``min_role``: the least role ("admin"); a rule in the config may ask for more, not for less.
+        - ``accept_api_keys``: also take a user's API key (``Authorization: Bearer`` or ``X-API-Key``).
+
+        A plugin whose method raises is not served.
         """
-        return {
-            "require_auth": False,
-            "cors_origins": [],
-            "rate_limit": None,
-            "content_security_policy": None
-        }
+        return {}
 
 
 class PluginEndpointSecurityEnforcer:
-    """
-    Centralized security enforcement for plugin web endpoints.
-    
-    This class handles:
-    - Plugin-level default policies
-    - Per-plugin overrides
-    - Pattern-based endpoint rules
-    - Audit logging of refused plugin endpoint access (logs/security.log)
-    """
+    """What the config asks of whoever calls a plugin's route: a rule for its path, else the plugin's override, else the
+    default. Refused calls go to logs/security.log."""
     
     def __init__(self, auth_config: Optional["AuthConfig"] = None):
-        """Initialize the enforcer with auth configuration.
-        
-        Args:
-            auth_config: Authentication configuration from config.yaml
-        """
         self.auth_config = auth_config
         logger.info("PluginEndpointSecurityEnforcer initialized")
     
@@ -91,16 +60,7 @@ class PluginEndpointSecurityEnforcer:
         logger.debug("PluginEndpointSecurityEnforcer config updated")
     
     def get_plugin_policy(self, plugin_name: str, path: str, method: str = "GET") -> Dict[str, Any]:
-        """Get the security policy for a plugin endpoint.
-        
-        Args:
-            plugin_name: Name of the plugin
-            path: Request path (e.g., "/plugins/todo/panel")
-            method: HTTP method
-        
-        Returns:
-            Dict with 'requires_auth', 'min_role', and 'description'
-        """
+        """``requires_auth``, ``min_role`` and a ``description`` for a request to *path*, e.g. "/plugins/todo/panel"."""
         if not self.auth_config or not self.auth_config.enabled:
             return {
                 "requires_auth": False,
@@ -136,29 +96,20 @@ class PluginEndpointSecurityEnforcer:
         }
     
     def _match_pattern(self, pattern: str, path: str, method: str) -> bool:
-        """Match a pattern against path and method.
-        
-        Supports:
-        - Exact match: "/plugins/todo/panel"
-        - Wildcard: "/plugins/*/admin/*"
-        - Method prefix: "POST /plugins/todo/*"
-        """
+        """Whether a rule's pattern is about this request: a path ("/plugins/todo/panel") or a glob
+        ("/plugins/*/admin/*"), either with a method in front ("POST /plugins/todo/*")."""
         pattern = pattern.strip()
         method = method.upper()
         
-        # Parse method prefix if present -- the same reading the app routes'
-        # rules get (auth/enforcement.py). Imported here like every auth name
-        # in this module; the auth package imports its database and security
-        # modules on first import.
+        # Imported here like every auth name in this module: the auth package
+        # imports its database and security modules on first import.
         from agent_system.auth.enforcement import split_method_prefix
         pattern_method, pattern_path = split_method_prefix(pattern)
         
-        # Check method match
         if pattern_method != "*" and pattern_method != method:
             return False
         
-        # Check path match with glob
-        return fnmatch.fnmatch(path, pattern_path)
+        return fnmatch.fnmatchcase(path, pattern_path)  # as the router matches it, on every system
     
     def audit_denied(
         self,
@@ -168,16 +119,9 @@ class PluginEndpointSecurityEnforcer:
         user_id: Optional[str],
         reason: str
     ) -> None:
-        """Log a refused plugin endpoint access to logs/security.log, with the plugin rule's reason.
+        """Log a refused request to logs/security.log with the *reason*; ``user_id`` None: nobody signed in.
 
         Allowed requests are left to the app-wide audit, which logs every request.
-
-        Args:
-            plugin_name: Name of the plugin
-            path: Request path
-            method: HTTP method
-            user_id: User ID, None for anonymous
-            reason: Reason for the refusal
         """
         if not self.auth_config or not self.auth_config.endpoint_security.audit_enabled:
             return
@@ -190,12 +134,11 @@ class PluginEndpointSecurityEnforcer:
         )
 
 
-# Global plugin endpoint security enforcer
 _plugin_security_enforcer: Optional[PluginEndpointSecurityEnforcer] = None
 
 
 def get_plugin_security_enforcer() -> PluginEndpointSecurityEnforcer:
-    """Get the global plugin security enforcer."""
+    """The process's enforcer."""
     global _plugin_security_enforcer
     if _plugin_security_enforcer is None:
         _plugin_security_enforcer = PluginEndpointSecurityEnforcer()
@@ -203,7 +146,7 @@ def get_plugin_security_enforcer() -> PluginEndpointSecurityEnforcer:
 
 
 def init_plugin_security(auth_config: "AuthConfig") -> PluginEndpointSecurityEnforcer:
-    """Initialize the plugin security enforcer with config."""
+    """The process's enforcer, with this config from now on."""
     global _plugin_security_enforcer
     if _plugin_security_enforcer is None:
         _plugin_security_enforcer = PluginEndpointSecurityEnforcer(auth_config)
@@ -220,20 +163,25 @@ class PluginWebRegistry:
         self.active_routers: Dict[str, APIRouter] = {}
         self.static_mounts: Dict[str, Path] = {}
         self.security_configs: Dict[str, Dict[str, Any]] = {}
+        #: What each plugin whose routes are in an app asked for when they were mounted: they stay there and keep that
+        #: guard, whatever becomes of the plugin.
+        self.mounted_with: Dict[str, Dict[str, Any]] = {}
         logger.info("PluginWebRegistry initialized")
     
     def register_web_plugin(self, name: str, plugin) -> None:
-        """Register a plugin's web capabilities
-        
-        Args:
-            name: Plugin name/identifier
-            plugin: Plugin instance implementing PluginWebInterface or having web methods
-        """
+        """Take in what *plugin* serves: a PluginWebInterface, or any object with some of its methods."""
         logger.info(f"Registering web capabilities for plugin: {name}")
         
+        try:
+            security_config = plugin.get_security_config() if hasattr(plugin, 'get_security_config') else {}
+        except Exception:
+            logger.exception("Plugin %s is not served: its get_security_config() failed, "
+                             "and with it the role its routes ask for", name)
+            self.unregister_web_plugin(name)
+            return
         self.web_plugins[name] = plugin
+        self.security_configs[name] = security_config or {}
         
-        # Register router if provided
         try:
             if hasattr(plugin, 'get_web_router'):
                 router = plugin.get_web_router()
@@ -243,7 +191,6 @@ class PluginWebRegistry:
         except Exception as e:
             logger.warning(f"Failed to get router for plugin {name}: {e}")
         
-        # Register static assets if provided  
         try:
             if hasattr(plugin, 'get_static_assets'):
                 static_path = plugin.get_static_assets()
@@ -252,25 +199,9 @@ class PluginWebRegistry:
                     logger.debug(f"Registered static assets for plugin {name}: {static_path}")
         except Exception as e:
             logger.warning(f"Failed to get static assets for plugin {name}: {e}")
-        
-        # Store security configuration
-        try:
-            if hasattr(plugin, 'get_security_config'):
-                security_config = plugin.get_security_config()
-                self.security_configs[name] = security_config
-                logger.debug(f"Registered security config for plugin {name}")
-            else:
-                self.security_configs[name] = {}
-        except Exception as e:
-            logger.warning(f"Failed to get security config for plugin {name}: {e}")
-            self.security_configs[name] = {}
     
     def unregister_web_plugin(self, name: str) -> None:
-        """Unregister a plugin's web capabilities
-        
-        Args:
-            name: Plugin name/identifier
-        """
+        """Forget a plugin; routes already in an app stay there."""
         logger.info(f"Unregistering web capabilities for plugin: {name}")
         
         self.web_plugins.pop(name, None)
@@ -279,26 +210,18 @@ class PluginWebRegistry:
         self.security_configs.pop(name, None)
     
     def get_security_config(self, plugin_name: str) -> Dict[str, Any]:
-        """Get security configuration for a specific plugin
-        
-        Args:
-            plugin_name: Name of the plugin
-            
-        Returns:
-            Dict[str, Any]: Security configuration for the plugin
-        """
+        """What the plugin's ``get_security_config()`` said; {} for one that is not registered."""
         return self.security_configs.get(plugin_name, {})
     
     def effective_policy(self, enforcer: PluginEndpointSecurityEnforcer, plugin_name: str, path: str,
                          method: str = "GET") -> Dict[str, Any]:
-        """The enforcer's policy, raised to the role the plugin's type declares (``min_role`` in its
-        get_security_config). The rules in config match request paths, that is instance names: a
-        renamed or a second ssh_control instance fell to the default role, every user's. A type
-        that declares a role keeps it under any name; a rule may ask for more, never for less."""
+        """The enforcer's policy, raised to the role the plugin itself declares (``min_role``,
+        :meth:`_declared`). The rules in the config match request paths, that is instance names: a second
+        instance of an admin-only plugin would fall to the default role. A rule may ask for more, never for less."""
         from agent_system.auth.enforcement import meets_role
 
         policy = enforcer.get_plugin_policy(plugin_name, path, method)
-        declared = (self.security_configs.get(plugin_name) or {}).get("min_role")
+        declared = self._declared(plugin_name).get("min_role")
         if not declared or not (enforcer.auth_config and enforcer.auth_config.enabled):
             return policy
         current = policy.get("min_role")
@@ -307,37 +230,17 @@ class PluginWebRegistry:
         return {"requires_auth": True, "min_role": declared,
                 "description": f"{policy.get('description')}; the plugin type requires {declared}"}
 
-    def apply_to_app(self, app: FastAPI, auth_config: Optional["AuthConfig"] = None) -> None:
-        """Apply all registered web capabilities to FastAPI app with security enforcement.
-        
-        Args:
-            app: FastAPI application instance
-            auth_config: Optional auth configuration for security enforcement
-        """
-        logger.info("Applying plugin web capabilities to FastAPI app")
-        
-        # Initialize security enforcer if auth config provided
-        security_enforcer = None
-        if auth_config:
-            security_enforcer = init_plugin_security(auth_config)
-            logger.info("Plugin endpoint security enforcer initialized")
-        
-        # Create security dependency for plugin routes
+    def _declared(self, plugin_name: str) -> Dict[str, Any]:
+        """What the plugin asks of whoever calls its routes: said when they were mounted, else as it stands now."""
+        return self.mounted_with.get(plugin_name, self.get_security_config(plugin_name))
+
+    def _guard_for(self, plugin_name: str, security_enforcer: PluginEndpointSecurityEnforcer,
+                   auth_config: "AuthConfig") -> Callable[[Request], Awaitable[Any]]:
+        """The dependency on every route of one plugin: its role, its overrides and whether it takes API keys are the
+        plugin's own, wherever its router puts the routes. The rules in the config match the path."""
         async def plugin_security_dependency(request: Request):
-            """Dependency that enforces security on plugin endpoints."""
-            if not security_enforcer or not auth_config or not auth_config.enabled:
-                return None
-            
             path = request.url.path
             method = request.method
-            
-            # Extract plugin name from path (e.g., "/plugins/todo/panel" -> "todo")
-            plugin_name = "unknown"
-            path_parts = path.strip("/").split("/")
-            if len(path_parts) >= 2 and path_parts[0] == "plugins":
-                plugin_name = path_parts[1]
-            elif len(path_parts) >= 2 and path_parts[0] == "api" and path_parts[1] == "plugins":
-                plugin_name = path_parts[2] if len(path_parts) > 2 else "unknown"
             
             # Get security policy
             policy = self.effective_policy(security_enforcer, plugin_name, path, method)
@@ -358,7 +261,7 @@ class PluginWebRegistry:
                 from agent_system.auth.security import bearer_api_key
 
                 credentials = await bearer_scheme(request)
-                takes_keys = bool((self.security_configs.get(plugin_name) or {}).get("accept_api_keys"))
+                takes_keys = bool(self._declared(plugin_name).get("accept_api_keys"))
                 if not takes_keys and credentials is not None and bearer_api_key(credentials.credentials):
                     found = None
                 else:
@@ -416,8 +319,18 @@ class PluginWebRegistry:
                     )
 
             return user
+
+        return plugin_security_dependency
+
+    def apply_to_app(self, app: FastAPI, auth_config: Optional["AuthConfig"] = None) -> None:
+        """Mount what the registered plugins serve; with sign-in on (``auth_config.enabled``) behind their guards."""
+        logger.info("Applying plugin web capabilities to FastAPI app")
+
+        security_enforcer = None
+        if auth_config:
+            security_enforcer = init_plugin_security(auth_config)
+            logger.info("Plugin endpoint security enforcer initialized")
         
-        # Include plugin routers with security dependency
         for name, router in self.active_routers.items():
             try:
                 # The check goes on the include, not on each route: it then covers a router the
@@ -426,7 +339,7 @@ class PluginWebRegistry:
                 # same router twice does not stack it.
                 if auth_config and auth_config.enabled:
                     app.include_router(router, tags=[f"plugin-{name}"],
-                                       dependencies=[Depends(plugin_security_dependency)])
+                                       dependencies=[Depends(self._guard_for(name, security_enforcer, auth_config))])
                     logger.info(f"Mounted secured web router for plugin {name}")
                 else:
                     app.include_router(router, tags=[f"plugin-{name}"])
@@ -434,6 +347,7 @@ class PluginWebRegistry:
             except Exception as e:
                 logger.error(f"Failed to mount router for plugin {name}: {e}")
                 continue
+            self.mounted_with[name] = dict(self.get_security_config(name))
             # Every process builds its plugins and asks them for their router; only the app's
             # serves it. A plugin that tells others its route is reachable (the MCP gateway's
             # grants) learns here that it is.
@@ -444,7 +358,7 @@ class PluginWebRegistry:
                 except Exception:
                     logger.exception("Plugin %s failed on router_mounted", name)
         
-        # Mount static assets (no auth required for static files)
+        # A mount has no dependencies: only the app-wide rules (a signed-in user) hold for these files
         for name, path in self.static_mounts.items():
             try:
                 mount_path = f"/plugins/{name}/static"
@@ -466,15 +380,14 @@ class PluginWebRegistry:
             """Get current plugin security configuration status."""
             enforcer = get_plugin_security_enforcer()
             
-            # Build status for each plugin
             plugin_status = {}
-            for name in self.active_routers.keys():
+            for name in self.mounted_with:
                 policy = self.effective_policy(enforcer, name, f"/plugins/{name}/", "GET")
                 plugin_status[name] = {
                     "has_router": True,
                     "has_static": name in self.static_mounts,
                     "security_policy": policy,
-                    "plugin_security_config": self.security_configs.get(name, {}),
+                    "plugin_security_config": self._declared(name),
                 }
             
             return {
@@ -492,5 +405,5 @@ class PluginWebRegistry:
         logger.info(f"Applied web capabilities for {len(self.web_plugins)} plugins")
 
 
-# Global plugin web registry instance
-plugin_web_registry = PluginWebRegistry()
+#: The process's registry.
+plugin_web_registry = PluginWebRegistry()

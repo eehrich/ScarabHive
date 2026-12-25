@@ -386,7 +386,7 @@ async def test_sequential_thinking_names_session_and_count():
     cfg.max_history_size = 20
     server = SequentialThinkingServer("seq", AgentSystemConfig(), cfg)
 
-    result, closing = await run_tool(server, "seq_execute", {
+    result, closing = await run_tool(server, "seq", {
         "thought": "first step", "thought_number": 1, "total_thoughts": 2,
         "next_thought_needed": True, "session_id": "s-line",
     })

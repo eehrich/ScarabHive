@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 
+from agent_system.utils.synchronized import synchronized
+
 from .archival_base import ArchivalBase
-from .archival_records import ArchivedMessage, _fused, _synchronized
+from .archival_records import ArchivedMessage, _fused
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +128,7 @@ class ArchivalSearch(ArchivalBase):
 
         return ''.join(parts)
 
-    @_synchronized
+    @synchronized
     def _search_text(
         self,
         query: str,

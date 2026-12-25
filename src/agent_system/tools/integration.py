@@ -1,10 +1,7 @@
-"""
-Tool integration Module
+"""Starts the configured tool servers with their hooks and offers one interface to list and call their tools.
 
-Wires the tool servers into the AgentSystem:
-- Builds a tool server per configured plugin
-- Connects to external MCP servers as clients
-- Provides one interface for listing and calling tools
+The connections to external MCP servers belong to the ``mcp_client`` plugin; it is found as the provider of the
+``external_tools`` capability (``plugins/capabilities.py``).
 """
 
 from __future__ import annotations
@@ -16,7 +13,6 @@ from fastapi import FastAPI
 from .. import app_state
 from ..plugins import capabilities
 from ..plugins.tool_adapter import plugin_tool_registry
-from .tool_cache import ToolCache
 from ..config.models import AgentSystemConfig, RemoteMCPConfig
 
 logger = logging.getLogger(__name__)
@@ -25,39 +21,12 @@ logger = logging.getLogger(__name__)
 class ToolServerIntegration:
     """Boots the plugins and finds whoever federates external tools."""
 
-    def __init__(self, app: Optional[FastAPI] = None, config: AgentSystemConfig = None):
-        if config is None:
-            raise ValueError("AgentSystemConfig is required for ToolServerIntegration initialization")
-
-        # Store full config for network settings access
+    def __init__(self, config: AgentSystemConfig):
         self.config = config
 
         self.plugin_registry = plugin_tool_registry
         self.initialized = False
         self.servers_bootstrapped = False
-
-        # Tool caching with config-aware invalidation
-        cache_enabled = config.external_servers.cache.enabled if (
-            config.external_servers and 
-            config.external_servers.cache
-        ) else True
-        cache_max_size = config.external_servers.cache.max_size if (
-            config.external_servers and 
-            config.external_servers.cache
-        ) else None
-        self._tool_cache = ToolCache(enabled=cache_enabled, max_size=cache_max_size)
-
-        # A plugin that connects a new external server tells us through this
-        # callback; without it a freshly connected server would stay invisible
-        # for a whole cache TTL (an hour, with the shipped config).
-        capabilities.on_tool_catalog_changed(self._tool_cache.invalidate)
-
-    # ------------------------------------------------------------------ external
-    #
-    # Foreign MCP servers are no longer this class's business -- the mcp_client
-    # plugin owns the connections and the protocol. What is left here is the
-    # lookup, so the callers that ask an "tool integration" about external
-    # servers keep working while the ownership sits where it belongs.
 
     @property
     def external_provider(self) -> Optional[Any]:
@@ -77,8 +46,6 @@ class ToolServerIntegration:
         if self.initialized:
             return
 
-        # Again after a shutdown, which removed it. Idempotent.
-        capabilities.on_tool_catalog_changed(self._tool_cache.invalidate)
         await self._bootstrap_servers(config)
         await self._register_plugin_hooks(config)
         # Sweep: the synchronous bootstrap path cannot await a lifecycle hook,
@@ -109,19 +76,10 @@ class ToolServerIntegration:
         await register_all_plugin_hooks(self.plugin_registry, config)
 
     async def shutdown(self) -> None:
-        """Shutdown tool integration.
-
-        Stops every registered plugin, which is what closes the external
-        connections now that the client plugin owns them.
-        """
+        """Stop every registered plugin; the client plugin closes the external connections with it."""
         logging.getLogger(__name__).debug("ToolServerIntegration.shutdown() called")
         await self.plugin_registry.shutdown_all()
-        # Each integration adds its own cache's invalidate to a process-wide
-        # list; left there, every integration ever built stays alive in it.
-        capabilities.remove_tool_catalog_listener(self._tool_cache.invalidate)
-        # A shut-down integration must not claim to be initialized -- the
-        # agent-side setup uses this flag to decide whether a (re-)initialize
-        # is needed.
+        # The agent's setup asks this flag whether to initialize again.
         self.initialized = False
         logging.getLogger(__name__).debug("ToolServerIntegration.shutdown() completed")
         logger.info("tool integration shut down")
@@ -153,46 +111,21 @@ class ToolServerIntegration:
         try:
             await pool.connect(server_name)
             logger.info(f"Successfully reconnected to external MCP server: {server_name}")
-            await self.invalidate_tools_cache()
             return True
         except Exception as e:
             logger.debug(f"Failed to reconnect to external MCP server {server_name}: {e}")
             return False
 
     async def list_all_tools(self) -> Dict[str, Dict[str, List[Any]]]:
-        """List all available tools from plugins and external servers"""
-        # Compute config hash for cache invalidation
-        cache_config = {
-            "external_servers": {
-                name: {
-                    "url": server.url,
-                    "blocked_tools": server.tools.blocked if server.tools else []
-                }
-                for name, server in self.configured_external_servers.items()
-            },
-            # The connected set, taken BEFORE the listing: a server connected
-            # while this listing runs (connect: on_demand, from another run)
-            # would otherwise be frozen out -- this cache has no TTL, and the
-            # listing's set() would land after the connect's invalidate().
-            "connected": sorted(self.list_external_clients()),
-            "plugins": self.plugin_registry.list_servers()
-        }
-        config_hash = self._tool_cache.compute_config_hash(cache_config)
-        
-        # Try to get from cache
-        cached_result = await self._tool_cache.get("all_tools", config_hash)
-        if cached_result is not None:
-            logger.debug("Returning cached tools list")
-            return cached_result
+        """The tools by server name, of the plugins (``plugins``) and of the external servers (``external_servers``).
 
-        logger.debug("Fetching fresh tools list...")
-
+        Not kept here: the client plugin keeps what its servers said, and knows when it no longer holds.
+        """
         result: Dict[str, Dict[str, List[Any]]] = {
             "plugins": {},
             "external_servers": {}
         }
 
-        # Get tools from plugins
         plugin_tools = await self.plugin_registry.get_all_tools()
         for plugin_name, tools in plugin_tools.items():
             result["plugins"][plugin_name] = [
@@ -205,9 +138,7 @@ class ToolServerIntegration:
                 for tool in tools
             ]
 
-        # Get tools from external servers. The client plugin leaves blocked
-        # tools out (its management tool still lists them), so this half is a
-        # straight hand-through.
+        # The client plugin has left the blocked ones out.
         provider = self.external_provider
         if provider is not None:
             try:
@@ -215,24 +146,13 @@ class ToolServerIntegration:
             except Exception as e:
                 logger.warning(f"Could not list external tools: {e}")
 
-        # Store in cache
-        await self._tool_cache.set("all_tools", result, config_hash)
-        logger.debug("Tools list cached")
-
         return result
 
-    async def invalidate_tools_cache(self) -> None:
-        """Invalidate the tools cache when connections change"""
-        await self._tool_cache.invalidate()
+    async def refresh_external_tools(self) -> None:
+        """Ask the external servers for their tools and wait for the answers: the next listing holds what they say now."""
         provider = self.external_provider
-        pool = getattr(provider, "pool", None) if provider else None
-        if pool is not None:
-            pool.invalidate_cache()
-        logger.debug("Tools cache invalidated (integration and external client)")
-
-    async def get_cache_statistics(self) -> Dict[str, Any]:
-        """Get tool cache statistics for monitoring"""
-        return await self._tool_cache.get_statistics()
+        if provider is not None:
+            await provider.list_external_tools(force_refresh=True)
 
     async def call_tool(self, server_name: str, tool_name: str, arguments: Dict[str, Any], server_type: str = "auto") -> Any:
         """Call a tool on a server (plugin or external)"""
@@ -253,8 +173,7 @@ class ToolServerIntegration:
                 raise Exception(
                     f"Cannot call '{tool_name}' on '{server_name}': no external MCP client plugin is active"
                 )
-            # The blocked-tool check lives with the connection pool now, so it
-            # applies to every path into an external server, not just this one.
+            # The connection pool refuses a blocked tool, whatever way the call came.
             return await provider.call_external_tool(server_name, tool_name, arguments)
         else:
             raise Exception(f"Invalid server type: {server_type}")
@@ -270,17 +189,13 @@ class ToolServerIntegration:
         """Add an external MCP server at runtime and connect it."""
         pool = self._require_pool()
         pool.configured_servers[name] = config
-        try:
-            await pool.connect(name)
-        finally:
-            await self.invalidate_tools_cache()
+        await pool.connect(name)
 
     async def remove_external_server(self, name: str) -> None:
         """Disconnect and forget an external MCP server."""
         pool = self._require_pool()
         await pool.disconnect(name)
         pool.configured_servers.pop(name, None)
-        await self.invalidate_tools_cache()
 
 
 # Global tool integration instance
@@ -288,30 +203,24 @@ tool_integration: Optional[ToolServerIntegration] = None
 
 
 def get_tool_integration(app: Optional[FastAPI] = None, config: Optional[AgentSystemConfig] = None) -> ToolServerIntegration:
-    """Get or create the global tool integration instance"""
+    """The process's tool integration: the API's once it is initialized, else the global one, created when a *config*
+    is given. With an *app* and no instance yet, one of the app's own that does not become the global one: test apps
+    must not share it."""
     global tool_integration
-    # First check if the API has an initialized instance and prefer it
     api_integration = app_state.tool_integration
     if api_integration is not None and api_integration.initialized:
         return api_integration
 
-    # Return existing global instance if available
     if tool_integration is not None:
         return tool_integration
 
-    # If no config provided and no existing instance, we need config to create one
     if config is None:
         raise ValueError("AgentSystemConfig is required when creating new ToolServerIntegration instance")
 
-    # If an app is provided, create a fresh app-bound integration so tests
-    # that build an ASGI app get a dedicated integration instance and do not
-    # accidentally reuse a previously initialized global instance.
     if app is not None:
-        fresh_integration = ToolServerIntegration(app, config)
-        return fresh_integration
+        return ToolServerIntegration(config)
 
-    # Fall back to module-level global instance (create if needed)
-    tool_integration = ToolServerIntegration(app, config)
+    tool_integration = ToolServerIntegration(config)
     return tool_integration
 
 
@@ -327,4 +236,4 @@ async def shutdown_tools() -> None:
     global tool_integration
     if tool_integration:
         await tool_integration.shutdown()
-        tool_integration = None
+        tool_integration = None

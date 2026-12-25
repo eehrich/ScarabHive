@@ -11,11 +11,10 @@ external_servers:
   connection:
     timeout: 5.0
 
-  # Caching configuration
+  # How long the servers' tool lists are kept (seconds); a server that says
+  # its tools changed is asked again at once.
   cache:
-    enabled: true
-    tool_list_ttl: 3600.0  # TTL for tool list cache (seconds)
-    max_size: null         # Maximum cache entries (null = unlimited)
+    tool_list_ttl: 3600.0
 
   # Remote MCP server definitions
   #

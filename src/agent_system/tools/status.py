@@ -1,13 +1,11 @@
-"""
-Status System - Guaranteed message delivery without timing dependencies
-======================================================================
+"""What the tools and agents of a run are doing: status events, the bus that hands them to its readers, and the scope a
+call reports in.
 
-This module provides a robust status messaging system that eliminates
-asyncio.sleep(0) anti-patterns through guaranteed delivery mechanisms.
+Each reader has a queue of its own. A full one loses its oldest event, so a slow reader costs the others nothing.
 """
 
 import logging
-from contextlib import asynccontextmanager
+import time
 from typing import List, Optional, Dict, Any
 from dataclasses import dataclass, field
 from enum import Enum
@@ -16,6 +14,8 @@ import asyncio
 from contextvars import ContextVar
 
 from ..core.status_ids import parse_request_id_hierarchy
+from ..utils.text import shorten
+from .base import _STATUS_MESSAGE_LIMIT
 
 logger = logging.getLogger(__name__)
 
@@ -102,96 +102,55 @@ class LogStatusHandler(StatusHandler):
 
 class QueueStatusHandler(StatusHandler):
     """Handler that forwards status events to an asyncio queue for subscribers"""
-    
+
     def __init__(self, queue: asyncio.Queue):
         self.queue = queue
-    
+        self._dropped = 0
+        self._last_warning = 0.0
+
     async def process(self, event: StatusEvent) -> None:
-        """Forward event to queue for subscriber"""
-        try:
-            # Try non-blocking put first to avoid timeout overhead for normal case
-            self.queue.put_nowait(event)
-        except asyncio.QueueFull:
-            # Queue is full - drop oldest event and add new one
-            # This prevents memory exhaustion with slow consumers
-            try:
-                dropped = self.queue.get_nowait()
-                logger.warning(
-                    f"Status queue full - dropping oldest event (server={dropped.server}, "
-                    f"phase={dropped.phase.value}) to make room for new event"
-                )
-                self.queue.put_nowait(event)
-            except Exception as e:
-                logger.error(f"Failed to drop-and-add status to queue: {e}")
-        except Exception as e:
-            logger.error(f"Failed to forward status to queue: {e}")
+        """Put the event into the queue; a full one loses its oldest, so that a slow reader costs no memory and
+        holds up nobody."""
+        if self.queue.full():
+            oldest = self.queue.get_nowait()
+            self._dropped += 1
+            now = time.monotonic()
+            if self._dropped % 50 == 1 or now - self._last_warning > 10.0:
+                self._last_warning = now
+                logger.warning("Status queue full - dropped %d events so far (latest: server=%s, phase=%s, request_id=%s)."
+                               " Client may be disconnected or slow.",
+                               self._dropped, oldest.server, oldest.phase.value, oldest.request_id)
+        self.queue.put_nowait(event)
 
 
 class FilteredQueueStatusHandler(QueueStatusHandler):
     """Queue handler with optional server and request_id filtering"""
-    
-    def __init__(self, queue: asyncio.Queue, server_filter: Optional[str] = None, 
+
+    def __init__(self, queue: asyncio.Queue, server_filter: Optional[str] = None,
                  request_id_filter: Optional[str] = None):
         super().__init__(queue)
         self.server_filter = server_filter
         self.request_id_filter = request_id_filter
-        self._drop_counter = 0  # Track drops for throttled logging
-        self._last_warning_time = 0.0
-    
+
     async def process(self, event: StatusEvent) -> None:
         """Forward event to queue if it matches filters"""
-        # Apply server filter
         if self.server_filter and event.server != self.server_filter:
             return
-            
-        # Apply request_id filter  
         if self.request_id_filter and event.request_id != self.request_id_filter:
             return
-        
-        try:
-            # Try non-blocking put first to avoid timeout overhead for normal case
-            self.queue.put_nowait(event)
-        except asyncio.QueueFull:
-            # Queue is full - drop oldest event and add new one
-            # This prevents memory exhaustion with slow consumers
-            try:
-                dropped = self.queue.get_nowait()
-                self._drop_counter += 1
-                
-                # Throttle warnings: Only log every 50 drops or every 10 seconds
-                import time
-                current_time = time.time()
-                should_warn = (self._drop_counter % 50 == 1) or (current_time - self._last_warning_time > 10.0)
-                
-                if should_warn:
-                    logger.warning(
-                        f"Filtered status queue full - dropped {self._drop_counter} events so far "
-                        f"(latest: server={dropped.server}, phase={dropped.phase.value}, "
-                        f"request_id={dropped.request_id}). Client may be disconnected or slow."
-                    )
-                    self._last_warning_time = current_time
-                
-                self.queue.put_nowait(event)
-            except Exception as e:
-                logger.error(f"Failed to drop-and-add filtered status to queue: {e}")
-        except Exception as e:
-            logger.error(f"Failed to forward filtered status to queue: {e}")
+        await super().process(event)
 
 
 class StatusBus:
-    """Central status event bus with guaranteed delivery"""
+    """Numbers the events and hands each to every handler."""
     
     def __init__(self, default_queue_maxsize: int = 1000):
         self.handlers: List[StatusHandler] = []
         self.sequence_counter = 0
-        self._lock = asyncio.Lock()
-        # Track handlers by queue for unsubscribe support
         self._queue_handlers: Dict[asyncio.Queue, StatusHandler] = {}
         
-        # Configuration
         self.default_queue_maxsize = default_queue_maxsize
         
-        # Metrics tracking
         self.publish_attempted = 0
         self.delivered = 0
     
@@ -205,37 +164,25 @@ class StatusBus:
             self.handlers.remove(handler)
     
     async def publish(self, event: StatusEvent) -> None:
-        """Publish a status event with guaranteed delivery to all handlers"""
-        # Prepare event metadata under lock (fast operations only)
-        async with self._lock:
-            # Track metrics
-            self.publish_attempted += 1
-            
-            # Update sequence if not set
-            if event.sequence == 0:
-                self.sequence_counter += 1
-                event.sequence = self.sequence_counter
-            
-            if event.request_id:
-                place = parse_request_id_hierarchy(event.request_id)
-                event.parent_id, event.depth_level = place["parent_id"], place["depth"]
+        """Number the event and hand it to every handler; one that fails is logged and costs the others nothing."""
+        self.publish_attempted += 1
+        if event.sequence == 0:
+            self.sequence_counter += 1
+            event.sequence = self.sequence_counter
+        if event.request_id:
+            place = parse_request_id_hierarchy(event.request_id)
+            event.parent_id, event.depth_level = place["parent_id"], place["depth"]
 
-            # Copy handler list to avoid holding lock during I/O
-            handlers_snapshot = self.handlers.copy()
-        
-        # Deliver to all handlers OUTSIDE the lock (prevent cross-session blocking)
-        for handler in handlers_snapshot:
+        for handler in self.handlers.copy():  # a copy: a reader may unsubscribe while one of them waits
             try:
                 await handler.process(event)
-                async with self._lock:
-                    self.delivered += 1
+                self.delivered += 1
             except Exception as e:
                 logger.error(f"Handler {handler.__class__.__name__} failed: {e}")
     
     def get_status_metrics(self) -> dict:
         """Get status bus metrics"""
-        # Count all handlers that forward events (exclude LogStatusHandler which only logs)
-        # This includes: QueueStatusHandler, FilteredQueueStatusHandler, DirectStatusHandler, SSEStatusHandler
+        # Who forwards events: a LogStatusHandler only logs
         subscribers_count = len([h for h in self.handlers if not isinstance(h, LogStatusHandler)])
         
         return {
@@ -262,12 +209,10 @@ class StatusBus:
         Returns:
             Queue that will receive filtered StatusEvent objects
         """
-        # Use provided maxsize or fall back to configured default
         queue_maxsize = maxsize if maxsize is not None else self.default_queue_maxsize
         queue: asyncio.Queue = asyncio.Queue(maxsize=queue_maxsize)
         handler = FilteredQueueStatusHandler(queue, server, request_id)
         self.add_handler(handler)
-        # Track the handler for unsubscribe
         self._queue_handlers[queue] = handler
         return queue
     
@@ -372,19 +317,19 @@ class StatusScope:
         return self
         
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        if not self.ended:
-            self.ended = True
-            if exc_type is not None:
-                # Error occurred - ensure we have a meaningful error message
-                error_msg = str(exc_val) if exc_val else "Unknown error"
-                if not error_msg or error_msg.strip() == "":
-                    error_msg = f"{exc_type.__name__} occurred"
-                await self._publish(StatusPhase.ERROR, f"failed: {error_msg}",
-                                    meta={"error_type": exc_type.__name__}, level="error",
-                                    failure="Failed to publish status END event")
-            else:
-                await self._publish(StatusPhase.END, self.end_msg,
-                                    failure="Failed to publish status END event")
+        if self.ended:
+            return
+        self.ended = True
+        if exc_type is None or issubclass(exc_type, (asyncio.CancelledError, GeneratorExit)):
+            # A call that was stopped has not failed: GeneratorExit is a stream its reader closed.
+            await self._publish(StatusPhase.END, self.end_msg if exc_type is None else "cancelled",
+                                failure="Failed to publish status END event")
+            return
+        # Cut like the error a tool returns (_error_result_message): the row is one line
+        message = f"failed: {str(exc_val).strip() or f'{exc_type.__name__} occurred'}"
+        await self._publish(StatusPhase.ERROR, shorten(message, _STATUS_MESSAGE_LIMIT, ellipsis="..."),
+                            meta={"error_type": exc_type.__name__}, level="error",
+                            failure="Failed to publish status END event")
     
     async def progress(self, message: str, meta: Optional[Dict[str, Any]] = None) -> None:
         """Report a step or progress in the process"""
@@ -402,25 +347,14 @@ class StatusScope:
         await self._publish(StatusPhase.ERROR, message, meta, level="error")
 
 
+def status_scope(bus: StatusBus, name: str, request_id: Optional[str] = None, start_msg: Optional[str] = None,
+                 end_msg: Optional[str] = None) -> StatusScope:
+    """The scope of one operation, shown under *name*: its start, its steps and how it ended.
 
-@asynccontextmanager
-async def status_scope(bus: StatusBus, name: str, request_id: Optional[str] = None, start_msg: Optional[str] = None, end_msg: Optional[str] = None):
-    """Status scope context manager for automatic START/END pairing
-    
-    Args:
-        bus: StatusBus instance to publish events to
-        name: Name for the status scope (used as server name)
-        request_id: Optional request ID for correlation
-        start_msg: Optional custom start message
-        end_msg: Optional custom end message
-    Usage:
         async with status_scope(status_bus, "my_agent", request_id=req_id) as status:
             await status.progress("Processing data", meta={"step": 1})
-            await status.progress("50% complete", meta={"progress": 0.5})
-            # Optional explicit control:
-            # await status.end("Custom completion message")
-            # await status.error("Something went wrong")
+
+    It ends as completed, as failed when the block raises, as cancelled when it is stopped, unless the block said
+    ``status.end(...)`` or ``status.error(...)`` itself.
     """
-    scope = StatusScope(bus, name, request_id, start_msg=start_msg, end_msg=end_msg)
-    async with scope:
-        yield scope
+    return StatusScope(bus, name, request_id, start_msg=start_msg, end_msg=end_msg)

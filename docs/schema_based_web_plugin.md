@@ -331,7 +331,7 @@ async def test_plugin_appears_in_catalog():
 - **SchemaBasedToolServer** (`agent_system/tools/schema_based.py`) - For tool servers
 - **SchemaBasedPluginHook** (`agent_system/hooks/schema_based.py`) - For hook plugins
 - **PluginToolRegistry** (`agent_system/plugins/tool_adapter.py`) - Uses `get_schema_data()`
-- **load_schema_from_dir** (`agent_system/plugins/schema_loader.py`) - Schema loading utility
+- **load_schema_from_dir** (`agent_system/core/schema_loader.py`) - Schema loading utility
 
 ## See Also
 

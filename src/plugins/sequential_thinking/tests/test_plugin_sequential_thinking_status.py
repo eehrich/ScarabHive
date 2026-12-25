@@ -36,9 +36,9 @@ def server():
 async def _think(server, session_id, number, total):
     """One real tool call; returns (result, published events)."""
     bus = get_status_bus()
-    queue = await bus.subscribe(server="sequential_thinking.execute()")
+    queue = await bus.subscribe(server="sequential_thinking.sequential_thinking()")
     try:
-        result = await server.call_with_status("sequential_thinking_execute", {
+        result = await server.call_with_status("sequential_thinking", {
             "thought": f"step {number}",
             "thought_number": number,
             "total_thoughts": total,
@@ -68,5 +68,6 @@ async def test_thoughts_past_the_memory_warning_still_succeed(server):
 
     for number, (result, events) in enumerate(results, start=1):
         assert result.get("status") == "success", (number, result)
+        assert events, "no event of the call was read: its scope has another name"
         errors = [e for e in events if e.phase is StatusPhase.ERROR]
         assert not errors, (number, [e.message for e in errors])

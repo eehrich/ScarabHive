@@ -4,10 +4,11 @@ connection and cache settings they share.
 """
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Literal, Optional, Dict, List, Any
 
 from .agent import ToolConfig
+from .retired import without_retired_keys
 
 
 class ExternalServerConnectionConfig(BaseModel):
@@ -15,10 +16,13 @@ class ExternalServerConnectionConfig(BaseModel):
 
 
 class ExternalServerCacheConfig(BaseModel):
-    """The mcp_client plugin's cache of the servers' tool lists."""
-    enabled: bool = True
+    """How long the mcp_client plugin keeps the servers' tool lists."""
     tool_list_ttl: float = 30.0  # seconds
-    max_size: Optional[int] = None  # entries; None: unlimited
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_keys(cls, data: Any) -> Any:
+        return without_retired_keys(data, "external_servers.cache", "enabled", "max_size")
 
 
 class MCPAuthConfig(BaseModel):

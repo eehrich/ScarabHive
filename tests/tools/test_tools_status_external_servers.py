@@ -121,6 +121,16 @@ class TestExternalServersThroughTheProvider:
         assert 'plugins' in tools
 
 
+def test_a_config_that_still_sets_the_removed_cache_keys_is_read(caplog, monkeypatch):
+    """An installation's own mcp_servers.yaml has them until somebody takes them out."""
+    from agent_system.config.models.external_servers import MCPServersConfig
+    monkeypatch.setattr("agent_system.config.models.retired._named", set())
+    config = MCPServersConfig.model_validate({"cache": {"enabled": False, "tool_list_ttl": 12.5, "max_size": None}})
+    assert config.cache.tool_list_ttl == 12.5
+    [warning] = [record.getMessage() for record in caplog.records if "external_servers.cache" in record.getMessage()]
+    assert "enabled, max_size" in warning
+
+
 class TestCoreWithoutAnyClientPlugin:
     """Everything must still work when no client plugin is loaded at all."""
 

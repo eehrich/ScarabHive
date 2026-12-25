@@ -1118,7 +1118,7 @@ that speak the Model Context Protocol. The @{tt}mcp_client@{utt} plugin
 @{code yaml}
 external_servers:
   connection: {timeout: 5.0}
-  cache: {enabled: true, tool_list_ttl: 3600.0}
+  cache: {tool_list_ttl: 3600.0}
   remote_servers:
     my_server:
       enabled: true
@@ -1208,7 +1208,7 @@ Route | Purpose
 @{tt}GET /api/ui/catalog@{utt}, @{tt}/ui/kit@{utt}, @{tt}/ui/panels/{name}@{utt} | the panel catalog and the core panels
 @{tt}GET /api/help/node@{utt}, @{tt}/api/help/search@{utt}, @{tt}/api/help/asset@{utt} | this help
 @{tt}/hooks@{utt}, @{tt}/hooks/{name}@{utt}, @{tt}/hooks/stats/...@{utt} | registered hooks and their statistics (admin)
-@{tt}/tools/status@{utt}, @{tt}/tools/cache/...@{utt} | tool servers and the tool cache (admin)
+@{tt}/tools/status@{utt} | tool servers and their tools (admin)
 @{tt}/debug/memory/...@{utt}, @{tt}/debug/profile/...@{utt} | profiling (admin, and only with the environment flags, see @{" Running the server " link running})
 @{tt}GET /status/meta@{utt} | the metrics of the status event queues; with @{tt}AGENT_STATUS_REQUIRE_AUTH=1@{utt} it also wants the @{tt}X-Status-Token@{utt} header to equal @{tt}AGENT_STATUS_TOKEN@{utt}
 @{tt}GET /health@{utt}, @{tt}/api/health@{utt}, @{tt}/api/version@{utt} | open without login
@@ -1238,7 +1238,7 @@ Where | What
 @{tt}runtime.py@{utt} | the composition root: turns the configuration into running servers -- discover, merge the configuration, build, register
 @{tt}config/@{utt} | @{tt}models/@{utt} (the Pydantic models, root @{tt}AgentSystemConfig@{utt}), @{tt}settings.py@{utt} (@{tt}load_settings@{utt}, @{tt}get_tool_server_config@{utt}) with its steps beside it: @{tt}layers.py@{utt} (includes, the local layer), @{tt}environment.py@{utt} (secrets files, @{tt}${NAME}@{utt}), @{tt}merging.py@{utt}, @{tt}inheritance.py@{utt}
 @{tt}plugins/@{utt} | discovery, manifests (@{tt}plugin.toml@{utt}), @{tt}schema.yaml@{utt} loading, the tool and web adapters, the schema router
-@{tt}tools/@{utt} | tool server base classes (@{tt}SchemaBasedToolServer@{utt}), @{tt}ToolServerRegistry@{utt}, status lines, the tool cache
+@{tt}tools/@{utt} | tool server base classes (@{tt}SchemaBasedToolServer@{utt}), @{tt}ToolServerRegistry@{utt}, status lines
 @{tt}servers/agent/@{utt} | the @{tt}Agent@{utt} (@{tt}server.py@{utt}; its responsibilities one mixin each in @{tt}mixins/@{utt}: @{tt}run_events@{utt} in @{tt}run.py@{utt}, the step loop in the package @{tt}llm_loop/@{utt}), prompt strategies, tool discovery and the allowlist, the components for hooks, tool execution, session tracking and status
 @{tt}hooks/@{utt} | @{tt}HookType@{utt}, @{tt}SchemaBasedPluginHook@{utt}, @{tt}HookRegistry@{utt}
 @{tt}llm/@{utt} | @{tt}ChatMessage@{utt} and the other models, the provider registry, @{tt}create_llm_from_profile@{utt} (@{tt}factory.py@{utt}), pricing, token counting

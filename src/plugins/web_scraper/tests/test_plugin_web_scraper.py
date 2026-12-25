@@ -486,7 +486,10 @@ async def test_download_of_a_404_is_an_error_and_writes_nothing(downloader, tmp_
 
 
 async def test_download_without_a_configured_directory_is_off(server, tmp_path):
-    result, _ = await call(server, "web_scraper_download", url="https://example.com/x", path=str(tmp_path / "x"))
+    params = {"url": "https://example.com/x", "path": str(tmp_path / "x")}
+    with pytest.raises(ValueError, match="'web_scraper_download' not found"):  # not offered, so it is no tool
+        await call(server, "web_scraper_download", **params)
+    result = await server.download({**params, "_status": AsyncMock()})
     assert "allowed_directories" in result["error"]
 
 

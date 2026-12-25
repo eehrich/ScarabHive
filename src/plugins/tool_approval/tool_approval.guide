@@ -226,6 +226,7 @@ same function:
 @{table}
 Pattern | Matches
 server/tool | that one tool; the tool name carries the instance prefix: @{tt}terminal/terminal_execute@{utt}
+tool | the same tool, by the name the chat shows: @{tt}terminal_execute@{utt}
 server/* | every tool of that instance
 server | the same, without the slash
 anything with * | fnmatch on @{tt}server/tool@{utt} and on the bare tool name: @{tt}*_execute@{utt} matches the execute tool of every instance

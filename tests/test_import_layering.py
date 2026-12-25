@@ -29,15 +29,15 @@ BASE_LAYERS = ("core", "utils")
 UPPER = ("api", "services", "servers", "auth", "plugins", "cli_utils", "ui",
          "llm", "tools", "hooks", "skills")
 
+#: What every plugin inherits. It knows the hook interface, no agent, no plugin and no service.
+TOOL_BASE = ("base", "status", "schema_mixin", "schema_based", "hook_tool_server")
+
 #: (importing module, imported module) pairs that are known and still allowed.
 ALLOWED = {
     # Whether a person reads a run: asks the live stream forwarders and the
     # background job manager, both state of the agent server and the services.
     ("agent_system.core.run_questions",
      "agent_system.servers.agent.components.status_forwarding"),
-    # Loading a plugin schema from its directory: the loader lives with the
-    # plugin machinery; moving it is a plugins/ change.
-    ("agent_system.core.schema_base_mixin", "agent_system.plugins.schema_loader"),
     # Waking a session runs an agent for its owner: the access check and the
     # session defaults are auth and CLI policy, needed only on that path.
     ("agent_system.core.session_presence.presence", "agent_system.auth.agent_access"),
@@ -126,6 +126,13 @@ def test_base_layers_import_nothing_above_them():
     assert not offending, (
         "core/ and utils/ must not import the layers in UPPER; "
         "move the shared piece down instead:\n  " + "\n  ".join(offending))
+
+
+def test_the_tool_base_imports_only_the_hooks_of_the_upper_layers():
+    offending = [f"{module}:{line} imports {target}" for module in TOOL_BASE
+                 for target, line in _imports(PACKAGE_ROOT / "tools" / f"{module}.py")
+                 if _upper_layer(target) not in (None, "tools", "hooks")]
+    assert not offending, offending
 
 
 def test_every_allowlist_entry_is_still_needed():

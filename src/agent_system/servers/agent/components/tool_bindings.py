@@ -56,9 +56,7 @@ def values_for(bindings: Optional[Bindings], tool_name: str, server_name: Option
     hold one parameter to different values."""
     values: dict[str, Any] = {}
     for pattern, bound in (bindings or {}).items():
-        # The bare tool name too, which the allowlist reads as a server's: written that way (a gateway's `tools` are),
-        # a binding would hold nothing. Matching more only binds more.
-        if pattern != tool_name and not tool_matches_patterns(tool_name, server_name or "", [pattern]):
+        if not tool_matches_patterns(tool_name, server_name or "", [pattern]):
             warn_about_capitals("tool_bindings", [pattern], [(server_name or "", tool_name)])
             continue
         for key, value in bound.items():

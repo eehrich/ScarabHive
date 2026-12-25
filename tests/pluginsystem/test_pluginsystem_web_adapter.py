@@ -41,11 +41,7 @@ class MockWebPlugin(PluginWebInterface):
         return Path.cwd()
     
     def get_security_config(self) -> Dict[str, Any]:
-        return {
-            "require_auth": True,
-            "cors_origins": ["*"],
-            "rate_limit": "10/minute"
-        }
+        return {"accept_api_keys": False}
 
 
 class TestPluginWebInterface:
@@ -62,10 +58,7 @@ class TestPluginWebInterface:
         assert plugin.get_web_router() is None
         assert plugin.get_static_assets() is None
 
-        security_config = plugin.get_security_config()
-        assert security_config["require_auth"] is False
-        assert security_config["cors_origins"] == []
-        assert security_config["rate_limit"] is None
+        assert plugin.get_security_config() == {}
 
 
 class TestPluginWebRegistry:
@@ -131,11 +124,7 @@ class TestPluginWebRegistry:
         """Test getting security config for a plugin"""
         registry.register_web_plugin("test", mock_plugin)
         
-        config = registry.get_security_config("test")
-        
-        assert config["require_auth"] is True
-        assert config["cors_origins"] == ["*"]
-        assert config["rate_limit"] == "10/minute"
+        assert registry.get_security_config("test") == mock_plugin.get_security_config()
         
         # Test non-existent plugin
         empty_config = registry.get_security_config("nonexistent")
@@ -312,3 +301,107 @@ def test_an_anonymous_visitor_does_not_open_an_admin_only_plugin_type(tmp_path, 
 
     assert web.get("/plugins/public/status").status_code == 200
     assert web.get("/plugins/logs/status").status_code == 403
+
+
+def _guarded(tmp_path, monkeypatch, plugins: dict[str, Any], **plugin_security: Any):
+    """An app with sign-in on that serves ``plugins``, and the headers of its user "bob" and its admin "root"."""
+    from agent_system.auth import database, security
+    from agent_system.auth.models import UserCreate, UserRole
+    from agent_system.config.models import AuthConfig
+
+    users = database.UserDatabase(tmp_path / "users.db")
+    monkeypatch.setattr(database, "_db", users)
+    monkeypatch.setattr(security, "SECRET_KEY", "test-only-secret-not-the-config-one")
+    auth = AuthConfig(enabled=True, plugin_security={"endpoint_rules": [], **plugin_security})
+    auth.endpoint_security.audit_enabled = False
+    registry = PluginWebRegistry()
+    for name, plugin in plugins.items():
+        registry.register_web_plugin(name, plugin)
+    app = FastAPI()
+    app.state.registry = registry
+    registry.apply_to_app(app, auth)
+    headers = {}
+    for name, role in (("bob", UserRole.USER), ("root", UserRole.ADMIN)):
+        user = users.create_user(UserCreate(username=name, email=f"{name}@example.com", password="correct-horse", role=role))
+        claims = {"sub": name, "user_id": user.id, "role": role.value}
+        headers[name] = {"Authorization": "Bearer " + security.create_access_token(claims, token_type="access")}
+    return TestClient(app), headers
+
+
+def test_a_plugin_s_role_guards_its_routes_wherever_they_are(tmp_path, monkeypatch):
+    """The name in the URL is the router's choice: a prefix of its own, or another plugin's name."""
+    class Elsewhere(AdminOnlyPlugin):
+        def get_web_router(self) -> APIRouter:
+            router = APIRouter()
+            for path in ("/reports/data", "/plugins/open/data", "/api/plugins/data"):
+                router.add_api_route(path, lambda: {"secret": True})
+            return router
+
+    web, headers = _guarded(tmp_path, monkeypatch, {
+        "reports": Elsewhere("reports", has_static=False), "open": MockWebPlugin("open", has_static=False)})
+
+    for path in ("/reports/data", "/plugins/open/data", "/api/plugins/data"):
+        assert web.get(path, headers=headers["root"]).status_code == 200, path
+        assert web.get(path, headers=headers["bob"]).status_code == 403, path
+    assert web.get("/plugins/open/status", headers=headers["bob"]).status_code == 200
+
+
+def test_an_override_holds_for_the_plugin_it_names_wherever_its_routes_are(tmp_path, monkeypatch):
+    class Elsewhere(MockWebPlugin):
+        def get_web_router(self) -> APIRouter:
+            router = APIRouter()
+            router.add_api_route("/reports/data", lambda: {"secret": True})
+            return router
+
+    web, headers = _guarded(tmp_path, monkeypatch, {"probe": Elsewhere("probe", has_static=False)},
+                            plugin_overrides={"probe": {"policy": "require_auth", "min_role": "admin"}})
+
+    assert web.get("/reports/data", headers=headers["root"]).status_code == 200
+    assert web.get("/reports/data", headers=headers["bob"]).status_code == 403
+
+
+def test_a_plugin_whose_security_config_fails_is_not_served(tmp_path, monkeypatch, caplog):
+    class Broken(MockWebPlugin):
+        def get_security_config(self) -> Dict[str, Any]:
+            raise RuntimeError("no settings yet")
+
+    web, headers = _guarded(tmp_path, monkeypatch, {"broken": Broken("broken"), "whole": MockWebPlugin("whole")})
+
+    assert web.get("/plugins/whole/status", headers=headers["bob"]).status_code == 200
+    assert web.get("/plugins/broken/status", headers=headers["root"]).status_code == 404
+    assert any("broken" in r.getMessage() and r.levelname == "ERROR" for r in caplog.records)
+
+
+@pytest.mark.parametrize("says", [RuntimeError("no settings any more"), {}, {"min_role": "user", "accept_api_keys": True}])
+def test_routes_in_the_app_keep_the_role_they_were_mounted_with(tmp_path, monkeypatch, says):
+    """A plugin registered again leaves its first routes where they are, and with them what they asked for."""
+    plugin = AdminOnlyPlugin("logs", has_static=False)
+    web, headers = _guarded(tmp_path, monkeypatch, {"logs": plugin})
+    assert web.get("/plugins/logs/status", headers=headers["bob"]).status_code == 403
+
+    def now() -> Dict[str, Any]:
+        if isinstance(says, Exception):
+            raise says
+        return says
+
+    plugin.get_security_config = now
+    registry = web.app.state.registry
+    registry.register_web_plugin("logs", plugin)
+
+    assert web.get("/plugins/logs/status", headers=headers["bob"]).status_code == 403
+    assert web.get("/plugins/logs/status", headers=headers["root"]).status_code == 200
+    from agent_system.auth.database import get_db
+    key = get_db().generate_user_api_key(get_db().get_user_by_username("root").id)
+    assert web.get("/plugins/logs/status", headers={"X-API-Key": key}).status_code == 401
+    shown = web.get("/api/plugins/security/status", headers=headers["root"]).json()["plugins"]
+    assert shown["logs"]["security_policy"]["min_role"] == "admin"
+
+
+def test_a_rule_reads_a_path_as_the_router_does_on_every_system(tmp_path, monkeypatch):
+    """On Windows ``fnmatch`` ignores case: a rule for one plugin then held for another."""
+    web, headers = _guarded(
+        tmp_path, monkeypatch, {name: MockWebPlugin(name, has_static=False) for name in ("logs", "Logs")},
+        endpoint_rules=[{"pattern": "/plugins/logs/*", "policy": "require_auth", "min_role": "admin"}])
+
+    assert web.get("/plugins/logs/status", headers=headers["bob"]).status_code == 403
+    assert web.get("/plugins/Logs/status", headers=headers["bob"]).status_code == 200

@@ -1,5 +1,4 @@
 import asyncio
-import os
 import pytest
 
 from agent_system.tools import status
@@ -20,13 +19,9 @@ async def _collect_events(queue, timeout=2):
 
 
 @pytest.mark.asyncio
-async def test_terminal_events_bypass_suppression():
-    # Strict rate limit
-    os.environ["AGENT_STATUS_MAX_RPS"] = "1"
-
+async def test_the_end_arrives_after_a_burst_of_progress():
     q = await status.status_bus.subscribe(request_id="tid-test")
 
-    # Rapid progress publishes (should be suppressed except some), then an END
     async def publisher():
         for i in range(10):
             await status.publish_status("testsrv", f"p{i}", request_id="tid-test", phase=status.StatusPhase.PROGRESS)
@@ -36,5 +31,5 @@ async def test_terminal_events_bypass_suppression():
     events = await _collect_events(q, timeout=5)
     await pub_task
 
-    # There must be at least one END or ERROR in received events
-    assert any(e.phase in (status.StatusPhase.END, status.StatusPhase.ERROR) for e in events), "Terminal event not delivered"
+    assert [e.message for e in events] == [f"p{i}" for i in range(10)] + ["terminal"]
+    assert events[-1].phase is status.StatusPhase.END

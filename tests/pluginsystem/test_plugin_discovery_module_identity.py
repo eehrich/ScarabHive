@@ -213,6 +213,27 @@ def test_a_shared_submodule_that_failed_is_retried(tmp_path, caplog):
     assert sys.modules["plugins.shared_probe.broken"].VALUE == "repaired"
 
 
+def test_a_shared_module_is_executed_once(tmp_path):
+    """Its classes are the ones plugins import: a second identity at the next discovery breaks ``isinstance``."""
+    import sys
+
+    root = tmp_path / "plugins"
+    shared = root / "once_probe"
+    shared.mkdir(parents=True)
+    ran = tmp_path / "ran.txt"
+    (shared / "__init__.py").write_text(
+        f"from .part import Part\nwith open({str(ran)!r}, 'a') as log:\n    log.write('x')\n", encoding="utf-8")
+    (shared / "part.py").write_text("from . import late\n\n\nclass Part:\n    late = late.VALUE\n", encoding="utf-8")
+    (shared / "late.py").write_text("VALUE = 'late'\n", encoding="utf-8")
+
+    discover_all_plugins(dirs=[root])
+    first = sys.modules["plugins.once_probe"]
+    assert first.Part.late == "late", "fixture: the shared module did not load"
+    discover_all_plugins(dirs=[root])
+
+    assert sys.modules["plugins.once_probe"] is first and ran.read_text() == "x"
+
+
 def test_a_module_someone_else_imported_survives_a_failed_registration(tmp_path, monkeypatch):
     """Taking back the torso must take back only OUR module.
 
@@ -231,7 +252,7 @@ def test_a_module_someone_else_imported_survives_a_failed_registration(tmp_path,
     (shared / "broken.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
 
     already_imported = types.ModuleType("plugins.keep_probe")
-    already_imported.MARKER = "the one somebody else imported"
+    already_imported.__file__ = str(shared / "__init__.py")
     monkeypatch.setitem(sys.modules, "plugins.keep_probe", already_imported)
 
     discover_all_plugins(dirs=[root])

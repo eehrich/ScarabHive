@@ -175,11 +175,12 @@ def test_scope_pattern_problem_reads_the_allowlist():
 
     from plugins.stategraph.engine.backend_config import scope_pattern_problem
 
-    config = SimpleNamespace(agent_config=SimpleNamespace(tools=SimpleNamespace(allowed=["files/*", "web"])))
+    config = SimpleNamespace(agent_config=SimpleNamespace(tools=SimpleNamespace(allowed=["files/*", "web", "notes_add"])))
     assert "reaches no server 'store'" in scope_pattern_problem("w", "store/*", config)
     assert "server's prefix" in scope_pattern_problem("w", "files/read", config)
     assert scope_pattern_problem("w", "files/files_read", config) is None
     assert scope_pattern_problem("w", "web/*", config) is None
+    assert scope_pattern_problem("w", "notes/notes_add", config) is None  # allowed by the tool's name alone
     assert scope_pattern_problem("w", "read", config) is None  # a bare name: nothing to see before the servers run
 
 

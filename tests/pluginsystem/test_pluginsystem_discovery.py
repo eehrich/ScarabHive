@@ -1,4 +1,7 @@
+import logging
 import textwrap
+
+import pytest
 
 from agent_system.plugins import discover_plugins
 from agent_system.tools.base import ToolServerRegistry, ToolServer
@@ -56,6 +59,39 @@ def test_plugins_discovery_and_bootstrap(tmp_path, monkeypatch):
     assert registry.list() == ["fake_plugin"]
     srv = registry.get("fake_plugin")
     assert isinstance(srv, ToolServer)
+
+
+@pytest.mark.parametrize(("entrypoint", "module", "missing"), [
+    ("server:PLUGIN_FACTORY", "", "server.py"), ("server:BUILD", "VERSION = 1\n", "BUILD")])
+def test_an_entrypoint_that_does_not_exist_is_a_failure_with_its_reason(tmp_path, caplog, entrypoint, module, missing):
+    plugin = tmp_path / "plugins_dead" / "dead_probe"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.toml").write_text(f'[plugin]\nentrypoint = "{entrypoint}"\n', encoding="utf-8")
+    if module:
+        (plugin / "server.py").write_text(module, encoding="utf-8")
+    failures = {}
+
+    with caplog.at_level(logging.WARNING, logger="agent_system.plugins.discovery"):
+        assert discover_plugins(tmp_path / "plugins_dead", failures=failures) == {}
+
+    assert missing in failures["dead_probe"] and "dead_probe" in caplog.text
+
+
+def test_a_library_folder_is_no_failure(tmp_path, caplog):
+    for name, manifest, module in (("only_a_manifest", '[plugin]\ndescription = "d"\n', ""),
+                                   ("no_factory", '[plugin]\ndescription = "d"\n', "VERSION = 1\n"), ("empty", "", "")):
+        folder = tmp_path / "plugins_libs" / name
+        folder.mkdir(parents=True)
+        if manifest:
+            (folder / "plugin.toml").write_text(manifest, encoding="utf-8")
+        if module:
+            (folder / "plugin.py").write_text(module, encoding="utf-8")
+    failures = {}
+
+    with caplog.at_level(logging.WARNING, logger="agent_system.plugins.discovery"):
+        assert discover_plugins(tmp_path / "plugins_libs", failures=failures) == {}
+
+    assert failures == {} and not caplog.records
 
 
 def test_plugins_discovery_respects_plugin_dirs(tmp_path, monkeypatch):

@@ -13,6 +13,19 @@ from plugins.basic_agent.plugin import PLUGIN_FACTORY
 from plugins.basic_agent.server import BasicAgent
 
 
+async def test_only_its_declared_tools_run_by_name():
+    """A script that may call ``helper/*`` reached the other methods of the agent too: ``helper_reload_config``
+    replaced the live agent's config, its role gate with it."""
+    config = ToolServerConfig(type="basic_agent", enabled=True, agent_config=AgentConfig(llm_profile="normal"))
+    agent = PLUGIN_FACTORY("helper", AgentSystemConfig(), config)
+    for name in ("helper_reload_config", "reload_config", "helper_run_events"):
+        with pytest.raises(ValueError, match="not found in helper"):
+            await agent.call(name, {"x": 1})
+    assert agent.server_config is config
+    listed = await agent.call("helper_list_available_tools", {})
+    assert "error" not in listed, listed
+
+
 class TestBasicAgentPluginFactory:
     """Test the BasicAgent plugin factory functionality."""
 
@@ -293,4 +306,4 @@ class TestBasicAgentSchemaLoading:
 
 
 if __name__ == "__main__":
-    pytest.main([__file__])
+    pytest.main([__file__])

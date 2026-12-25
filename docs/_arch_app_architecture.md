@@ -173,7 +173,7 @@ The main routes. "auth" means the route exists only with `auth.enabled: true`.
 | **Sessions** | `/api/sessions...` (auth); `POST /sessions`; `/sessions/{session_id}/force_optimize`, `/sessions/force_optimize` |
 | **Auth** (auth) | `POST /auth/login`, `/auth/logout`, `/auth/refresh`, `/auth/register`; `GET`/`PATCH /auth/me`; `/auth/me/preferences`; `POST`/`DELETE /auth/api-key`; `/auth/password-reset...` |
 | **Admin** | `/admin/users...`, `/admin/active-sessions` and `.../{request_id}/cancel`, `/admin/reload-config`, `/admin/system`, `/admin/security/audit` (all auth); `GET /admin/config` |
-| **Status and tools** | `/status` (redirects to `/`), `/status/meta` (status bus metrics), `/health`, `/api/health`, `/api/version`, `GET /tools/status`, `GET /tools/cache/statistics`, `POST /tools/cache/invalidate` |
+| **Status and tools** | `/status` (redirects to `/`), `/status/meta` (status bus metrics), `/health`, `/api/health`, `/api/version`, `GET /tools/status` |
 | **Hooks** | `/hooks...` |
 | **Web UI** | `/` and `/login` (HTML), `/ui/...`, `/api/ui/catalog`, plugin panels under `/plugins/<instance>/` |
 | **Debug** | `/api/debug/messages`, `/api/debug/context-stats`, `/debug/health`, `/debug/memory...`, `/debug/profile...` |
@@ -347,7 +347,7 @@ user store -- there is no list of keys in the configuration.
 ## 9. Errors
 
 - Errors are mostly FastAPI's `HTTPException`: `{"detail": ...}`. Exceptions:
-  `/tools/status`, `/tools/cache/...` and `/agents/debug/...` answer 200 with
+  `/tools/status` and `/agents/debug/...` answer 200 with
   `{"error": ...}`; cancelling an unknown id answers 200
   `{"status": "not_found"}`.
 - Status codes: 400 (broken body), 401/403 (authentication, role), 404

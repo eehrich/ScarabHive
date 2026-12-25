@@ -57,6 +57,9 @@ _PYTHON_COMMANDS = {"python", "python3"}
 _HANDSHAKE_FLOOR = 60.0
 #: How long the tool list after the handshake may take before the connection goes on without it.
 _WARM_UP_SECONDS = 10.0
+#: Seconds a server gets to say what its tools are, less where its calls get less: a call may take minutes (a render),
+#: a listing is looked up, and somebody may wait for it before their run starts.
+LISTING_TIMEOUT_S = 10.0
 
 
 #: Questions one call's server may put to the person (MCP elicitation); more are cancelled unasked.
@@ -455,7 +458,7 @@ class ServerConnection:
             try:
                 return await asyncio.wait_for(asyncio.shield(future), timeout=timeout or self.timeout)
             except asyncio.TimeoutError:
-                if self._asking:
+                if self._asking and timeout is None:
                     # The server waits for the person it asked, and so does the call: its
                     # timeout is for a server that does not answer, not for a person thinking.
                     continue
@@ -662,18 +665,20 @@ class ServerConnection:
 
     async def list_tools(self) -> List[ToolDef]:
         """Fetch the server's tools as this project's ``ToolDef`` objects."""
-        async def run(session: Any) -> List[ToolDef]:
-            result = await session.list_tools()
-            return [
-                ToolDef(
-                    name=t.name,
-                    description=t.description or "",
-                    input_schema=t.input_schema or {},
-                )
-                for t in (result.tools or [])
-            ]
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import METHOD_NOT_FOUND
 
-        return await self._submit(run)
+        async def run(session: Any) -> List[ToolDef]:
+            try:
+                tools = await _all_pages(session.list_tools, "tools")
+            except MCPError as e:
+                if e.code != METHOD_NOT_FOUND or "tools" in self._capabilities:
+                    raise
+                tools = []      # it announced none: a server of resources or prompts only
+            return [ToolDef(name=t.name, description=t.description or "", input_schema=t.input_schema or {})
+                    for t in tools]
+
+        return await self._submit(run, timeout=min(self.timeout, LISTING_TIMEOUT_S))
 
     async def list_resources(self) -> Dict[str, Any]:
         """The server's resources and resource templates, a page at most _MAX_PAGES deep each."""

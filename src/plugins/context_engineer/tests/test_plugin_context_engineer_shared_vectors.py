@@ -461,7 +461,7 @@ def test_search_does_not_hold_the_archive_lock_while_querying(tmp_path):
     shared store that query can wait seconds for another session's batch,
     and every loop-synchronous reader of this archive would wait with it.
 
-    Mutation: make ``search`` ``@_synchronized`` again (or run the vector
+    Mutation: make ``search`` ``@synchronized`` again (or run the vector
     query under the lock) → ``get_stats`` blocks behind the stuck query.
     """
     import threading

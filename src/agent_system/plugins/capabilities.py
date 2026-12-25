@@ -1,24 +1,11 @@
-"""The seams a plugin needs to do more than answer tool calls.
+"""What a plugin may do beyond answering tool calls: run something at its start and stop, and offer tools it does not own.
 
-Three things were missing from the plugin system, and every one of them was a
-reason why the external MCP client had to live in the core instead of in a
-plugin:
+- ``start_plugin()`` / ``stop_plugin()``: optional coroutines on the plugin object, for connections and tasks.
+- a provider: a plugin that announces a capability, such as ``EXTERNAL_TOOLS``. The core finds it here without knowing
+  the plugin by name.
+- tool-catalog listeners: a plugin tells whoever keeps a list of tools that its own have changed.
 
-1. **Nothing runs after a plugin is created.** ``register_plugin`` called the
-   factory and stopped there, so a plugin could not open connections.
-2. **Nothing runs before it goes away.** ``unregister_plugin`` deleted a dict
-   entry, so a plugin holding sockets or tasks had no place to close them.
-3. **A plugin could not tell the core that its tools changed.** Neither the
-   plugin base nor the hook context carried a way back, so a newly connected
-   server stayed invisible until some cache expired -- up to an hour.
-
-This module adds all three, deliberately small: two optional coroutines on the
-plugin object (duck-typed, so no plugin has to change), and a registry for
-plugins that supply tools they do not own themselves.
-
-The registry is process-global because the plugin registry it mirrors is, and
-because the agent core reaches it from request handlers that have no other path
-to it. It is reset between tests via :func:`reset`.
+All of it is per process, as the plugin registry is.
 """
 from __future__ import annotations
 
@@ -29,8 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Protocol, runtime_checka
 
 logger = logging.getLogger(__name__)
 
-#: Capability name for "I can offer tools that belong to somebody else",
-#: which is what an MCP client does: it federates a foreign server's tools.
+#: The capability of a plugin that offers somebody else's tools, as an MCP client does with a foreign server's.
 EXTERNAL_TOOLS = "external_tools"
 
 
@@ -64,12 +50,7 @@ _invalidation_callbacks: List[Callable[[], Any]] = []
 # --------------------------------------------------------------------- providers
 
 def register_provider(capability: str, provider: Any) -> None:
-    """Announce that *provider* supplies *capability*.
-
-    Last one wins, with a warning: two plugins federating external tools would
-    otherwise fight over the same namespace and the loser would vanish without
-    a trace.
-    """
+    """Announce that *provider* supplies *capability*. The last one wins, with a warning."""
     previous = _providers.get(capability)
     if previous is not None and previous is not provider:
         logger.warning(
@@ -97,11 +78,8 @@ def get_provider(capability: str) -> Optional[Any]:
 # ------------------------------------------------------------------ invalidation
 
 def on_tool_catalog_changed(callback: Callable[[], Any]) -> None:
-    """Register a callback for "the set of available tools has changed".
-
-    The core registers its cache-clearing here; a plugin calls
-    :func:`notify_tool_catalog_changed` after connecting or dropping a server.
-    """
+    """Have *callback*, sync or async, called whenever a plugin says that the available tools changed
+    (:func:`notify_tool_catalog_changed`)."""
     if callback not in _invalidation_callbacks:
         _invalidation_callbacks.append(callback)
 
@@ -114,26 +92,15 @@ def remove_tool_catalog_listener(callback: Callable[[], Any]) -> None:
         pass
 
 
-#: Strong references to in-flight invalidation tasks. The event loop only
-#: keeps a weak reference to tasks -- without this set a scheduled
-#: invalidation could be garbage-collected before it ran, leaving the tool
-#: cache stale (exactly the bug this module exists to prevent).
+#: The callbacks at work: the event loop keeps only weak references, a task could be collected before it ran.
 _pending_invalidations: set = set()
 
 
 def notify_tool_catalog_changed() -> None:
-    """Tell every listener that the tool catalog changed.
+    """Tell every listener that the tool catalog changed, from sync or async code; one that fails is logged.
 
-    Callable from sync or async code, which matters because plugins signal this
-    from connection handling that may be either. An async callback is scheduled
-    on the running loop; with no loop running it is run to completion. A failing
-    listener is logged, never raised -- this is a notification, not a
-    transaction.
-
-    Note: from async code the invalidation runs at least one loop iteration
-    LATER -- a read immediately after this call may still see the old cache.
-    Async callers that need the invalidation to have happened use
-    :func:`anotify_tool_catalog_changed`.
+    An async callback is only scheduled on the running loop (without a loop it runs to its end here): who needs it to
+    have happened awaits :func:`anotify_tool_catalog_changed`.
     """
     for callback in list(_invalidation_callbacks):
         try:
@@ -150,11 +117,7 @@ def notify_tool_catalog_changed() -> None:
 
 
 async def anotify_tool_catalog_changed() -> None:
-    """Async variant: awaits every listener before returning.
-
-    Use from async code when the caller must observe the invalidated state
-    right after the call (e.g. connect() followed by list_all_tools()).
-    """
+    """:func:`notify_tool_catalog_changed`, returning once every listener is through."""
     for callback in list(_invalidation_callbacks):
         try:
             result = callback()
@@ -174,11 +137,7 @@ async def _await_quietly(awaitable: Any) -> None:
 # ----------------------------------------------------------------------- runtime
 
 async def start_plugin(plugin: Any) -> None:
-    """Await ``plugin.start_plugin()`` if it has one.
-
-    A plugin that fails to start must not take the whole registration down --
-    the other plugins, and the agent, keep working without it.
-    """
+    """Await ``plugin.start_plugin()`` if it has one. Never raises: the others work without a plugin that fails."""
     hook = getattr(plugin, "start_plugin", None)
     if hook is None:
         return

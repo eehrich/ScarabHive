@@ -13,7 +13,6 @@ Key features:
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import logging
 import sqlite3
@@ -25,24 +24,10 @@ from typing import Any
 
 from agent_system.llm.token_utils import estimate_content_tokens
 from agent_system.servers.agent.components.data_notice import OUTSIDE_KEYS, OUTSIDE_MARK, is_outside_content
+from agent_system.utils.synchronized import synchronized
 
 logger = logging.getLogger(__name__)
 
-
-def _synchronized(method):
-    """Serialize a store method on the instance's reentrant lock.
-
-    The single sqlite3.Connection (check_same_thread=False) is hit both
-    synchronously from the event loop (handler reads) and from worker threads
-    via asyncio.to_thread (compaction writes). Without serialization a
-    loop-thread read and a worker-thread write race the same connection ->
-    'recursive use of cursors', interleaved writes, corrupted reads.
-    """
-    @functools.wraps(method)
-    def wrapper(self, *args, **kwargs):
-        with self._lock:
-            return method(self, *args, **kwargs)
-    return wrapper
 
 # Length of the hash portion (in hex chars) of a short_id.
 # 10 hex chars = 40 bits → ~1M IDs before 50% birthday-collision chance.
@@ -136,7 +121,7 @@ class ToolResultStore:
         self.session_id = session_id
         self._db: sqlite3.Connection | None = None
         # Serializes access to the shared connection across event-loop and
-        # to_thread worker threads (see _synchronized). Reentrant so a
+        # to_thread worker threads (see synchronized). Reentrant so a
         # synchronized method can call another without deadlocking.
         self._lock = threading.RLock()
 
@@ -201,7 +186,7 @@ class ToolResultStore:
         """)
         self._db.commit()
     
-    @_synchronized
+    @synchronized
     def store_and_reference(
         self,
         tool_call_id: str,
@@ -322,7 +307,7 @@ class ToolResultStore:
             reference["reread"] = reread
         return json.dumps(reference)
     
-    @_synchronized
+    @synchronized
     def retrieve(self, reference_id: str) -> ToolResultEntry | None:
         """Retrieve full tool result by reference ID.
 
@@ -369,7 +354,7 @@ class ToolResultStore:
 
         return None
     
-    @_synchronized
+    @synchronized
     def retrieve_by_hash(self, content_hash: str) -> ToolResultEntry | None:
         """Retrieve tool result by content hash.
         
@@ -388,7 +373,7 @@ class ToolResultStore:
         
         return ToolResultEntry.from_row(row) if row else None
     
-    @_synchronized
+    @synchronized
     def list_entries(self, session_id: str | None = None, offset: int = 0,
                      limit: int = 20) -> list[dict[str, Any]]:
         """Stored results as METADATA rows, oldest first — never the content.
@@ -430,7 +415,7 @@ class ToolResultStore:
             for row in cursor.fetchall()
         ]
 
-    @_synchronized
+    @synchronized
     def search_entries(self, query: str, session_id: str | None = None,
                        limit: int = 10, context_chars: int = 200) -> list[dict[str, Any]]:
         """Find stored results containing ``query``; return a snippet, not the body.
@@ -472,7 +457,7 @@ class ToolResultStore:
             })
         return out
 
-    @_synchronized
+    @synchronized
     def count_entries(self, session_id: str | None = None) -> int:
         """Total stored results for a session (so a pager can say what's left)."""
         session_id = session_id or self.session_id or "default"
@@ -481,7 +466,7 @@ class ToolResultStore:
         ).fetchone()
         return int(row[0]) if row else 0
 
-    @_synchronized
+    @synchronized
     def get_stats(self, session_id: str | None = None) -> dict[str, Any]:
         """Get statistics about stored tool results.
         
@@ -531,7 +516,7 @@ class ToolResultStore:
             "by_tool": by_tool
         }
     
-    @_synchronized
+    @synchronized
     def close(self) -> None:
         """Close database connection."""
         if self._db:

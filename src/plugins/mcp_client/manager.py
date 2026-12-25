@@ -7,25 +7,34 @@ including the two details that are easy to get wrong:
 * Blocked tools are marked ``blocked: True`` here, not dropped: the
   management tool shows them. The plugin leaves them out of the model's list
   (``MCPClientServer.list_external_tools``), and a call is refused here.
-* A tool list is cached with a TTL, keyed by a hash over the servers' urls and
-  their blocked lists, so a config change invalidates it by itself.
+* What a server said its tools are is kept, and asked again after a TTL, a
+  reconnect or the server's own notice -- in the background: the start of a run
+  does not wait for a busy server. Nothing above the pool keeps it a second time.
 """
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import itertools
 import json
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from .connection import MCPConnectionError, MCPServerGone, ServerConnection
+from .connection import LISTING_TIMEOUT_S, MCPConnectionError, MCPServerGone, ServerConnection
 
 logger = logging.getLogger(__name__)
 
 #: Seconds an on_demand server that failed to connect is left alone.
 ON_DEMAND_RETRY_S = 300
+
+#: Seconds until a server that did not say what its tools are is asked again (sooner where the tool lists are kept
+#: for less).
+LISTING_RETRY_S = 30.0
+
+#: Notices of a server that its tools changed for which it is asked at once, until somebody wants the list again: one
+#: that sends a notice with every listing would be asked without end.
+MAX_NOTICES = 5
 
 #: A server's resources and prompts, offered as tools of that server (``<server>.mcp_read_resource``): an
 #: agent reaches them through the same allowlist as the server's tools, ``<server>.*`` included and a
@@ -66,6 +75,18 @@ def cap_text(text: str, limit: int) -> str:
 _TICKETS = itertools.count()
 
 
+@dataclass
+class _Listing:
+    """What the tools of one server are, as far as its connection said."""
+
+    tools: Optional[List[Dict[str, Any]]] = None    # None: it never said
+    due: float = 0.0                                # asked again from then on (monotonic)
+    asking: Optional[asyncio.Task] = None           # at work now
+    asked: bool = False                             # this connection answered or failed once: nobody waits for more
+    changed: bool = False                           # it said so since it was asked
+    notices: int = 0                                # how often it said so since somebody wanted the list
+
+
 class ExternalServerPool:
     """Owns every live connection to an external MCP server."""
 
@@ -104,13 +125,9 @@ class ExternalServerPool:
         self._on_demand_failed_at: Dict[str, float] = {}
         self._restart_locks: Dict[str, asyncio.Lock] = {}
 
-        self._tools_cache: Optional[Dict[str, List[Dict[str, Any]]]] = None
-        self._tools_cache_at: float = 0.0
-        self._tools_cache_key: str = ""
-        #: Last successful listing per server. Deliberately NOT the TTL cache:
-        #: invalidating the cache must not also throw away what we know, or a
-        #: refresh that happens to hit a slow server would report it tool-less.
-        self._last_seen: Dict[str, List[Dict[str, Any]]] = {}
+        self._listings: Dict[str, _Listing] = {}
+        #: The askings at work (the event loop keeps only weak references).
+        self._askings: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------------ config
 
@@ -124,7 +141,6 @@ class ExternalServerPool:
             "External MCP servers configured: %d enabled, %d disabled",
             len(self.configured_servers), skipped,
         )
-        self.invalidate_cache()
 
     # -------------------------------------------------------------- connecting
 
@@ -224,8 +240,9 @@ class ExternalServerPool:
                 raise MCPConnectionError(f"External MCP server '{name}' was disconnected while connecting")
             self._connections[name] = connection
             self._on_demand_failed_at.pop(name, None)   # up: an old failure no longer delays a restart
-
-        self.invalidate_cache()
+            known = self._listings.get(name)
+            self._listings[name] = _Listing(tools=known.tools if known else None)
+            self._ask(name)
         return connection
 
     async def _restart(self, name: str, dead: ServerConnection) -> ServerConnection:
@@ -288,9 +305,10 @@ class ExternalServerPool:
             connection = self._connections.pop(name, None)
         if connection is None:
             return False
+        listing = self._listings.pop(name, None)
+        if listing is not None and listing.asking is not None:
+            listing.asking.cancel()     # stop() lets what is on its way finish
         await connection.stop()
-        self._last_seen.pop(name, None)
-        self.invalidate_cache()
         return True
 
     async def close_all(self) -> None:
@@ -299,19 +317,16 @@ class ExternalServerPool:
         async with self._lock:
             connections = list(self._connections.values())
             self._connections.clear()
+        self._listings.clear()
+        askings = list(self._askings)
+        for asking in askings:
+            asking.cancel()             # stop() lets what is on its way finish
+        await asyncio.gather(*askings, return_exceptions=True)
         for connection in connections:
             try:
                 await connection.stop()
             except Exception as e:
                 logger.debug("Error closing MCP server '%s': %s", connection.name, e)
-        self._last_seen.clear()
-        self.invalidate_cache()
-
-    def _list_changed(self, name: str, kind: str) -> None:
-        """A server's notification: its tool list -- resources and prompts are tools here too -- is stale."""
-        self.invalidate_cache()
-        if self.on_catalog_changed is not None:
-            self.on_catalog_changed()
 
     # ----------------------------------------------------------------- lookups
 
@@ -323,91 +338,102 @@ class ExternalServerPool:
 
     # ------------------------------------------------------------------- tools
 
-    def _cache_key(self) -> str:
-        """Hash url + blocked list per server, so config edits drop the cache."""
-        material = {
-            name: {
-                "url": getattr(cfg, "url", None),
-                "blocked": sorted((getattr(cfg, "tools", None).blocked or []) if getattr(cfg, "tools", None) else []),
-            }
-            for name, cfg in sorted(self.configured_servers.items())
-        }
-        material["_connected"] = sorted(self.list_connected())  # type: ignore[assignment]
-        return hashlib.sha256(json.dumps(material, sort_keys=True, default=str).encode()).hexdigest()[:16]
-
-    def invalidate_cache(self) -> None:
-        self._tools_cache = None
-        self._tools_cache_at = 0.0
-        self._tools_cache_key = ""
-
     async def list_tools_by_server(self, *, force_refresh: bool = False) -> Dict[str, List[Dict[str, Any]]]:
-        """Tool lists per server, with ``blocked`` marked; the model's list drops them."""
-        key = self._cache_key()
-        fresh = (
-            not force_refresh
-            and self._tools_cache is not None
-            and self._tools_cache_key == key
-            and (time.monotonic() - self._tools_cache_at) < self.cache_ttl
-        )
-        if fresh:
-            return self._tools_cache  # type: ignore[return-value]
+        """Tool lists per server, with ``blocked`` marked; the model's list drops them.
 
-        result: Dict[str, List[Dict[str, Any]]] = {}
-        complete = True
-        for name, connection in list(self._connections.items()):
+        What a server said before is answered at once, and renewed in the background when it is old: every run asks
+        here, and most use no external tool. Waited for is the first answer of a server nobody knows the tools of, and
+        with *force_refresh* every server's; all at the same time, and not for long (LISTING_TIMEOUT_S).
+        """
+        waiting = []
+        for name, connection in self._connections.items():
+            listing = self._listings.setdefault(name, _Listing())
+            listing.notices = 0
             if not connection.connected:
-                # It died (a crash): the next call starts it again, so its tools stay listed --
-                # dropped, a startup server was gone from every later run. The cache key holds the
-                # connected set: its restart asks every server again.
-                if name in self._last_seen:
-                    result[name] = self._last_seen[name]
-                continue
-            try:
-                tools = await connection.list_tools()
-            except Exception as e:
-                logger.warning("Could not list tools of MCP server '%s': %s", name, e)
-                # Keep what we knew about this server rather than reporting it
-                # as tool-less: a single slow answer would otherwise erase a
-                # healthy server from the agents' catalogue.
-                complete = False
-                previous = self._last_seen.get(name)
-                if previous is not None:
-                    result[name] = previous
-                continue
+                continue        # It died: the next call starts it again, its tools stay listed for that.
+            if force_refresh or time.monotonic() >= listing.due:
+                self._ask(name)
+            first = listing.tools is None and not listing.asked
+            if listing.asking is not None and (force_refresh or first):
+                waiting.append(listing.asking)
+        if waiting:
+            # Longer than one answer may take: a server that says meanwhile that its tools changed is asked again.
+            await asyncio.wait(waiting, timeout=LISTING_TIMEOUT_S + 1)
+        # In a fixed order, of the servers and of their tools: the model reads them in front of the conversation, and
+        # whatever moves there costs its prompt cache.
+        listed = {name: self._offered(name) for name in sorted(self._connections)}
+        return {name: tools for name, tools in listed.items() if tools is not None}
 
-            config = self.configured_servers.get(name)
-            tool_config = getattr(config, "tools", None) if config else None
-            blocked = set(tool_config.blocked or []) if tool_config else set()
+    def _ask(self, name: str) -> asyncio.Task:
+        """Ask one connected server for its tools; the asking at work, if there is one."""
+        listing = self._listings.setdefault(name, _Listing())
+        if listing.asking is None:
+            listing.asking = asyncio.create_task(self._renew(name, self._connections[name], listing),
+                                                 name=f"mcp-tools:{name}")
+            self._askings.add(listing.asking)
+            listing.asking.add_done_callback(self._askings.discard)
+        return listing.asking
 
-            result[name] = [
-                {
-                    "name": tool.name,
-                    "description": cap_text(tool.description, self.max_description_chars),
-                    "input_schema": tool.input_schema,
-                    # Marked here for the management tool; left out of the
-                    # model's list in MCPClientServer.list_external_tools.
-                    "blocked": tool.name in blocked,
-                }
-                for tool in tools
-            ]
-            own = {tool.name for tool in tools}
-            caps = connection.capabilities if getattr(config, "resources_and_prompts", False) else {}
-            for offered, table in (("resources", RESOURCE_TOOLS), ("prompts", PROMPT_TOOLS)):
-                if offered not in caps:
-                    continue
-                result[name] += [{"name": tool, "description": description, "input_schema": schema,
-                                  "blocked": tool in blocked, "synthetic": True}
-                                 for tool, (description, schema) in table.items() if tool not in own]
-            self._last_seen[name] = result[name]
+    async def _renew(self, name: str, connection: ServerConnection, listing: _Listing) -> None:
+        """Have *connection* say its tools, again if it says meanwhile that they changed. An error is logged: what the
+        server said before stays, one slow answer is no reason to take its tools from every agent."""
+        tell = False
+        try:
+            while True:
+                tell, listing.changed = tell or listing.changed, False
+                try:
+                    listing.tools = [{"name": tool.name,
+                                      "description": cap_text(tool.description, self.max_description_chars),
+                                      "input_schema": tool.input_schema} for tool in await connection.list_tools()]
+                    listing.due = time.monotonic() + self.cache_ttl
+                except Exception as e:
+                    logger.warning("Could not list tools of MCP server '%s': %s", name, e)
+                    listing.due = time.monotonic() + min(self.cache_ttl, LISTING_RETRY_S)
+                listing.asked = True
+                if not listing.changed:
+                    break
+                if listing.notices > MAX_NOTICES:
+                    listing.due = 0.0
+                    break
+        finally:
+            listing.asking = None
+        if tell and self.on_catalog_changed is not None:
+            self.on_catalog_changed()
 
-        # Only a complete answer is worth caching. Caching a partial one would
-        # freeze the gap in for a whole TTL (an hour, with the shipped config)
-        # even though the next attempt might well succeed.
-        if complete:
-            self._tools_cache = result
-            self._tools_cache_at = time.monotonic()
-            self._tools_cache_key = key
-        return result
+    def _list_changed(self, name: str, kind: str) -> None:
+        """A server's notification: its tool list -- resources and prompts are tools here too -- no longer holds. It is
+        asked at once, so that the next run finds the new one; whoever keeps a catalogue hears of it then (_renew)."""
+        listing, connection = self._listings.get(name), self._connections.get(name)
+        if listing is None or connection is None or not connection.connected:
+            return
+        listing.changed, listing.due = True, 0.0
+        listing.notices += 1
+        if listing.notices <= MAX_NOTICES:
+            self._ask(name)
+
+    def _offered(self, name: str) -> Optional[List[Dict[str, Any]]]:
+        """The tools of one server by name, its resource and prompt tools among them; None: it never said which.
+        ``blocked`` is what the config says now."""
+        listing = self._listings.get(name)
+        if listing is None or listing.tools is None:
+            return None
+        tool_config = getattr(self.configured_servers.get(name), "tools", None)
+        blocked = set(tool_config.blocked or []) if tool_config else set()
+        tools = listing.tools + [{"name": tool, "description": description, "input_schema": schema, "synthetic": True}
+                                 for tool, (description, schema) in self._synthetic(name).items()]
+        # Marked here for the management tool; left out of the model's list in MCPClientServer.list_external_tools.
+        return [{**tool, "blocked": tool["name"] in blocked} for tool in sorted(tools, key=lambda t: t["name"])]
+
+    def _synthetic(self, name: str) -> Dict[str, Any]:
+        """The resource and prompt tools this pool offers for a server: where its config says so and it announced them,
+        except those it has a tool of its own for."""
+        connection = self._connections.get(name)
+        if connection is None or not getattr(self.configured_servers.get(name), "resources_and_prompts", False):
+            return {}
+        listing = self._listings.get(name)
+        own = {tool["name"] for tool in (listing.tools or [])} if listing else set()
+        return {tool: entry for offered, table in (("resources", RESOURCE_TOOLS), ("prompts", PROMPT_TOOLS))
+                if offered in connection.capabilities for tool, entry in table.items() if tool not in own}
 
     async def call_tool(self, server_name: str, tool_name: str, arguments: Dict[str, Any]) -> Any:
         """Call a tool on one server, honouring that server's blocked list."""
@@ -423,7 +449,7 @@ class ExternalServerPool:
             connection = await self._restart(server_name, connection)
         if connection is None or not connection.connected:
             raise MCPConnectionError(f"External MCP server '{server_name}' is not connected")
-        synthetic = self._is_synthetic(server_name, tool_name)
+        synthetic = tool_name in self._synthetic(server_name)
         try:
             try:
                 result = await self._call(connection, tool_name, arguments, synthetic)
@@ -454,19 +480,6 @@ class ExternalServerPool:
         # only go on as text.
         text = json.dumps(result, ensure_ascii=False, default=str)
         return cap_text(text, self.max_result_chars) if len(text) > self.max_result_chars else result
-
-    def _is_synthetic(self, server: str, tool: str) -> bool:
-        """Whether *tool* is one of the resource or prompt tools this pool offers for *server*."""
-        if tool not in RESOURCE_TOOLS and tool not in PROMPT_TOOLS:
-            return False
-        if not getattr(self.configured_servers.get(server), "resources_and_prompts", False):
-            return False
-        listed = self._last_seen.get(server)
-        if listed is None:      # not listed yet: what the server announced decides
-            connection = self._connections.get(server)
-            caps = connection.capabilities if connection else {}
-            return ("resources" in caps) if tool in RESOURCE_TOOLS else ("prompts" in caps)
-        return any(t["name"] == tool and t.get("synthetic") for t in listed)
 
     @staticmethod
     async def _call(connection: ServerConnection, tool: str, arguments: Dict[str, Any], synthetic: bool) -> Any:

@@ -155,3 +155,35 @@ def test_a_changed_catalogue_reaches_the_core_through_the_plugin():
         assert told, "the core was not told its tool catalogue is stale"
     finally:
         capabilities.remove_tool_catalog_listener(listener)
+
+
+#: A server of documents that answers the question for its tools as JSON-RPC does; it announces what its argument says.
+NO_TOOLS = """
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    answer = {"error": {"code": -32601, "message": "Method not found"}}
+    if message.get("method") == "initialize":
+        answer = {"result": {"protocolVersion": message["params"]["protocolVersion"], "capabilities": dict.fromkeys(sys.argv[1:], {}),
+                             "serverInfo": {"name": "docs", "version": "1"}}}
+    if "id" in message:
+        print(json.dumps({"jsonrpc": "2.0", "id": message["id"], **answer}), flush=True)
+"""
+
+
+async def test_a_server_without_tools_offers_its_resources(pool, caplog):
+    config = _config()
+    config.args = ["-c", NO_TOOLS, "resources"]
+    pool.configure({"probe": config})
+    await pool.connect("probe")
+    assert set(await _listed(pool)) == set(RESOURCE_TOOLS)
+    assert "Could not list tools" not in caplog.text
+
+
+async def test_a_server_that_announced_tools_and_does_not_list_them_is_named(pool, caplog):
+    config = _config()
+    config.args = ["-c", NO_TOOLS, "resources", "tools"]
+    pool.configure({"probe": config})
+    await pool.connect("probe")
+    assert await pool.list_tools_by_server() == {}
+    assert "Could not list tools of MCP server 'probe'" in caplog.text

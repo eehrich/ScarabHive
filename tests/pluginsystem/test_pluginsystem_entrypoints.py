@@ -12,6 +12,9 @@ class DummyEP:
     def load(self):
         return self._load
 
+    def matches(self, group):
+        return group == self.group
+
 
 def test_plugins_discover_entrypoint_plugins(monkeypatch):
     called = {}
@@ -20,17 +23,20 @@ def test_plugins_discover_entrypoint_plugins(monkeypatch):
         called['ok'] = True
         return 'server'
 
-    # build a fake entry_points() return shape
-    fake_eps = [DummyEP('dummy', 'agent_system.tool_plugins', factory)]
-
-    class FakeMetadata:
-        def entry_points(self):
-            return fake_eps
-
+    fake_eps = metadata.EntryPoints([DummyEP('dummy', 'agent_system.tool_plugins', factory),
+                                     DummyEP('other', 'somebody.elses_plugins', factory)])
     monkeypatch.setattr(metadata, 'entry_points', lambda: fake_eps)
 
     found = plugins.discover_entrypoint_plugins(group='agent_system.tool_plugins')
     # Should expose the factory under the entrypoint name
-    assert 'dummy' in found
+    assert set(found) == {'dummy'}
     server = found['dummy']()
     assert server == 'server'
+
+
+def test_an_entry_point_that_is_no_factory_is_a_failure(monkeypatch):
+    entry_points = metadata.EntryPoints([DummyEP('constant', 'agent_system.tool_plugins', 'a string')])
+    monkeypatch.setattr(metadata, 'entry_points', lambda: entry_points)
+    failures = {}
+    assert plugins.discover_entrypoint_plugins(failures=failures) == {}
+    assert failures['constant'].startswith('TypeError')

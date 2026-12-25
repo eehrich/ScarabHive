@@ -1,9 +1,11 @@
 """Tests for blocked tools functionality in tool discovery and schema building, and for calling a blocked tool anyway."""
 import json
+from types import SimpleNamespace
 
 import pytest
 from unittest.mock import Mock, AsyncMock
 
+from agent_system.servers.agent import tool_schema_builder
 from agent_system.servers.agent.tool_schema_builder import ToolSchemaBuilder, tool_matches_patterns
 from agent_system.config.models import (
     AgentConfig,
@@ -15,7 +17,7 @@ from agent_system.config.models import (
     ToolServerConfig,
 )
 from agent_system.servers.agent.server import Agent
-from agent_system.tools.base import ToolServerRegistry
+from agent_system.tools.base import ToolDef, ToolServerRegistry
 from agent_system.tools.schema_based import SchemaBasedToolServer
 
 
@@ -223,3 +225,45 @@ class TestACallOfANameNotOffered:
         assert github.ran == [] and "Did you mean 'github_read_issue'?" in answer["error"]
         await _run(ToolServerRegistry(), _Model("github_read_issue"), ["github.*"])
         assert github.ran == ["read_issue"]
+
+
+@pytest.fixture
+def build(monkeypatch):
+    """build(blocked, *configured) for an agent with the server `shell` and the external tool `weather.now`."""
+    monkeypatch.setattr(tool_schema_builder, "_REPORTED_SERVERS", set())
+    shell = Mock(list_tools=AsyncMock(return_value=[ToolDef("shell_execute", "", {}), ToolDef("shell_read", "", {})]))
+    weather = {"type": "function", "function": {"name": "weather_now"}}
+
+    async def run(blocked, *configured):
+        integration = Mock(
+            build_tool_schemas=AsyncMock(return_value=([weather], {"weather_now": "weather.now"})),
+            system_config=SimpleNamespace(plugins=SimpleNamespace(servers=dict.fromkeys(("shell", *configured))),
+                                          external_servers=SimpleNamespace(remote_servers={"weather": None})))
+        schemas, _, _ = await ToolSchemaBuilder("runner", integration, {"shell": shell}.get).build_schemas(
+            ["shell"], ["shell/*"], blocked)
+        return [schema["function"]["name"] for schema in schemas]
+
+    return run
+
+
+@pytest.mark.parametrize("pattern", ["shell_execute", "shell/shell_execute"])
+async def test_a_blocked_tool_may_be_named_as_the_chat_shows_it(build, caplog, pattern):
+    assert await build([pattern]) == ["shell_read"]
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("pattern", ["shell/execute", "shell_exec", "shell/*delete*", "weather.today",
+                                     "Shell/shell_execute", "shell/Shell_Execute", "Shell_execute"])
+async def test_a_block_that_matches_none_of_the_agents_tools_is_said_once(build, caplog, pattern):
+    """The operator believes the tool is closed."""
+    for _ in range(2):
+        assert await build([pattern]) == ["shell_execute", "shell_read"]
+
+    assert [pattern in record.getMessage() for record in caplog.records] == [True]
+
+
+async def test_a_block_for_a_server_the_agent_does_not_have_is_not_worth_a_word(build, caplog):
+    """`shell_extra` and its tools too, though they read like tools of `shell`."""
+    await build(["terminal/*", "terminal_execute", "*delete*", "shell_extra", "shell_extra_run"], "shell_extra", "terminal")
+
+    assert not caplog.records

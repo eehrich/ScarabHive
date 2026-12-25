@@ -91,7 +91,7 @@ The `type` list in `plugin.toml` declares what a plugin is: `tool-server`, `hook
 
 At runtime, capabilities are detected from the instance and its `schema.yaml`, not from the manifest type:
 - **Tools:** the `tools:` section of `schema.yaml`, served by `SchemaBasedToolServer` (`tools/schema_based.py`)
-- **Hooks:** the `hooks:` section of `schema.yaml` (`tools/integration.py`)
+- **Hooks:** the `hooks:` section of `schema.yaml` (`hooks/plugin_registration.py`)
 - **Web:** the instance has `get_web_router` (`plugins/tool_adapter.py`)
 
 Special cases:
@@ -202,14 +202,14 @@ def PLUGIN_FACTORY(name=None, system_config=None, server_config=None):
 
 **Purpose:** Provide both tools AND lifecycle hooks
 
-**Pattern:** one instance whose `schema.yaml` has both `tools:` and `hooks:`, e.g. `ContextEngineerServer(SchemaBasedHookToolServer)` in `src/plugins/context_engineer/` (`tools/hook_tool_server.py`: a tool server and hook in one). A wrapper object may instead expose the hook implementation as `hooks_plugin` (see `tools/integration.py`).
+**Pattern:** one instance whose `schema.yaml` has both `tools:` and `hooks:`, e.g. `ContextEngineerServer(SchemaBasedHookToolServer)` in `src/plugins/context_engineer/` (`tools/hook_tool_server.py`: a tool server and hook in one). A wrapper object may instead expose the hook implementation as `hooks_plugin` (see `hooks/plugin_registration.py`).
 
 **Example:**
 ```python
-from agent_system.tools.schema_based import SchemaBasedToolServer
-from agent_system.hooks import PluginHook, HookContext, HookResult
+from agent_system.tools.hook_tool_server import SchemaBasedHookToolServer
+from agent_system.hooks import HookContext, HookResult
 
-class EnhancedSearchServer(SchemaBasedToolServer, PluginHook):
+class EnhancedSearchServer(SchemaBasedHookToolServer):
     async def search(self, params: dict) -> dict:          # tool {name}_search
         return {"results": await self._search(params["query"])}
 
@@ -232,7 +232,7 @@ class EnhancedSearchServer(SchemaBasedToolServer, PluginHook):
 |----------|-----------------|----------------|
 | Provide callable tools | `tool-server` | `SchemaBasedToolServer` |
 | Log/monitor agent, optimize context | `hooks` | `SchemaBasedPluginHook` |
-| Tools + hooks | `tool-server`, `hooks` | `SchemaBasedToolServer, PluginHook` |
+| Tools + hooks | `tool-server`, `hooks` | `SchemaBasedHookToolServer` |
 | HTTP routes / panel | `web` | object with `get_web_router` |
 | Agent with custom logic | `tool-server` | `Agent` / `SchemaBasedAgent` + `make_agent_plugin_factory` |
 | Agents/prompts/skills only | `library` | none (no entrypoint) |
@@ -302,12 +302,12 @@ There is no separate plugin registry class. Discovery returns a plain dict `type
 ```python
 def discover_plugins(path: Path) -> dict[str, Callable]:
     out = {}
-    for d in path.iterdir():
+    for d in sorted(path.iterdir()):
         metadata = load_plugin_metadata(d)            # plugin.toml [plugin]
         module, factory_name = metadata.get(
             "entrypoint", "plugin:PLUGIN_FACTORY").split(":", 1)
         if not (d / f"{module}.py").exists():
-            continue                                  # e.g. library plugins
+            continue                                  # a library, or a failure when the manifest names it
         mod = import_module_from(d / f"{module}.py")
         factory = getattr(mod, factory_name, None) or getattr(mod, "PLUGIN_FACTORY", None)
         if factory:
@@ -361,7 +361,7 @@ src/plugins/                 # also every further root src/plugins_<name>/
     └── schema.yaml
 ```
 
-The plugin type name is the **folder name** unless the module sets `PLUGIN_NAME` or its `register()` names the type (`plugins/discovery.py`; `plugins/catalog.py` maps such types back to their folder); the manifest `name` renames nothing. The entrypoint is `module:Factory` with the module file directly in the plugin folder (default `plugin:PLUGIN_FACTORY`). A folder without that module (e.g. `library` plugins) is not a discoverable type. `plugin.yaml` is not read.
+The plugin type name is the **folder name** unless the module sets `PLUGIN_NAME` or its `register()` names the type (`plugins/discovery.py`; `plugins/catalog.py` maps such types back to their folder); the manifest `name` renames nothing. The entrypoint is `module:Factory` with the module file directly in the plugin folder (default `plugin:PLUGIN_FACTORY`). A folder without that module (e.g. `library` plugins) is not a discoverable type; one whose manifest names an entrypoint that does not exist is reported as a plugin that failed to load. `plugin.yaml` is not read.
 
 **plugin.toml Example:**
 ```toml

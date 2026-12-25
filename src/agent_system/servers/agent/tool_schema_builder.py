@@ -42,7 +42,7 @@ def _fits(name: str, pattern: str) -> bool:
 def tool_matches_patterns(tool_name: str, server_name: str, patterns: List[str]) -> bool:
     """Whether one of *patterns* names this tool. A pattern means the same in an allowed and in a blocked list:
 
-    - ``server/tool``: that tool
+    - ``server/tool``: that tool; ``tool`` alone too, the name the model calls and the chat shows
     - ``server``: every tool of that server
     - a glob (``server/*``, ``*tool*``): what it matches of ``server/tool`` or of the bare tool name
 
@@ -50,22 +50,21 @@ def tool_matches_patterns(tool_name: str, server_name: str, patterns: List[str])
     rules a tool hidden from the model could still be called.
     """
     path = f"{server_name}/{tool_name}" if server_name else tool_name
-    return any(pattern == server_name or _fits(path, pattern) or (_is_glob(pattern) and fnmatchcase(tool_name, pattern))
-               for pattern in patterns)
+    return any(pattern in (server_name, tool_name) or _fits(path, pattern)
+               or (_is_glob(pattern) and fnmatchcase(tool_name, pattern)) for pattern in patterns)
 
 
 def _but_for_capitals(pattern: str, tools: Iterable[Tuple[str, str]]) -> Optional[str]:
     """The first of *tools*, (server, tool name) pairs, that *pattern* would name if capitals did not count."""
-    plain = pattern.lower()
-    return next((f"{server}/{tool}" for server, tool in tools if pattern != tool and (
-        plain == tool.lower() or tool_matches_patterns(tool.lower(), server.lower(), [plain]))), None)
+    return next((f"{server}/{tool}" for server, tool in tools
+                 if tool_matches_patterns(tool.lower(), server.lower(), [pattern.lower()])), None)
 
 
 def warn_about_capitals(where: str, patterns: Iterable[str], tools: List[Tuple[str, str]]) -> None:
     """Name, once, every pattern of *where* that names none of *tools* but would if capitals did not count: a block, a
     rule or a binding spelt that way does nothing."""
     for pattern in patterns:
-        if any(pattern == tool or tool_matches_patterns(tool, server, [pattern]) for server, tool in tools):
+        if any(tool_matches_patterns(tool, server, [pattern]) for server, tool in tools):
             continue
         meant = _but_for_capitals(pattern, tools)
         if meant:
@@ -76,8 +75,8 @@ def server_matches_patterns(name: str, patterns: Optional[List[str]]) -> bool:
     """Whether discovery lets *name* through: a server, or an external tool (``weather.get_forecast``).
 
     A server passes when a pattern can name one of its tools; which ones it names is tool_matches_patterns' to say
-    once the tools are known. So a glob without a server (``*_read``) lets every server through; one with a dot is
-    about external tools.
+    once the tools are known. So a glob without a server (``*_read``) lets every server through, and
+    ``files_read`` the server ``files``; a pattern with a dot is about external tools.
 
     An external tool passes by a pattern for its whole name only (``weather.*``), not by ``weather`` or ``weather/*``.
     No patterns: nothing passes.
@@ -88,7 +87,8 @@ def server_matches_patterns(name: str, patterns: Optional[List[str]]) -> bool:
         if "." in name:
             continue
         server, slash, _tool = pattern.partition("/")
-        if _fits(name, server) if slash else (_is_glob(pattern) and "." not in pattern):
+        if _fits(name, server) if slash else ("." not in pattern
+                                              and (_is_glob(pattern) or pattern.startswith(f"{name}_"))):
             return True
     return False
 
@@ -173,6 +173,7 @@ class ToolSchemaBuilder:
             names = [(server, schema["function"]["name"]) for server, schema in tools]
             self._warn_unmatched_allowed(names, allowed_patterns or [])
             warn_about_capitals(f"Agent '{self.agent_name}', tools.blocked", blocked_patterns or [], names)
+            self._warn_unmatched_blocked(names, blocked_patterns or [])
         except Exception:  # a diagnostic must not fail the build
             logger.debug("Checking the tool patterns of %s failed", self.agent_name, exc_info=True)
 
@@ -233,6 +234,36 @@ class ToolSchemaBuilder:
             _warn_once(server_name, f"entry {name}", "Server '%s': its tool %r is left out, get_tools() has to list it as "
                        '{"type": "function", "function": {...}}', server_name, name)
 
+    def _configured_servers(self) -> Tuple[Dict[str, bool], Dict[str, bool]]:
+        """{name: enabled} of the configured plugin servers, and of the external ones."""
+        config = getattr(self.tool_integration_manager, "system_config", None)
+        found = (getattr(getattr(config, "plugins", None), "servers", None),
+                 getattr(getattr(config, "external_servers", None), "remote_servers", None))
+        plugins, external = ({name: bool(getattr(cfg, "enabled", True)) for name, cfg in servers.items()}
+                             if isinstance(servers, dict) else {} for servers in found)
+        return plugins, external
+
+    def _warn_unmatched_blocked(self, tools: List[Tuple[str, str]], blocked_patterns: List[str]) -> None:
+        """Log every ``tools.blocked`` pattern that is about one of the agent's servers and names none of its tools:
+        the tool it means stays open. Not said of a server the agent does not have (a block list may be shared), nor
+        of a pattern warn_about_capitals names."""
+        servers = {server.partition(".")[0] for server, _ in tools}  # an external tool's is "server.tool"
+        known = servers.union(*self._configured_servers())
+        for pattern in blocked_patterns:
+            if any(tool_matches_patterns(tool, server, [pattern]) for server, tool in tools) \
+                    or _but_for_capitals(pattern, tools):
+                continue
+            head, slash, _tool = pattern.replace(".", "/", 1).partition("/")
+            if slash:
+                theirs = sorted(name for name in servers if fnmatchcase(name, head))
+            else:  # a server, or a tool of the server with the longest name in front of it
+                owner = max((name for name in known if f"{pattern}_".startswith(f"{name}_")), key=len, default=None)
+                theirs = [owner] if owner in servers else []
+            if theirs:
+                _warn_once(self.agent_name, f"blocked {pattern}", "Agent '%s': tools.blocked pattern '%s' matches none of "
+                           "the tools this agent has of %s -- it blocks nothing (%s)", self.agent_name, pattern,
+                           ", ".join(theirs), _unmatched_hint(pattern, tools, theirs))
+
     def _warn_unmatched_allowed(self, tools: List[Tuple[str, str]], allowed_patterns: List[str]) -> List[str]:
         """Log every ``tools.allowed`` pattern that names none of *tools*, the (server, tool name) pairs of the servers
         discovery let through: a typo, a tool without its instance prefix, a server that is not enabled.
@@ -247,13 +278,7 @@ class ToolSchemaBuilder:
                      and not any(tool_matches_patterns(tool, server, [pattern]) for server, tool in tools)]
         if not unmatched:
             return messages
-        config = getattr(self.tool_integration_manager, "system_config", None)
-        servers = getattr(getattr(config, "plugins", None), "servers", None)
-        remote = getattr(getattr(config, "external_servers", None), "remote_servers", None)
-        servers = servers if isinstance(servers, dict) else {}
-        remote = {name: bool(getattr(cfg, "enabled", True))
-                  for name, cfg in (remote.items() if isinstance(remote, dict) else [])}
-        enabled = {name: bool(getattr(cfg, "enabled", True)) for name, cfg in servers.items()}
+        enabled, remote = self._configured_servers()
         for pattern in unmatched:
             reach = external_reach(pattern, remote)
             if reach:

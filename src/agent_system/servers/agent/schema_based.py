@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from .server import Agent
 from ...tools.base import ToolServer
@@ -34,6 +35,18 @@ class SchemaBasedAgent(SchemaBasedToolMixin, Agent):
         """The arguments of ``Agent``."""
         super().__init__(*args, **kwargs)
         self._init_schema_mixin()
+
+    async def call(self, tool: str, params: dict) -> Any:
+        """The tool named like the agent runs a task (``Agent.call``), every other one is a method (``ToolServer.call``).
+
+        The role gate covers both: ``<agent>_list_available_tools`` answers what GET /agents/{name}/tools refuses.
+        """
+        if tool == self.name:
+            return await Agent.call(self, tool, params)
+        denial = self._tool_call_denial(params)
+        if denial:
+            return {"status": "error", "error": denial}
+        return await ToolServer.call(self, tool, params)
 
     def get_template_vars(self) -> dict:
         """``name``, and the agent's models: ``llm_profiles``, and ``has_advanced``, whether use_advanced_model can

@@ -86,7 +86,7 @@ class ToolServerService:
                     server_info["tools"] = tool_list
                     server_info["tool_count"] = len(tool_list)
                 except Exception as e:
-                    logger.debug(f"Could not list tools for {name}: {e}")
+                    logger.warning(f"Could not list tools for {name}: {e}")
                     server_info["tools"] = []
                     server_info["tool_count"] = 0
 
@@ -137,7 +137,7 @@ class ToolServerService:
                     status["tools"] = tool_list
                     status["tool_count"] = len(tool_list)
                 except Exception as e:
-                    logger.debug(f"Failed to list tools for {server_name}: {e}")
+                    logger.warning(f"Failed to list tools for {server_name}: {e}")
                     status["tools"] = []
                     status["tool_count"] = 0
                     status["tools_error"] = str(e)
@@ -278,8 +278,10 @@ class ToolServerService:
                 tools = (await source.list_tools() or []) if hasattr(source, 'list_tools') else []
                 detailed_tools = [{'name': tool.name, 'description': tool.description, 'parameters': tool.input_schema}
                                   for tool in tools]
+            except NotImplementedError:     # it has none: hooks or web pages only
+                detailed_tools = []
             except Exception as e:
-                logger.debug(f"list_tools() failed for {server_id}: {e}")
+                logger.warning(f"list_tools() failed for {server_id}: {e}")
                 detailed_tools = []
             rows.append({
                 "id": server_id,

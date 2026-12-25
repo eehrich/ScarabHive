@@ -72,9 +72,8 @@ PLUGIN_FACTORY = MyServer   # called as (name, system_config, server_config)
 - Agents that start sessions of their own (books, video runs)? A `[session_folder]` table in plugin.toml
   (`name`, `icon` of the kit sprite, `groups` = agent categories) gives them a folder in the shell's session
   list -- the core has none of its own (docs/plugin_authoring.md).
-- No entrypoint file or no factory → folder skipped **at DEBUG only**. Import
-  error → WARNING, the type is missing, every server entry using it logs
-  "Unknown server type".
+- No entrypoint file, no factory or an import error → a WARNING and a line in the
+  System panel; the type is missing, every server entry using it logs "Unknown server type".
 - New pip dependency: run `python scripts/aggregate_plugin_deps.py` afterwards
   (drift guard `tests/pluginsystem/test_plugin_deps_aggregation.py`). One that may
   fail to install (builds from source on some platforms) goes in
@@ -113,9 +112,9 @@ Every link must hold; almost every one fails **silently**:
    `plugins.yaml`, `agents*/*.yaml`, `../src/plugins*/*/agents/*.yaml`). A top-level
    `agents:` key is silently ignored; a broken YAML file is skipped entirely.
 3. The agent allows it in `agent_config.tools.allowed`. Empty = nothing allowed.
-   Patterns: `instance/*`, `instance`, `instance/<full tool name>`, fnmatch.
+   Patterns: `instance/*`, `instance`, `instance/<full tool name>`, the full tool name alone, fnmatch; case counts.
    **The tool name carries the instance prefix:** `coder_fs/coder_fs_semantic_search`
-   — `coder_fs/semantic_search` silently matches nothing.
+   — `coder_fs/semantic_search` matches nothing (one warning in the log).
 4. A second instance (`workspace_file_ops`, `type: file_ops`, shipped disabled) has
    **different tool names** and needs its own allowlist entry.
 5. Lists: without prefixes they replace the inherited list, `+x`/`!x` merge,
@@ -162,6 +161,11 @@ cfg = getattr(server_config, "config", None) or {}              # nested config:
 - **Validate arguments yourself** — the framework converts what is unambiguous
   (`"false"` for a declared boolean) and refuses nothing; `required`/`enum` are
   only hints to the model.
+- **Only declared tools can be called.** A public method that `schema.yaml` (or a `list_tools()` of its own)
+  does not name is refused, for agents, scripts and slash commands alike.
+- **Web plugins:** name the folder of CSS and scripts in `get_static_assets()`; never write a route that joins a
+  path from the URL to a folder. Routes ask for a signed-in user; `get_security_config()` asks for more and knows
+  `min_role` and `accept_api_keys`, nothing else. One that raises leaves the plugin unserved.
 - **Return errors as `{"status": "error", "error": "<what to do>"}`.** A
   success-looking dict on failure is a silent failure.
 - **Bound tool results yourself.** Only context_engineer (Pre-Layer T) caps them,
