@@ -120,10 +120,56 @@ async def test_the_persons_change_in_a_file_the_index_leaves_out_is_told_too(ser
     assert (await look(server, answered(messages)))[1] == []
 
 
+@pytest.mark.parametrize("name", ["mod.py", "local.cfg"], ids=["indexed", "left out of the index"])
+async def test_a_change_in_the_clock_tick_of_the_agents_own_write_is_told(server, tree, name):
+    (tree / ".gitignore").write_text("*.cfg\n")
+    file = tree / name
+    await manage(server, "create", file, content="a = 1\nb = 1\n")
+    written = file.stat().st_mtime_ns
+    file.write_text("a = 1\nb = 2\n")
+    os.utime(file, ns=(written, written))
+
+    messages, lines = await look(server)
+    assert lines == [f"changed: {name}"]
+    assert (await look(server, answered(messages)))[1] == [], "told twice"
+
+
+async def test_an_own_write_is_read_once_more_not_at_every_look(server, tree, monkeypatch):
+    file = tree / "mod.py"
+    await manage(server, "create", file, content="a = 1\n")
+    old = time.time() - 60
+    read = []
+    holds = ownership._holds
+    monkeypatch.setattr(ownership, "_holds", lambda path, digest: read.append(str(path)) or holds(path, digest))
+    os.utime(file, (old, old))
+    key = ownership._key(file)
+    own = server._notice_session("s1").own
+    own[key] = own[key]._replace(mtime=file.stat().st_mtime_ns)
+
+    messages, lines = await look(server)
+    assert (lines, read) == ([], [str(file)])
+    assert (await look(server, answered(messages)))[1] == []
+    assert read == [str(file)], "read again although the last look was after its tick"
+
+
+async def test_a_look_reads_no_more_of_the_own_writes_than_its_budget(server, tree, monkeypatch):
+    monkeypatch.setattr(ownership, "_DIGEST_TOTAL_BYTES", 10)
+    for name in ("one.py", "two.py", "three.py"):
+        await manage(server, "create", tree / name, content="a = 1\n")
+    read = []
+    holds = ownership._holds
+    monkeypatch.setattr(ownership, "_holds", lambda path, digest: read.append(digest) or holds(path, digest))
+
+    assert (await look(server))[1] == [], "a file that is not read is taken as it was left"
+    assert len(read) == 1 and not read[0].startswith("@")
+
+
 async def test_the_persons_change_goes_along_when_the_agent_renames_the_file_it_edited(server, tree):
     (tree / ".gitignore").write_text("*.cfg\n")
     await manage(server, "create", tree / "local.cfg", content="a = 1\nb = 1\n")
+    written = (tree / "local.cfg").stat().st_mtime_ns
     (tree / "local.cfg").write_text("a = 1\nb = 2\n")
+    os.utime(tree / "local.cfg", ns=(written, written))   # as within one tick of the clock
     await replace(server, tree / "local.cfg", "a = 1", "a = 3")
     await manage(server, "rename", tree / "local.cfg", new_name="other.cfg")
 

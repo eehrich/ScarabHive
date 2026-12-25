@@ -19,6 +19,7 @@ from .base import (
     _status_line,
     _string,
 )
+from .safe_write import _changes_before
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ class SearchTools(FileOpsBase):
             if status:
                 await status.progress(f"Searching files: {pattern}")
 
+            await _changes_before(params.get("_session_id"), *self.validator.allowed_dirs)
             result = await self.search_engine.search_files(
                 pattern, max_results, include_ignored=include_ignored, roots=self.validator.allowed_dirs)
 
@@ -88,6 +90,7 @@ class SearchTools(FileOpsBase):
                     msg += f" in {include_pattern}"
                 await status.progress(msg)
 
+            await _changes_before(params.get("_session_id"), *self.validator.allowed_dirs)
             result = await self.search_engine.grep_search(
                 query=query,
                 is_regex=is_regex,
@@ -138,6 +141,7 @@ class SearchTools(FileOpsBase):
                     msg += f" ({filter_pattern})"
                 await status.progress(msg)
 
+            await _changes_before(params.get("_session_id"), *self.validator.allowed_dirs)
             result = await self.search_engine.semantic_search(
                 query=query,
                 max_results=max_results,

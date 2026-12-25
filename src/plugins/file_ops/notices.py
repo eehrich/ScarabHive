@@ -120,9 +120,10 @@ class ChangeNotices(FileOpsBase):
             findings = [entry for entry in engine.findings_after(asked_from)
                         if entry not in state.shown]
             own = dict(state.own)         # a write of the session may land meanwhile
+            looked = state.looks[-1].at if state.looks else None
 
             def judge() -> Tuple[List[Tuple[str, str]], Dict[str, _Own], Dict[str, _Own]]:
-                news, told, known = _judged(findings, own, now)
+                news, told, known = _judged(findings, own, now, looked)
                 # A run held to one folder is told of that folder; no run of a path its tools refuse.
                 roots = [Path(root).resolve() for root in
                          ([held] if held is not None else self.search_engine.allowed_dirs)]

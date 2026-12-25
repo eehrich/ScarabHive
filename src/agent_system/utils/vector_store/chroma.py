@@ -14,9 +14,9 @@ import logging
 import platform
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from .base import VectorBackend
 from .embeddings import compute_embedding, compute_embeddings, get_available_onnx_providers
@@ -52,6 +52,15 @@ _CHROMA_INIT_TIMEOUT = 600.0
 _CHROMA_WRITE_LOCK = ".agent_system_write.lock"
 _CHROMA_GENERATION = ".agent_system_generation"
 _CHROMA_WRITE_TIMEOUT = 600.0
+#: A query takes the write lock too, where its view is older than the counter or
+#: the collection's index is not loaded yet, and loads under it: an open store
+#: never hears of another process's writes (it missed what was added and still
+#: found what was deleted), and a load that hits another process's save may read
+#: half a file ("EOFError: Ran out of input"). A reopen takes 0.1 s with a few
+#: thousand documents, about 1 s with 30,000. This long a query waits for the
+#: writers; then it answers from the view it has. Counts and listings come from
+#: SQLite, always as it is now.
+_CHROMA_READ_PATIENCE = 5.0
 
 
 class _ChromaAccess:
@@ -80,10 +89,13 @@ class _ChromaAccess:
         self.seen_generation: Optional[int] = None
         self.epoch = 0
         self.users = 0
+        #: The collections whose vector index this client loaded while nobody wrote.
+        self.loaded: Set[str] = set()
 
     def close_client(self) -> None:
         """Stop the PATH's chroma client -- for every instance on it; the next access opens a new one."""
         self.epoch += 1
+        self.loaded.clear()
         if self.client is not None:
             # Dropping the reference is NOT enough. chromadb keeps every System in
             # a process-global registry (SharedSystemClient._identifier_to_system,
@@ -151,7 +163,8 @@ class ChromaBackend(VectorBackend):
     """A chroma store at one path, through the path's shared client (`_ChromaAccess`).
 
     Every write runs under `_write`: alone across processes and on a view that
-    holds every other process's writes (see _CHROMA_WRITE_LOCK). Opening the
+    holds every other process's writes (see _CHROMA_WRITE_LOCK), every query
+    under `_on_current_vectors`, on such a view too (_CHROMA_READ_PATIENCE). Opening the
     store and making a collection run under `_init_lock` (_CHROMA_INIT_LOCK).
     The collection handles are this instance's cache; `epoch` tells it when
     another instance on the path replaced the client they came from.
@@ -168,6 +181,8 @@ class ChromaBackend(VectorBackend):
         self._access = access
         self._collections: Dict[str, Any] = {}
         self._epoch = access.epoch
+        #: The write counter these handles were fetched at: a collection made anew since is another one.
+        self._handles_generation: Optional[int] = None
         self._embedding_fn = None
 
     def close(self) -> None:
@@ -227,15 +242,27 @@ class ChromaBackend(VectorBackend):
         include: Optional[List[str]]
     ) -> Dict[str, Any]:
         """Query ChromaDB collection."""
+        if query_text and not query_embedding:
+            query_embedding = compute_embedding(query_text)  # as add embeds the documents: before the store's lock
+        with self._on_current_vectors(collection):
+            return self._query(collection, query_embedding, n_results, where, include)
+
+    def _query(
+        self,
+        collection: str,
+        query_embedding: Optional[List[float]],
+        n_results: int,
+        where: Optional[Dict[str, Any]],
+        include: Optional[List[str]]
+    ) -> Dict[str, Any]:
+        """The query itself, its answer as a list of lists."""
         coll = self._get_collection(collection)
-        
+
         # Prevent warning: adjust n_results if collection has fewer items
         count = coll.count()
         actual_n_results = min(n_results, max(1, count)) if count > 0 else n_results
         
         kwargs: Dict[str, Any] = {"n_results": actual_n_results}
-        if query_text and not query_embedding:
-            query_embedding = compute_embedding(query_text)  # as add embeds the documents
         if query_embedding:
             kwargs["query_embeddings"] = [query_embedding]
         if where:
@@ -311,17 +338,28 @@ class ChromaBackend(VectorBackend):
         return coll.count()
 
     def delete_collection(self, name: str) -> bool:
-        """Delete an entire collection."""
-        try:
-            with self._write():
-                client = self._get_client()
-                client.delete_collection(name)
-            self._collections.pop(name, None)
-            logger.info(f"Deleted ChromaDB collection: {name}")
-            return True
-        except Exception as e:
-            logger.warning(f"Failed to delete ChromaDB collection {name}: {e}")
-            return "does not exist" in str(e)
+        """Delete an entire collection.
+
+        chroma drops the documents, then the index files, then the collection:
+        a file somebody has open on Windows (a scanner, a backup) leaves one
+        that counts nothing and still answers with the old vectors. The second
+        try is on a store opened anew, which has no index loaded and leaves
+        its files alone.
+        """
+        for last in (False, True):
+            try:
+                with self._write():
+                    client = self._get_client()
+                    client.delete_collection(name)
+                self._collections.pop(name, None)
+                logger.info(f"Deleted ChromaDB collection: {name}")
+                return True
+            except Exception as e:
+                gone = "does not exist" in str(e)
+                if gone or last:
+                    logger.warning(f"Failed to delete ChromaDB collection {name}: {e}")
+                    return gone
+        return False
 
     def reset(self) -> None:
         """Reset/clear all data (for testing)."""
@@ -385,6 +423,44 @@ class ChromaBackend(VectorBackend):
             return 0
 
     @contextlib.contextmanager
+    def _on_current_vectors(self, collection: str):
+        """One query: on a view with every write before it, its index loaded while no process saves it."""
+        def current() -> bool:
+            return self._client is not None and self._read_generation() == self._seen_generation
+
+        if current() and collection in self._access.loaded:
+            yield
+            return
+        lock = FileLock(str(self.persist_path / _CHROMA_WRITE_LOCK), timeout=_CHROMA_READ_PATIENCE)
+        try:
+            lock.acquire()
+        except Timeout:
+            logger.warning("ChromaDB at %s: other processes have been writing for %.0f s; this query answers "
+                           "without what they wrote last", self.persist_path, _CHROMA_READ_PATIENCE)
+            try:
+                yield
+            finally:
+                self._let_go_of_index_files()
+            return
+        try:
+            if not current():
+                self._close_client()
+            yield
+            self._access.loaded.add(collection)
+        finally:
+            self._let_go_of_index_files()
+            lock.release()
+
+    def _let_go_of_index_files(self) -> None:
+        """Close the index files a load or a write opened. chroma leaves them open, and on Windows no other process
+        can delete the collection then; it opens them again itself for the next write (hint_use_collection)."""
+        manager = getattr(getattr(self._client, "_server", None), "_manager", None)  # only the SegmentAPI has one
+        for segment in list(getattr(manager, "_instances", {}).values()):
+            close = getattr(segment, "close_persistent_index", None)
+            if close is not None:
+                close()
+
+    @contextlib.contextmanager
     def _write(self):
         """One chroma write: alone across processes, on a view with every write before it."""
         with FileLock(str(self.persist_path / _CHROMA_WRITE_LOCK), timeout=_CHROMA_WRITE_TIMEOUT):
@@ -394,17 +470,28 @@ class ChromaBackend(VectorBackend):
                 # write below opens the store as it is now.
                 self._close_client()
             counter = self.persist_path / _CHROMA_GENERATION
+            # Before the write as well: a process killed in it has changed the
+            # store, and nobody would reopen for that. And once more after it,
+            # for whoever opened the store meanwhile.
+            counter.write_text(str(current + 1), encoding="utf-8")
+            if self._handles_generation == current:
+                self._handles_generation = current + 1
             try:
-                yield
+                try:
+                    yield
+                finally:
+                    self._let_go_of_index_files()
             except BaseException:
                 # Part of it may be in the store. The others must reopen, and so
                 # must this process -- its own view is now anybody's guess. One
                 # reopen too many is cheap; one too few loses documents.
-                counter.write_text(str(current + 1), encoding="utf-8")
+                counter.write_text(str(current + 2), encoding="utf-8")
                 self._seen_generation = None
                 raise
-            counter.write_text(str(current + 1), encoding="utf-8")
-            self._seen_generation = current + 1
+            counter.write_text(str(current + 2), encoding="utf-8")
+            self._seen_generation = current + 2
+            if self._handles_generation == current + 1:
+                self._handles_generation = current + 2  # the write was this instance's own
     
     def _get_embedding_fn(self):
         """Get or create ChromaDB embedding function."""
@@ -420,11 +507,14 @@ class ChromaBackend(VectorBackend):
     
     def _get_collection(self, name: str):
         """Get or create ChromaDB collection."""
-        if self._epoch != self._access.epoch:
-            # Another instance on this path replaced the shared client; the
-            # handles cached here belong to the stopped one.
+        generation = self._read_generation()  # before the fetch: too old costs one fetch more, never a stale handle
+        if self._epoch != self._access.epoch or generation != self._handles_generation:
+            # Another instance on this path replaced the shared client, and the
+            # handles cached here belong to the stopped one -- or somebody
+            # wrote, and may have made a collection anew.
             self._collections.clear()
             self._epoch = self._access.epoch
+            self._handles_generation = generation
         if name not in self._collections:
             client = self._get_client()
             embedding_fn = self._get_embedding_fn()

@@ -21,7 +21,7 @@ from .base import (
     _writable_string,
 )
 from .notices import ChangeNotices
-from .safe_write import _to_the_end
+from .safe_write import _in_call_order, _to_the_end
 from .security import SecurityError, from_git_bash
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,30 @@ def _names_a_folder(path: str) -> bool:
 class WriteTools(ChangeNotices):
     """Writing: create, delete, move, rename, replace a string; every write remembered as the agent's own."""
 
+    def _edited(self, params: Dict[str, Any]) -> list[Path]:
+        """What a replace_string_in_file changes, as its parameters say."""
+        if self.read_only:
+            return []
+        path = _string(params, "filePath")
+        return [self.validator.validate_path(path, write=True), self.validator.unresolved(path)]
+
+    def _managed(self, params: Dict[str, Any]) -> list[Path]:
+        """What a manage call changes, as its parameters say."""
+        operation, path = params.get("operation"), _string(params, "path")
+        if self.read_only:
+            return []
+        entry, named = self._entry_judge(), self.validator.unresolved(path)
+        if operation == "create":
+            return [self.validator.validate_path(path, write=True), named]
+        if operation == "move":
+            destination = _string(params, "destination")
+            return [entry(path), named, entry(destination), self.validator.unresolved(destination)]
+        if operation == "rename":
+            new_name = _string(params, "new_name")
+            return [entry(path), named, entry(path).parent / new_name, named.parent / new_name]
+        return [entry(path), named]
+
+    @_in_call_order(_managed)
     async def manage(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Unified file/directory management: create, delete, move, rename.
 
@@ -314,6 +338,7 @@ class WriteTools(ChangeNotices):
         """What a move or rename took away: nothing when only the case of the name changed."""
         return [] if os.path.lexists(source) else [source]
 
+    @_in_call_order(_edited)
     async def replace_string_in_file(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Replace exact string match in file (VSCode/Copilot-style).
 

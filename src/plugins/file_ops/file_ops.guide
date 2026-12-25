@@ -519,10 +519,11 @@ The calls of one step run side by side. Writes to one file -- replace,
 create, delete, move and rename of it -- go one after the other, also across
 instances in one process: five edits of one file in a step all stay. A
 folder that is deleted, moved or renamed counts with everything in it: a
-write there waits, or is waited for. A read_file waits for a write that is
-under way, and not for other reads. Which call of a step comes first is not
-said: what needs another's result -- reading the file just edited -- belongs
-in the next step. A call that waited is checked against the
+write there waits, or is waited for. They act in the order they were called
+in: a read_file behind an edit shows the new text, an edit behind a create
+finds the file, and reads do not wait for each other. A search and
+list_directory wait for the changes the same session called before them, and
+hold none up that comes after. A call that waited is checked against the
 folders once more: where the calls before it put a link in the place of a
 folder, or the other parts of a git repository beside its file, it is refused.
 

@@ -220,6 +220,10 @@ class PathValidator:
                     return entry
         return self.validate_path(path, must_exist=must_exist, write=True)
 
+    def unresolved(self, path: str) -> Path:
+        """*path* made absolute, links on the way not followed: an earlier call of the step may take one away."""
+        return Path(os.path.abspath(self._sandbox.base / from_git_bash(path)))
+
     def _refuse_git_metadata(self, named: str, resolved: Path) -> None:
         """SecurityError, unless this instance is let in, when the write lands in git's own data: a ``.git`` (named
         or resolved, so a link into one counts too), or a folder it would complete into the shape git takes for a

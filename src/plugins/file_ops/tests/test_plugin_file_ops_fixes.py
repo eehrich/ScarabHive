@@ -215,8 +215,9 @@ async def test_file_search_finds_root_files(workspace_config):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("dropped", [True, False])
 async def test_an_unreadable_semantic_index_raises_instead_of_filling_nothing(
-    workspace_config, tmp_path
+    workspace_config, tmp_path, dropped
 ):
     """An index chromadb can no longer read used to be swallowed with a warning.
 
@@ -236,10 +237,9 @@ async def test_an_unreadable_semantic_index_raises_instead_of_filling_nothing(
         def count(self, collection):
             raise AttributeError("'PersistentData' object has no attribute 'max_seq_id'")
 
-        # VectorStore.delete_collection swallows its own errors, so a drop that
-        # does not help is exactly the case the rebuild has to notice itself.
+        # A drop that does not help is exactly the case the rebuild has to notice itself.
         def delete_collection(self, collection):
-            pass
+            return dropped
 
         def get_or_create_collection(self, collection):
             pass

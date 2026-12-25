@@ -140,6 +140,17 @@ def _holds(path: Any, digest: str) -> bool:
     return (_by_size(path) if digest.startswith("@") else _fingerprint(path)) == digest
 
 
+def _as_left(path: Any, info: os.stat_result, record: _Own, left: List[int]) -> bool:
+    """Whether the file at *path* is as *record* has it. Read at an equal mtime too, while *left* (bytes, counted
+    down) lasts: a change in the clock tick of the own write kept it."""
+    if info.st_mtime_ns == record.mtime:
+        cost = 0 if record.digest.startswith("@") else info.st_size
+        if cost > left[0]:
+            return True
+        left[0] -= cost
+    return _holds(path, record.digest)
+
+
 def _files_in(root: Path) -> Iterator[Path]:
     """*root* itself, or the first _OWN_TREE_FILES files of a folder."""
     return islice((f for f in root.rglob("*") if f.is_file()), _OWN_TREE_FILES) if root.is_dir() else iter([root])
@@ -175,6 +186,7 @@ def _seen_before(root: Path, own: Dict[str, _Own], begun: Optional[float], at: f
         since["."] = min((record.since for gone, record in own.items() if record.digest is None
                           and (key == gone or key.startswith(gone + os.sep))), default=at)
         return _Before(at, since, own, over)
+    left = [_DIGEST_TOTAL_BYTES]
     for path in _files_in(root):
         try:
             info = os.stat(path)
@@ -182,7 +194,7 @@ def _seen_before(root: Path, own: Dict[str, _Own], begun: Optional[float], at: f
             continue
         record = own.get(_key(path))
         if record is not None:
-            known = record.digest is not None and (record.mtime == info.st_mtime_ns or _holds(path, record.digest))
+            known = record.digest is not None and _as_left(path, info, record, left)
             start = record.since
             if record.over:
                 over.add(_below(path, root))
@@ -229,24 +241,28 @@ def _foreign_in(path: str, own: Dict[str, _Own]) -> bool:
     return any(record is None or record.digest is None for record in records)
 
 
-def _own_divergence(own: Dict[str, _Own]) -> List[Tuple[str, str]]:
+def _own_divergence(own: Dict[str, _Own], looked: Optional[float]) -> List[Tuple[str, str]]:
     """(kind, path) where the disk no longer holds what the session's own
     writes left -- what the journal cannot see when the change undid itself
     against the index: the user restoring a file the agent deleted, or taking
     the agent's edit back, before a pass looked. A stat each; a read only when
-    the mtime moved."""
+    the mtime moved, and once for what was written since *looked*, the last look."""
     out: List[Tuple[str, str]] = []
-    for path, digest, mtime, *_ in own.values():
-        if digest is None:
+    left = [_DIGEST_TOTAL_BYTES]
+    for record in own.values():
+        path, mtime = record.path, record.mtime
+        if record.digest is None:
             if os.path.lexists(path) and _foreign_in(path, own):
                 out.append(("added", path))
             continue
         try:
-            now = os.stat(path).st_mtime_ns
+            info = os.stat(path)
         except OSError:
             out.append(("removed", path))
             continue
-        if now != mtime and not _holds(path, digest):
+        if info.st_mtime_ns == mtime and looked is not None and mtime / 1e9 < looked - _OWN_CLOCK_SLACK:
+            continue
+        if not _as_left(path, info, record, left):
             out.append(("modified", path))
     return out
 
@@ -272,7 +288,7 @@ def _untold(news: List[_Finding], own: Dict[str, _Own]) -> List[Tuple[str, str]]
             if not (os.path.isdir(change[1]) and any(other.startswith(key + os.sep) for other in out))]
 
 
-def _judged(findings: List[_Finding], own: Dict[str, _Own], now: float
+def _judged(findings: List[_Finding], own: Dict[str, _Own], now: float, looked: Optional[float]
             ) -> Tuple[List[Tuple[str, str]], Dict[str, _Own], Dict[str, _Own]]:
     """(the changes that are news, the own records they replace, records of what a removed folder holds now).
 
@@ -284,7 +300,7 @@ def _judged(findings: List[_Finding], own: Dict[str, _Own], now: float
     # that was only moved holds that change still, and a folder may hold thousands.
     news.extend((now, "modified", record.path) for record in own.values()
                 if record.over and record.since == math.inf)
-    news.extend((now, kind, path) for kind, path in _own_divergence(own))
+    news.extend((now, kind, path) for kind, path in _own_divergence(own, looked))
     told: Dict[str, _Own] = {}
     known: Dict[str, _Own] = {}
     left = [_DIGEST_TOTAL_BYTES]

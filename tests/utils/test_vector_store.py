@@ -562,6 +562,154 @@ class TestVectorStoreConcurrency:
             store.count("notes")
 
 
+#: Another process with the store: does what each line says and answers "done".
+_OTHER_PROCESS = """
+import sys
+from agent_system.utils.vector_store import VectorStore
+store = VectorStore(sys.argv[1])
+def vector(at):
+    return [1.0 if i == at else 0.0 for i in range(384)]
+for line in sys.stdin:
+    exec(line)
+    print("done", flush=True)
+store.close()
+"""
+
+
+def _vector(at):
+    return [1.0 if i == at else 0.0 for i in range(384)]
+
+
+class TestAQueryKnowsWhatOtherProcessesWrote:
+    """chroma keeps a collection's vectors in memory: an open store answered from the state it was opened in."""
+
+    @pytest.fixture
+    def store(self, tmp_path):
+        store = VectorStore(persist_path=tmp_path / "vectors")
+        if store.backend != "chromadb":
+            store.close()
+            pytest.skip("the in-memory view is chromadb's")
+        store.add("notes", ids=["a", "b"], documents=["a", "b"], embeddings=[_vector(0), _vector(1)])
+        yield store
+        store.close()
+
+    @staticmethod
+    def _nearest(store, at):
+        found = store.query("notes", query_embedding=_vector(at), n_results=1)
+        return found["ids"][0][0], round(found["distances"][0][0], 3)
+
+    def test_what_another_process_added_changed_deleted_and_made_anew(self, store):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+        source = str(Path(__file__).resolve().parents[2] / "src")
+        assert self._nearest(store, 0) == ("a", 0.0)   # its view is loaded
+        with subprocess.Popen([sys.executable, "-c", _OTHER_PROCESS, str(store.persist_path)], text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env={**os.environ, "PYTHONPATH": source}) as other:
+            def there(line):
+                other.stdin.write(line + "\n")
+                other.stdin.flush()
+                assert other.stdout.readline().strip() == "done"
+
+            there("store.add('notes', ids=['new'], documents=['new'], embeddings=[vector(2)])")
+            assert self._nearest(store, 2) == ("new", 0.0)
+            there("store.add('notes', ids=['b'], documents=['b'], embeddings=[vector(3)])")
+            assert self._nearest(store, 3) == ("b", 0.0)
+            there("store.delete('notes', ids=['a'])")
+            assert self._nearest(store, 0)[0] != "a"
+            there("assert store.delete_collection('notes'); "   # though this process has its index loaded
+                  "store.add('notes', ids=['fresh'], documents=['f'], embeddings=[vector(4)])")
+            assert store.count("notes") == 1 and store.list_ids("notes") == ["fresh"]
+            assert self._nearest(store, 4) == ("fresh", 0.0)
+
+            # killed in its write: what it stored is there, though it never said so
+            other.stdin.write(
+                "import os; from agent_system.utils.vector_store.chroma import ChromaBackend; "
+                "real = ChromaBackend._upsert; "
+                "ChromaBackend._upsert = lambda self, *args: (real(self, *args), os._exit(9)); "
+                "store.add('notes', ids=['last'], documents=['l'], embeddings=[vector(5)])\n")
+            other.stdin.flush()
+            assert other.wait(60) == 9
+            assert self._nearest(store, 5) == ("last", 0.0)
+
+    def test_a_collection_with_a_file_in_use_is_deleted_all_the_same(self, store):
+        """Windows deletes no file that somebody has open: the collection stayed, counted nothing, and its old
+        vectors went on answering."""
+        import sys
+        assert self._nearest(store, 0) == ("a", 0.0)
+        files = [open(file, "rb") for file in store.persist_path.rglob("*.bin")]
+        assert files or sys.platform != "win32"
+        try:
+            assert store.delete_collection("notes") is True
+        finally:
+            for file in files:
+                file.close()
+        store.add("notes", ids=["fresh"], documents=["f"], embeddings=[_vector(4)])
+
+        assert store.query("notes", query_embedding=_vector(0), n_results=3)["ids"] == [["fresh"]]
+
+    def test_no_index_file_stays_open(self, store):
+        """Open ones keep every other process on Windows from deleting the collection."""
+        import sys
+        folders = [entry for entry in store.persist_path.iterdir() if entry.is_dir()]
+        assert folders or sys.platform != "win32"
+
+        def nobody_has_them_open():
+            for folder in folders:
+                folder.rename(folder.with_name("moved")).rename(folder)
+
+        store.add("notes", ids=["c"], documents=["c"], embeddings=[_vector(6)])
+        nobody_has_them_open()
+        store._backend._close_client()
+        assert self._nearest(store, 6) == ("c", 0.0)
+        nobody_has_them_open()
+
+    def test_another_store_of_this_process_made_the_collection_anew(self, store):
+        assert self._nearest(store, 0) == ("a", 0.0)
+        with VectorStore(persist_path=store.persist_path) as twin:
+            twin.delete_collection("notes")
+            twin.add("notes", ids=["fresh"], documents=["f"], embeddings=[_vector(4)])
+
+            assert self._nearest(store, 4) == ("fresh", 0.0)
+            store.add("notes", ids=["more"], documents=["m"], embeddings=[_vector(5)])
+            assert twin.count("notes") == 2
+
+    @pytest.mark.parametrize("counted", [False, True], ids=["the first call", "after a count"])
+    def test_an_index_is_loaded_while_nobody_saves_it(self, store, counted):
+        """A load beside another process's save may read half a file. A count opens the store, and loads no index."""
+        import threading
+        from filelock import FileLock
+        from agent_system.utils.vector_store import chroma
+        store._backend._close_client()   # as after the start
+        assert not counted or store.count("notes") == 2
+        answers = []
+        asking = threading.Thread(target=lambda: answers.append(self._nearest(store, 0)))
+        with FileLock(str(store.persist_path / chroma._CHROMA_WRITE_LOCK)):
+            asking.start()
+            asking.join(0.5)
+            assert asking.is_alive() and not answers
+        asking.join(20)
+        assert answers == [("a", 0.0)]
+
+    def test_a_long_write_elsewhere_holds_no_query_up(self, store, monkeypatch, caplog):
+        """A current view asks no lock; an older one waits its time, then answers from what it has."""
+        import time
+        from filelock import FileLock
+        from agent_system.utils.vector_store import chroma
+        assert self._nearest(store, 0) == ("a", 0.0)
+        with FileLock(str(store.persist_path / chroma._CHROMA_WRITE_LOCK)):
+            monkeypatch.setattr(chroma, "_CHROMA_READ_PATIENCE", 60.0)
+            began = time.monotonic()
+            assert self._nearest(store, 0) == ("a", 0.0) and time.monotonic() - began < 30
+
+            monkeypatch.setattr(chroma, "_CHROMA_READ_PATIENCE", 0.1)
+            (store.persist_path / chroma._CHROMA_GENERATION).write_text("99", encoding="utf-8")
+            assert self._nearest(store, 0) == ("a", 0.0)
+        assert "without what they wrote last" in caplog.text
+
+
 class TestCloseReleasesChromaSystem:
     """close() must hand the ChromaDB client back to the library.
 

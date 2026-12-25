@@ -14,6 +14,7 @@ import stat
 import sys
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, Iterable, List, Optional
 
@@ -69,12 +70,37 @@ def _secrets_refused(*paths: Path) -> Optional[Dict[str, Any]]:
 # --- one call at a time --------------------------------------------------------------------------------------------
 
 class _Claim:
-    """The paths one call changes, or only reads, from the moment it asks for them until it is through."""
+    """The paths one call changes, or only reads, from the moment it asks for them until it is through.
+    ``async with`` waits for the earlier ones it meets and for nothing else, so no two wait for each other and none
+    is overtaken."""
 
-    def __init__(self, paths: Iterable[Any], changes: bool = True):
+    def __init__(self, paths: Iterable[Any], changes: bool = True, session: Optional[str] = None):
         self.keys = {os.path.normcase(os.path.abspath(repository_place(p) if changes else p)) for p in paths}
         self.changes = changes
+        self.session = session
         self.over = asyncio.Event()
+
+    async def __aenter__(self) -> "_Claim":
+        earlier = [other for other in _CLAIMS if other.meets(self)]
+        _CLAIMS.append(self)
+        try:
+            for other in earlier:
+                await other.over.wait()
+        except BaseException:
+            self._let_go()
+            raise
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        self._let_go()
+
+    def _let_go(self) -> None:
+        _CLAIMS.remove(self)
+        self.over.set()
+
+    def holds(self, other: "_Claim") -> bool:
+        """Whether what ``other`` asks for is this claim's already."""
+        return other.keys <= self.keys and (self.changes or not other.changes)
 
     def meets(self, other: "_Claim") -> bool:
         """Whether a path of the one is, holds or lies in a path of the other, and one of the two changes it."""
@@ -86,6 +112,39 @@ class _Claim:
 #: Every claim held or waited for, in the order the calls came.
 _CLAIMS: List[_Claim] = []
 
+#: The claim of the tool call that runs here (_in_call_order).
+_OF_THE_CALL: ContextVar[Optional[_Claim]] = ContextVar("file_ops_claim_of_the_call", default=None)
+
+
+def _in_call_order(places: Callable[[Any, Dict[str, Any]], Iterable[Path]], changes: bool = True):
+    """The decorated tool holds the paths its call names (``places`` reads them from the parameters) from its first
+    moment to its last. A step's calls start in their order: what waits before it asks for its paths -- a write looks
+    at the file first -- is overtaken, and a read_file behind an edit showed the text before it. Looked at only once
+    the calls before are through, a file they made is there, too."""
+    def wrap(tool):
+        @functools.wraps(tool)
+        async def held(self, params: Dict[str, Any]) -> Dict[str, Any]:
+            try:
+                claim = _Claim(places(self, params), changes, params.get("_session_id"))
+            except (SecurityError, ValueError, OSError):  # the tool itself says what is wrong with them
+                return await tool(self, params)
+            async with claim:
+                token = _OF_THE_CALL.set(claim)
+                try:
+                    return await tool(self, params)
+                finally:
+                    _OF_THE_CALL.reset(token)
+        return held
+    return wrap
+
+
+async def _changes_before(session: Optional[str], *folders: Path) -> None:
+    """Wait for the changes below ``folders`` that ``session`` called earlier. Without a claim: a search may take
+    long, and a write behind it, of any session, does not wait for it."""
+    looks = _Claim(folders, changes=False)
+    for other in [claim for claim in _CLAIMS if claim.session == session and claim.meets(looks)]:
+        await other.over.wait()
+
 
 def _one_writer_per_path(named=lambda path, *rest: (path,), changes: bool = True):
     """The decorated method one call at a time per path it changes (``named`` names them from its
@@ -96,31 +155,33 @@ def _one_writer_per_path(named=lambda path, *rest: (path,), changes: bool = True
     rename holds its target too: a create of that name checked "not there", the move landed, and the
     create's temp replaced it. A folder counts with everything below it: deleted or renamed beside a
     write inside, it takes the write's temp along. Module-wide, not per instance: instances may share a
-    tree. A call waits for the earlier ones it meets and for nothing else, so no two wait for each other
-    and none is overtaken.
+    tree.
 
-    The method takes ``judge`` besides, the check that let its paths in: what it waited for may have put a link
-    in the place of a folder above them, or the rest of a git repository beside them. So they are judged again
-    once nobody else can change that, and have to be the same paths still.
+    A tool holds its paths already (_in_call_order), and what it let in after the wait has to be what it holds.
+    Without a tool the method waits itself.
+
+    The method takes ``judge`` besides, the check that let its paths in: another call, or another program, may have
+    put a link in the place of a folder above them since, or the rest of a git repository beside them. So they are
+    judged again right before the method runs, and have to be the same paths still.
     """
+    def elsewhere(path: Any) -> SecurityError:
+        return SecurityError(f"{path} leads somewhere else by now: another call changed what is there. "
+                             "Nothing was done. List the folder before the next try.")
+
     def wrap(method):
         @functools.wraps(method)
         async def held(self, *args, judge: Optional[Callable[[str], Path]] = None, **kwargs):
             paths = named(*args)
             claim = _Claim(paths, changes)
-            earlier = [other for other in _CLAIMS if other.meets(claim)]
-            _CLAIMS.append(claim)
-            try:
-                for other in earlier:
-                    await other.over.wait()
+            of_the_call = _OF_THE_CALL.get()
+            held_already = of_the_call is not None and not of_the_call.over.is_set()
+            if held_already and not of_the_call.holds(claim):
+                raise elsewhere(paths[0])
+            async with contextlib.nullcontext() if held_already else claim:
                 for path in paths if judge is not None else ():
                     if judge(str(path)) != path:
-                        raise SecurityError(f"{path} leads somewhere else by now: another call changed what is there. "
-                                            "Nothing was done. List the folder before the next try.")
+                        raise elsewhere(path)
                 return await method(self, *args, **kwargs)
-            finally:
-                _CLAIMS.remove(claim)
-                claim.over.set()
         return held
     return wrap
 

@@ -9,6 +9,7 @@ from typing import Any, Dict
 from agent_system.utils.params import bool_param as _bool_param
 
 from .base import FileOpsBase, _end_or_error, _glob, _int_param, _log_failure, _status_line, _string
+from .safe_write import _changes_before, _in_call_order
 from .security import SecurityError
 
 logger = logging.getLogger(__name__)
@@ -17,6 +18,12 @@ logger = logging.getLogger(__name__)
 class ReadTools(FileOpsBase):
     """Reading: a file, a directory."""
 
+    def _read(self, params: Dict[str, Any]) -> list[Path]:
+        """What a read_file reads, as its parameters say."""
+        path = _string(params, "filePath")
+        return [self.validator.validate_path(path), self.validator.unresolved(path)]
+
+    @_in_call_order(_read, changes=False)
     async def read_file(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Read text file contents with pagination."""
         status = params.get("_status")
@@ -108,7 +115,9 @@ class ReadTools(FileOpsBase):
                     msg += f" ({pattern})"
                 await status.progress(msg)
 
-            # Validate path
+            # Validate path: before the wait, for what to wait for, and after it, for what is there now
+            await _changes_before(params.get("_session_id"),
+                                  self.validator.validate_path(dir_path), self.validator.unresolved(dir_path))
             safe_path = self.validator.validate_path(dir_path, must_exist=True)
 
             pattern = _glob(params, "pattern", [safe_path])

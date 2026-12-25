@@ -45,6 +45,24 @@ def state_of(engine) -> dict:
     return json.loads(engine._state_path.read_text(encoding="utf-8"))
 
 
+async def test_a_rebuild_does_not_go_on_over_a_collection_that_cannot_be_deleted(tmp_path, tree, monkeypatch):
+    write(tree, {"gone.py": "def old_teapot():\n    pass\n", "good.py": "def good_kettle():\n    pass\n"})
+    server = make(tree, tmp_path / "store")
+    engine = server.search_engine
+    await engine.rebuild_index()
+    (tree / "gone.py").unlink()
+    with monkeypatch.context() as patched:
+        patched.setattr(engine._vector_store, "delete_collection", lambda name: False)
+        with pytest.raises(index_pass.VectorStoreError, match="could not be cleared"):
+            await engine.rebuild_index(incremental=False)
+
+    await engine.rebuild_index()
+
+    assert stored(engine) == booked(engine) > 0
+    assert [hit["filename"] for hit in await hits(server, "old teapot", max_results=5)] == ["good.py"]
+    await server.stop_plugin()
+
+
 # --- one odd file ---------------------------------------------------------------------------------------------------
 
 async def test_a_file_no_parser_reads_does_not_end_the_index(tmp_path, tree):

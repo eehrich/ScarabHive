@@ -902,6 +902,121 @@ async def test_a_read_waits_for_the_write_before_it(manage, root, unhurried):
     assert edited["status"] == "success" and read["content"] == "new", (edited, read)
 
 
+@pytest.fixture
+def looking(manage, monkeypatch):
+    """A write looks at its file before it changes it, in a thread: what is called after it goes on meanwhile."""
+    async def look(params, path):
+        await asyncio.sleep(0.1)
+
+    monkeypatch.setattr(manage.server, "_before_own_write", look)
+
+
+async def test_the_calls_of_a_step_act_on_a_file_in_their_order(manage, root, looking):
+    file = root / "a.txt"
+
+    results = await asyncio.gather(
+        manage("create", file, content="one"), manage.read(file), manage.edit(file, "one", "two"), manage.read(file),
+        manage("rename", file, new_name="b.txt"), manage.read(root / "b.txt"), manage("delete", root / "b.txt"),
+        manage.read(root / "b.txt"), manage("create", root / "b.txt", content="three"))
+
+    assert [r.get("content", r["status"]) for r in results] == [
+        "success", "one", "success", "two", "success", "two", "success", "error", "success"], results
+    assert (root / "b.txt").read_text() == "three" and not safe_write._CLAIMS
+
+
+@pytest.mark.parametrize("tool, arguments", [
+    ("grep_search", {"query": "fresh"}), ("search_files", {"pattern": "new.txt"}), ("list_directory", {"dir_path": "."}),
+    ("semantic_search", {"query": "fresh"}),
+])
+async def test_a_search_sees_what_the_calls_before_it_changed(manage, root, looking, monkeypatch, tool, arguments):
+    async def nearest(**_asked):
+        return {"status": "success", "results": os.listdir(root)}
+
+    monkeypatch.setattr(manage.server.search_engine, "semantic_search", nearest)
+    if tool == "list_directory":
+        arguments = {"dir_path": str(root)}
+
+    _, found = await asyncio.gather(manage("create", root / "new.txt", content="fresh"),
+                                    manage.server.call_with_status(f"fs_{tool}", arguments))
+
+    assert found["status"] == "success" and "new.txt" in str(found), found
+
+
+async def test_a_call_behind_the_rename_of_a_link_does_not_go_through_it(manage, root, unhurried):
+    (root / "other").mkdir()
+    (root / "other" / "a.txt").write_text("other")
+    _link_to_folder(root / "link", root / "other")
+
+    renamed, created, read = await asyncio.gather(
+        manage("rename", root / "link", new_name="gone"), manage("create", root / "link" / "a.txt", content="mine", overwrite=True),
+        manage.read(root / "link" / "a.txt"))
+
+    assert renamed["status"] == created["status"] == "success" and read["content"] == "mine", (created, read)
+    assert (root / "other" / "a.txt").read_text() == "other" and tree(root / "link") == ["a.txt"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda manage, sub: manage("create", sub / "a.txt", content="mine", overwrite=True),
+    lambda manage, sub: manage.edit(sub / "a.txt", "text", "mine"),
+    lambda manage, sub: manage("move", sub / "a.txt", destination=str(sub.parent / "taken.txt")),
+    lambda manage, sub: manage("rename", sub / "a.txt", new_name="b.txt"),
+], ids=["overwrite", "edit", "move", "rename"])
+async def test_a_link_another_program_puts_there_meanwhile_lets_no_call_out(manage, root, tmp_path, monkeypatch, change):
+    """A shell on the same folder waits for no call: the path is checked once more right before the change."""
+    outside = tmp_path / "outside"
+    for folder in (outside, root / "sub"):
+        folder.mkdir()
+        (folder / "a.txt").write_text("text")
+
+    async def swapped(params, path):
+        os.rename(root / "sub", root / "old")
+        _link_to_folder(root / "sub", outside)
+
+    monkeypatch.setattr(manage.server, "_before_own_write", swapped)
+    result = await change(manage, root / "sub")
+
+    assert result["status"] == "error" and result["error_type"] == "SecurityError", result
+    assert tree(outside) == ["a.txt"] and (outside / "a.txt").read_text() == "text"
+    assert tree(root) == ["old", "old/a.txt", "sub"] or tree(root) == ["old", "old/a.txt", "sub", "sub/a.txt"]
+
+
+async def test_a_search_holds_no_write_up_and_waits_for_no_other_session(manage, root, monkeypatch):
+    (root / "a.txt").write_text("text")
+    real, go_on = os.replace, threading.Event()
+    monkeypatch.setattr(os, "replace", lambda *args: (go_on.wait(10), real(*args)))
+
+    def grep(session):
+        return manage.server.call_with_status("fs_grep_search", {"query": "text", "_session_id": session})
+
+    write = asyncio.create_task(manage("create", root / "b.txt", content="x", _session_id="mine"))
+    await asyncio.sleep(0.05)
+    waiting = asyncio.create_task(grep("mine"))
+    try:
+        assert (await asyncio.wait_for(grep("other"), 8))["status"] == "success"
+        assert not waiting.done()
+        behind = manage("delete", root / "a.txt", _session_id="mine")
+        assert (await asyncio.wait_for(behind, 8))["status"] == "success" and not waiting.done()
+    finally:
+        go_on.set()
+    assert (await write)["status"] == (await waiting)["status"] == "success"
+
+
+async def test_a_call_cancelled_while_it_waits_leaves_its_place(manage, root, monkeypatch):
+    real, go_on = os.replace, threading.Event()
+    monkeypatch.setattr(os, "replace", lambda *args: (go_on.wait(10), real(*args)))
+    write = asyncio.create_task(manage("create", root / "a.txt", content="x"))
+    await asyncio.sleep(0.05)
+    waiting, last = asyncio.create_task(manage.read(root / "a.txt")), asyncio.create_task(manage.read(root / "a.txt"))
+    await asyncio.sleep(0.05)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    go_on.set()
+
+    assert (await write)["status"] == "success" and (await last)["content"] == "x"
+    assert not safe_write._CLAIMS
+
+
 async def test_reads_do_not_wait_for_each_other(manage, root, monkeypatch):
     (root / "a.txt").write_text("text")
     both, real = threading.Barrier(2, timeout=10), operations.FileOperations._read_file

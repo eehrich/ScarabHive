@@ -563,7 +563,9 @@ class IndexPass(SearchEngineBase):
                 return None
 
         def emptied(stop) -> None:
-            store.delete_collection(name)
+            if not store.delete_collection(name):
+                raise VectorStoreError(f"semantic index '{name}' could not be cleared for the rebuild: "
+                                       "it is unreadable or in use")
             store.get_or_create_collection(name)
             try:
                 store.count(name)

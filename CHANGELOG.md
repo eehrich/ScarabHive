@@ -303,6 +303,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Windows stops at the next file. The calls of one step on a folder and on what lies in it wait for each other, a
   `read_file` for a write under way. Moves, copies and deletes of large trees no longer block the event loop. Rename
   and move can change only the case of a name.
+- file_ops: the calls of one step act on a file in the order they were called in, and a search sees the changes called
+  before it. A `read_file` behind an edit could show the text before it, an edit behind the `create` of its file failed.
+- file_ops, the changed-files notice: it tells of somebody's change made in the same clock tick as the agent's own
+  write; both left the same file time, and the change was taken for the agent's.
+- The chroma vector store: a query sees what other processes wrote. An open store missed what they added, still found
+  what they deleted and raised once they had made the collection anew. On Windows a process can delete a collection
+  that another one has open; it stayed, and a rebuilt file_ops index kept the documents of files long gone.
 - file_ops on Windows: a replaced file keeps its access list, attributes, creation time and streams, and a file another
   program holds open is tried again for two seconds.
 - file_ops, `replace_string_in_file`: it finds a line that holds characters no tool result shows (zero-width spaces,
