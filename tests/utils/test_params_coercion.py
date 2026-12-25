@@ -10,7 +10,7 @@ import math
 import pytest
 
 from agent_system.utils.params import (
-    as_bool, as_float, as_int, as_list, bool_param, flag_param, name_list, typed_params,
+    as_bool, as_float, as_int, as_list, as_restriction, bool_param, flag_param, name_list, typed_params,
 )
 
 
@@ -25,6 +25,20 @@ class TestNameList:
     def test_names_are_a_list_one_may_stand_there_bare(self):
         given = ["a", "b*"]
         assert name_list(given, "k") == given and name_list("a*", "k") == ["a*"] and name_list(None, "k") == []
+
+
+class TestAsRestriction:
+    @pytest.mark.parametrize("value, on", [("", True), ("  ", True), ("true", True), (True, True), ("false", False),
+                                           (False, False), (0, False)])
+    def test_blank_text_restricts_whatever_the_default(self, value, on):
+        assert as_restriction(value, name="read_only") is on and as_restriction(value, True, name="read_only") is on
+
+    def test_not_written_is_the_default(self):
+        assert as_restriction(None, name="k") is False and as_restriction(None, True, name="k") is True
+
+    def test_what_is_neither_is_refused_by_name(self):
+        with pytest.raises(ValueError, match="^read_only: "):
+            as_restriction("sometimes", name="read_only")
 
 
 class TestAsBool:

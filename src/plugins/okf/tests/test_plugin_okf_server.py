@@ -1791,6 +1791,8 @@ class TestReadOnlySchema:
         assert writes <= self._names(mock_system_config, tmp_path, False)
         ro = self._names(mock_system_config, tmp_path, True)
         assert not writes & ro
+        assert self._names(mock_system_config, tmp_path, "") == ro  # an unset ${VAR} does not open it
+        assert writes <= self._names(mock_system_config, tmp_path, "false")
         assert {"okf_list", "okf_read_concept", "okf_validate"} <= ro
 
 

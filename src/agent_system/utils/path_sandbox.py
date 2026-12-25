@@ -24,7 +24,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Awaitable, Callable, Generic, Iterable, TypeVar
 
 from agent_system.paths import PROJECT_ROOT, _names_data, data_path, resolve_data_path
-from agent_system.utils.params import as_bool, as_list
+from agent_system.utils.params import as_list, as_restriction
 
 logger = logging.getLogger(__name__)
 
@@ -888,9 +888,7 @@ class BoundRoot(Generic[_T]):
         context_name: str | None = None,
     ) -> None:
         self.server_name = server_name
-        raw_req = False if require_root is None else require_root
-        # An empty text (an unset ${VAR}) counts as True: never silently open the whole sandbox.
-        self.require_root = as_bool(raw_req, True, name="require_root", strict=True)
+        self.require_root = as_restriction(require_root, name="require_root")
         self._validate_folder = validate_folder
         self._make_held = make_held
         self._tool_noun = tool_noun

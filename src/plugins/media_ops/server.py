@@ -40,7 +40,7 @@ from agent_system.utils.multimodal_media import (
     attach_problem,
     extract_inline_media,
 )
-from agent_system.utils.params import as_bool, bool_param
+from agent_system.utils.params import as_restriction, bool_param
 from agent_system.utils.path_sandbox import BoundRoot, PathSandbox, PathSandboxDenied, remote_outside
 
 if TYPE_CHECKING:
@@ -101,10 +101,8 @@ class MediaOpsServer(SchemaBasedToolServer):
         # second attribute beside it can be set without taking effect — a test
         # walked straight past that and stayed green.
 
-        load_only = cfg.get("load_only")
-        # An empty text (an unset ${VAR}) counts as on, as for require_root: it must not open the other tools.
-        self.load_only: bool = False if load_only is None else as_bool(load_only, True, name="load_only", strict=True)
-        read_only = as_bool(cfg.get("read_only", False), name="read_only", strict=True) or self.load_only
+        self.load_only: bool = as_restriction(cfg.get("load_only"), name="load_only")
+        read_only = as_restriction(cfg.get("read_only"), name="read_only") or self.load_only
 
         # The boundary itself is shared (agent_system.utils.path_sandbox) —
         # the same resolution file_ops uses, instead of two readings of one

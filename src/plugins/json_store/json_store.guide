@@ -73,8 +73,8 @@ the instance starts.
 
 @{table}
 Key | Default | Meaning
-session_scoped | true | a call without namespace uses the caller's session; false: all such calls share one space, "global"
-require_namespace | false | true: every call without namespace is refused (for stores that exist only to be shared)
+session_scoped | true | a call without namespace uses the caller's session; false: all such calls share one space, "global"; empty text counts as true
+require_namespace | false | true: every call without namespace is refused (for stores that exist only to be shared); empty text counts as true
 default_write_access | owner | owner or shared, for documents created without write_access; any other value makes every such create fail
 max_docs | 50 | documents per namespace
 max_doc_bytes | 2097152 | size limit of one document, in characters of its JSON without indentation

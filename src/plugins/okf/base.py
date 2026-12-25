@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.servers.agent.components.data_notice import STORED_MARK
 from agent_system.tools.schema_based import SchemaBasedToolServer
+from agent_system.utils.params import as_restriction
 from agent_system.utils.path_sandbox import (PathSandbox, PathSandboxDenied, folder_list, is_secret,
                                              might_be_private, refuse_untouchable, remote_outside)
 
@@ -162,7 +163,7 @@ class OkfBase(SchemaBasedToolServer):
         excluded = folder_list(cfg.get("excluded_directories"), "excluded_directories") or []
         self._excluded: List[Path] = [(project_root / resolve_data_path(d)).resolve() for d in excluded]
 
-        self._read_only: bool = bool(cfg.get("read_only", False))
+        self._read_only: bool = as_restriction(cfg.get("read_only"), name="read_only")
         # Resource bounds — a bundle is walked/read fully per call, so cap it.
         self._max_file_kb: int = int(cfg.get("max_concept_file_kb", 512))
         self._max_files: int = int(cfg.get("max_bundle_files", 5000))

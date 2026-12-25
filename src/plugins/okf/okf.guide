@@ -169,7 +169,7 @@ name a key, the block wins.
 Key | Default | Meaning
 allowed_directories | the data directory's @{tt}okf@{utt} | the folders bundles may lie in, one or a list; a relative path counts from the project root; an empty list opens none
 excluded_directories | none | folders inside those that this instance may not touch, because another instance owns them; a bundle inside one, or containing one, is refused
-read_only | false | the three write tools are not offered to the model, and refuse when called anyway
+read_only | false | true: the three write tools are not offered to the model, and refuse when called anyway; empty text counts as true
 max_concept_file_kb | 512 | a larger file is skipped by list, search, check and hook; the read tool returns at most this much text per call
 max_bundle_files | 5000 | only the first this-many @{tt}.md@{utt} files (sorted by path) are loaded; the rest is ignored without notice
 hook_bundle | none | the bundle the hook uses; without it the hook does nothing

@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional, Sequence
 from agent_system.config import AgentSystemConfig, ToolServerConfig
 from agent_system.paths import launch_dir
 from agent_system.tools.schema_based import SchemaBasedToolServer
-from agent_system.utils.params import as_bool
+from agent_system.utils.params import as_bool, as_restriction
 from agent_system.utils.path_sandbox import (
     BoundRoot,
     changeable_link,
@@ -187,6 +187,7 @@ class FileOpsBase(SchemaBasedToolServer):
         super().__init__(name, system_config, server_config)
 
         # Extract configuration
+        self.read_only = as_restriction(getattr(server_config, "read_only", None), name="read_only")
         # A missing key opens nothing, as an empty list does. It used to open
         # src, docs, tests and tmp read-write: an instance defined without the
         # key let the agent write a plugin under src/plugins/ that the next
@@ -235,7 +236,7 @@ class FileOpsBase(SchemaBasedToolServer):
             data_dir = data_dir_of(real_dirs)
             if data_dir is not None and not any(d == data_dir or d in data_dir.parents for d in real_dirs):
                 beside = [str(data_dir)]
-            writable = [] if getattr(server_config, "read_only", False) else [*real_dirs, *map(Path, beside)]
+            writable = [] if self.read_only else [*real_dirs, *map(Path, beside)]
             allowed_dirs = []
             for named, real in zip(named_dirs, real_dirs):
                 link = (None if data_dir is not None and (real == data_dir or data_dir in real.parents)
@@ -254,8 +255,6 @@ class FileOpsBase(SchemaBasedToolServer):
                                         git_writable=self._git_writable, beside=beside)
         self._bases = (request_base, project_root)
 
-        # Read-only mode flag
-        self.read_only = getattr(server_config, "read_only", False)
         if self.read_only:
             logger.info("FileOperationsServer running in READ-ONLY mode")
 

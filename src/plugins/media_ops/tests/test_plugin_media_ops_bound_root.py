@@ -445,6 +445,12 @@ class TestLoadOnlyAndHooks:
         assert (offered == {"media_load"}) is on, offered
         assert server.sandbox.read_only is on
 
+    @pytest.mark.parametrize("written, on", [(True, True), ("", True), ("false", False), (False, False), (None, False)])
+    def test_an_empty_read_only_does_not_offer_save(self, tmp_path, written, on):
+        server = _server(tmp_path, read_only=written)
+        assert ("media_save" not in {t["function"]["name"] for t in server.get_tools()}) is on
+        assert server.sandbox.read_only is on
+
     def test_invalid_load_only_raises(self, tmp_path):
         with pytest.raises(ValueError, match="load_only"):
             _server(tmp_path, load_only="maybe")

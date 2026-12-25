@@ -306,6 +306,13 @@ class TestAnInstanceThatRequiresAFolder:
         assert len([r for r in caplog.records if "require_root" in r.getMessage()]) == on
         assert _is_the_refusal(await server.call("read_file", dict(_every_call(project)["read"][1]))) == on
 
+    @pytest.mark.parametrize("written, on", [("", True), ("true", True), ("false", False), (False, False)])
+    def test_an_empty_read_only_offers_no_write_tool(self, tmp_path, written, on):
+        sandbox, _, _ = _tree(tmp_path)
+        server = _server(sandbox, read_only=written)
+        offered = {tool["function"]["name"] for tool in server.get_tools()}
+        assert server.read_only is on and any(name.endswith("_manage") for name in offered) is not on, offered
+
     async def test_before_a_call_its_sandbox_is_known_by_tool(self, tmp_path):
         """What file_checkpoints asks: a binding may name one tool, and the folder may still have to be made."""
         sandbox, project, _ = _tree(tmp_path)

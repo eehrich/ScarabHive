@@ -8,6 +8,7 @@ YAML settings arrive as whatever the operator typed. One reading for every plugi
 
 - ``as_bool``  -- true/false, 1/0, yes/no, on/off (any case); text is never
   truthy just for being non-empty (``"false"`` is a true value in Python).
+- ``as_restriction`` -- a yes/no setting that restricts when on (``read_only``): blank text is on.
 - ``as_int``   -- an int, a whole float or its text (``"20"``, ``"20.0"``);
   never a bool, never inf/nan, no OverflowError; optionally clamped.
 - ``as_float`` -- a finite number or its text; never a bool; optionally clamped.
@@ -57,6 +58,12 @@ def as_bool(value: Any, default: bool = False, *, name: str = "value",
     if text in _FALSE:
         return False
     return _unusable(name, "true or false", value, strict, default)
+
+
+def as_restriction(value: Any, default: bool = False, *, name: str) -> bool:
+    """A yes/no setting that restricts when on. Not written (None) is *default*; blank text, which an unset ${VAR}
+    leaves, is on: it must not lift the restriction the operator wrote. Anything unusable raises a ValueError."""
+    return default if value is None else as_bool(value, True, name=name, strict=True)
 
 
 def _clamp(number: Any, low: Any, high: Any) -> Any:

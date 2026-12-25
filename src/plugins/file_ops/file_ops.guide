@@ -808,7 +808,7 @@ with all of that.
 @{table}
 Key | Default | Meaning
 allowed_directories | none: nothing allowed | the folders; see "Where an agent can read and write"
-read_only | false | true: no write tools
+read_only | false | true: no write tools; empty text (an unset @{tt}${VAR}@{utt}) counts as true
 require_root | false | true: only calls of a run held to a folder are answered; see "Where an agent can read and write"
 git_writable | false | true: writes into .git folders and repository folders without that name are allowed
 max_unpaginated_file_size_kb | 100 | read_file returns a file up to this size whole

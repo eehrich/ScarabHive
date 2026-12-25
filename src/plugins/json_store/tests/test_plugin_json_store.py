@@ -2034,6 +2034,14 @@ def shared_only_server(mock_system_config):
     )
 
 
+@pytest.mark.parametrize("written, on", [("", True), ("true", True), ("false", False), (False, False)])
+def test_the_limiting_switches_read_an_empty_text_as_on(mock_system_config, written, on):
+    """An unset ${VAR}: it must not make every session's documents common, nor lift the namespace rule."""
+    srv = JsonStoreServer("json_store", mock_system_config, ToolServerConfig(
+        type="json_store", enabled=True, config={"session_scoped": written, "require_namespace": written}))
+    assert (srv._session_scoped, srv._require_namespace) == (on, on)
+
+
 class TestRequireNamespace:
     """Without the flag a missing ``namespace`` scopes the document to the
     caller's own session — correct for a general store, wrong and INVISIBLE

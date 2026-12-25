@@ -145,7 +145,8 @@ config:
       default: false
       description: >
         When true, save is neither advertised nor allowed (load, list_context
-        and share stay available).
+        and share stay available). An empty string counts as true, as for
+        require_root.
     load_only:
       type: boolean
       default: false

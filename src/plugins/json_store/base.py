@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from agent_system.paths import data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
+from agent_system.utils.params import as_restriction
 from agent_system.utils.path_sandbox import is_device_name
 
 from .files import _file_sig, _retry_sharing_violation
@@ -66,7 +67,8 @@ class JsonStoreBase(SchemaBasedToolServer):
         super().__init__(name, system_config, server_config)
 
         config_dict = getattr(server_config, "config", None) or {}
-        self._session_scoped: bool = bool(config_dict.get("session_scoped", True))
+        self._session_scoped: bool = as_restriction(
+            config_dict.get("session_scoped"), True, name="session_scoped")
         # A missing ``namespace`` silently falls back to the caller's own
         # session (see ``_ns``). For a store whose ONLY purpose is a shared
         # workspace that default is wrong and invisible: the write reports
@@ -76,8 +78,8 @@ class JsonStoreBase(SchemaBasedToolServer):
         # ~11 KB delta landing in its private session, five failed read-backs,
         # ~3 minutes and five LLM turns burnt before it happened to switch.
         # With this flag the first such call fails loudly instead.
-        self._require_namespace: bool = bool(
-            config_dict.get("require_namespace", False))
+        self._require_namespace: bool = as_restriction(
+            config_dict.get("require_namespace"), name="require_namespace")
         self._max_docs: int = int(config_dict.get("max_docs", 50))
         self._max_doc_bytes: int = int(config_dict.get("max_doc_bytes", 2 * 1024 * 1024))
         # Idle namespaces are dropped after this TTL so a months-running server
