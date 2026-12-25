@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from agent_system.llm.text_sanitizer import sanitize_for_llm, sanitize_json_content
+from agent_system.llm.text_sanitizer import sanitize_for_llm
 
 
 class TestBasicSanitization:
@@ -274,37 +274,6 @@ class TestEdgeCases:
         text = "Hello\x00World\u200B!"
         result = sanitize_for_llm(text)
         assert result == "HelloWorld!"
-
-
-class TestSanitizeJsonContent:
-    """Test JSON content sanitization."""
-
-    def test_sanitize_json_content_basic(self):
-        """Test basic JSON content sanitization."""
-        content = "Hello World"
-        result = sanitize_json_content(content)
-        assert result == "Hello World"
-
-    def test_sanitize_json_content_with_control_chars(self):
-        """Test JSON sanitization removes control chars."""
-        content = "Hello\x00World\u200B"
-        result = sanitize_json_content(content)
-        assert "\x00" not in result
-        assert "\u200B" not in result
-        assert result == "HelloWorld"
-
-    def test_sanitize_json_content_with_quotes(self):
-        """Test that quotes are preserved (JSON encoder will handle escaping)."""
-        content = 'Hello "World"'
-        result = sanitize_json_content(content)
-        assert '"' in result
-        assert result == 'Hello "World"'
-
-    def test_sanitize_json_content_with_newlines(self):
-        """Test that newlines are preserved."""
-        content = "Line1\nLine2"
-        result = sanitize_json_content(content)
-        assert "\n" in result
 
 
 class TestErrorHandling:

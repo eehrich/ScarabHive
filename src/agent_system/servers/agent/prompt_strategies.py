@@ -97,8 +97,8 @@ class PromptStrategy(ABC):
         pass
     
     @abstractmethod
-    def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
-        """(the system prompt, None); an empty prompt leaves it to the next source."""
+    def render(self, context: PromptContext) -> str:
+        """The system prompt; an empty one leaves it to the next source."""
         pass
     
     def _get_context_values(self, context: PromptContext) -> Dict[str, Any]:
@@ -112,7 +112,7 @@ class SubclassHookStrategy(PromptStrategy):
     def can_handle(self, context: PromptContext) -> bool:
         return hasattr(context.agent_instance, 'get_custom_system_prompt')
     
-    def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
+    def render(self, context: PromptContext) -> str:
         context_vals = self._get_context_values(context)
         
         try:
@@ -122,14 +122,14 @@ class SubclassHookStrategy(PromptStrategy):
                     "Agent %s using subclass custom system prompt (len=%d)",
                     context.agent_name, len(custom_prompt)
                 )
-                return custom_prompt, None
+                return custom_prompt
         except Exception as e:  # pragma: no cover
             logger.warning(
                 "Custom system prompt hook failed for agent %s: %s",
                 context.agent_name, e
             )
         
-        return "", None
+        return ""
 
 
 #: (agent, prompt) pairs already reported as not rendering: a prompt is rendered for every model call.
@@ -143,7 +143,7 @@ class RawPromptStrategy(PromptStrategy):
         system_prompt_raw = getattr(context.agent_config, 'system_prompt', None)
         return bool(system_prompt_raw)
     
-    def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
+    def render(self, context: PromptContext) -> str:
         system_prompt_raw = context.agent_config.system_prompt
         context_vals = self._get_context_values(context)
         
@@ -153,7 +153,7 @@ class RawPromptStrategy(PromptStrategy):
         )
         
         try:
-            return compiled(PROMPT_ENV, system_prompt_raw).render(**context_vals), None
+            return compiled(PROMPT_ENV, system_prompt_raw).render(**context_vals)
         except Exception as e:
             # As for a template file: with the default prompt instead, the agent would go on with all its tools and
             # none of its rules.
@@ -162,7 +162,7 @@ class RawPromptStrategy(PromptStrategy):
                 _reported_broken_prompts.add(key)
                 logger.warning("Agent %s: its system_prompt does not render (%s); it is sent unrendered",
                                context.agent_name, e)
-            return system_prompt_raw, None
+            return system_prompt_raw
 
 
 class TemplateFileStrategy(PromptStrategy):
@@ -172,7 +172,7 @@ class TemplateFileStrategy(PromptStrategy):
         system_template_path = getattr(context.agent_config, 'system_template', None)
         return bool(system_template_path)
 
-    def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
+    def render(self, context: PromptContext) -> str:
         system_template_path = context.agent_config.system_template
         context_vals = self._get_context_values(context)
 
@@ -190,7 +190,7 @@ class TemplateFileStrategy(PromptStrategy):
                 "Agent %s: system_template '%s' rendered to an empty prompt; "
                 "the agent will fall back to the default prompt.",
                 context.agent_name, system_template_path)
-        return system_prompt, None
+        return system_prompt
 
 
 class DefaultPromptStrategy(PromptStrategy):
@@ -199,12 +199,12 @@ class DefaultPromptStrategy(PromptStrategy):
     def can_handle(self, context: PromptContext) -> bool:
         return True
     
-    def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
+    def render(self, context: PromptContext) -> str:
         logger.debug(
             "Agent %s has no prompts config, using default system prompt",
             context.agent_name
         )
-        return "You are an assistant agent.", None
+        return "You are an assistant agent."
 
 
 #: Missing-skill names already reported, so the error is logged once per agent
@@ -224,14 +224,12 @@ class PromptRenderer:
             DefaultPromptStrategy(),
         ]
 
-    def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
-        """(the system prompt, None)."""
-        system_prompt, tools_prompt = "You are an assistant agent.", None
+    def render(self, context: PromptContext) -> str:
+        system_prompt = ""
         for strategy in self.strategies:
             if strategy.can_handle(context):
-                result = strategy.render(context)
-                if result[0]:
-                    system_prompt, tools_prompt = result
+                system_prompt = strategy.render(context)
+                if system_prompt:
                     break
 
         system_prompt = self._append_skills(system_prompt, context)
@@ -239,7 +237,7 @@ class PromptRenderer:
         # its own wording of it (it names the tag) is not told twice.
         if reply_suggestion.enabled(context.agent_config) and reply_suggestion.OPEN not in system_prompt:
             system_prompt = f"{system_prompt.rstrip()}\n\n{reply_suggestion.INSTRUCTION}"
-        return system_prompt, tools_prompt
+        return system_prompt
 
     def _append_skills(self, system_prompt: str, context: PromptContext) -> str:
         """The bodies of the ``always`` skills and an index of the ``on_demand`` ones, at the end of the prompt.

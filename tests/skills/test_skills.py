@@ -466,7 +466,7 @@ class TestOnDemandIndex:
             "agent_system.skills.registry.get_skill_registry", lambda *a, **k: reg
         )
         cfg = AgentConfig(system_prompt="BASE-PROMPT", skills=skills)
-        return PromptRenderer().render(_context(cfg, [skill_root], **context))[0]
+        return PromptRenderer().render(_context(cfg, [skill_root], **context))
 
     def test_index_names_the_agents_own_skills_tools(self, monkeypatch, skill_root):
         _write_skill(skill_root, "alpha", "BODY", description="Covers X.")
@@ -566,7 +566,7 @@ class TestPromptMerge:
             "agent_system.skills.registry.get_skill_registry", lambda *a, **k: reg
         )
         cfg = AgentConfig(system_prompt="BASE-PROMPT", skills=skills)
-        return PromptRenderer().render(_context(cfg, [skill_root]))[0]
+        return PromptRenderer().render(_context(cfg, [skill_root]))
 
     def test_skill_body_is_appended(self, monkeypatch, skill_root):
         _write_skill(skill_root, "alpha", "ALPHA-BODY")
@@ -620,7 +620,7 @@ class TestPromptMerge:
         monkeypatch.setattr("agent_system.skills.registry.get_skill_registry", lambda *a, **k: reg)
 
         cfg = AgentConfig(system_prompt="BASE-PROMPT", skills=["alpha", "broken"])
-        out = PromptRenderer().render(_context(cfg, [skill_root]))[0]
+        out = PromptRenderer().render(_context(cfg, [skill_root]))
         assert "BASE-PROMPT" in out and "ALPHA-BODY" in out
 
 
@@ -844,7 +844,7 @@ class TestForeignBodyIsNotTemplated:
             "agent_system.skills.registry.get_skill_registry", lambda *a, **k: reg
         )
         cfg = AgentConfig(system_prompt="BASE", skills={"always": ["braces"]})
-        out = PromptRenderer().render(_context(cfg, [skill_root]))[0]
+        out = PromptRenderer().render(_context(cfg, [skill_root]))
         assert "{{ not_a_variable }}" in out
         assert "name: braces" not in out       # frontmatter stays out too
 

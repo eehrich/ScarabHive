@@ -88,7 +88,7 @@ class UsableToolsMixin:
         tools_schema, _mapping, usable_tools, deferred = await self._schemas_for_a_run()
         if deferred is not None:
             deferred.restore(messages, tools_schema)
-        system_msg, _ = self._render_prompts(
+        system_msg = self._render_prompts(
             usable_tools, self._max_steps(), current_step=0, session_id=session_id)
         return system_msg, tools_schema
 

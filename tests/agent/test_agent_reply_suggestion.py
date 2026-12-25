@@ -209,7 +209,7 @@ async def test_a_run_ends_with_the_reply_on_its_final_event_and_keeps_the_answer
 # --- the instruction ---------------------------------------------------------------------------
 
 def _rendered(system_prompt: str, **agent_config) -> str:
-    return _agent(system_prompt=system_prompt, **agent_config)._render_prompts([], 1, 1)[0]
+    return _agent(system_prompt=system_prompt, **agent_config)._render_prompts([], 1, 1)
 
 
 def test_the_instruction_ends_the_system_prompt_of_an_agent_that_suggests_replies():

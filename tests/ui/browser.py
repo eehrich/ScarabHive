@@ -131,7 +131,10 @@ def _open_headless(browser: str, url: str, reported: threading.Event, timeout: f
                 raise AssertionError(f"{url} reported no results within {timeout}s")
         finally:
             process.kill()
-            process.wait(timeout=30)
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass  # a killed browser that is slow to go says nothing about the page
     finally:
         # Chromium's helpers let go of the profile a moment after the browser is killed: try again briefly, and
         # never let a failed cleanup hide the results the page already reported.

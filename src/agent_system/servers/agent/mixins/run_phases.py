@@ -111,13 +111,11 @@ class RunPhasesMixin:
         max_steps = self._max_steps()
 
         # Step 0: before the loop starts.
-        system_msg, tools_msg = self._render_prompts(usable_tools, max_steps, current_step=0, session_id=session_id)
+        system_msg = self._render_prompts(usable_tools, max_steps, current_step=0, session_id=session_id)
 
         session_msgs = self._session_tracker.get_session_messages(session_id)
 
         messages = [ChatMessage(role="system", content=system_msg)]
-        if tools_msg:
-            messages.append(ChatMessage(role="system", content=tools_msg))
 
         # After the system message, so that hooks can add blocks behind it. A session starts once: one taken back to no
         # messages (/undo) is not new again.

@@ -98,7 +98,7 @@ def _rendered_prompt(config, tools):
     ctx = PromptContext(agent_name="coder_ultra", agent_config=_agent_config(config, "coder_ultra"),
                         system_config=config, available_tools=tools, max_steps=300,
                         current_step=0, agent_instance=object())
-    rendered, _ = PromptRenderer().render(ctx)
+    rendered = PromptRenderer().render(ctx)
     return rendered
 
 

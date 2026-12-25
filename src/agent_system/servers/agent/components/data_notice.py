@@ -27,7 +27,7 @@ import re
 from typing import Any, Iterable, Optional
 
 from ....core.request_context import current_outside_content
-from ....llm.text_sanitizer import sanitize_json_content
+from ....llm.text_sanitizer import sanitize_for_llm
 
 #: Role markers of the chat templates in use: the tokens a template opens a turn with.
 ROLE_MARKER = re.compile(
@@ -123,7 +123,7 @@ def record_dispatched(source: str, result: Any) -> None:
     if current_outside_content.get() is None:
         return
     try:
-        text = sanitize_json_content(json.dumps(result, ensure_ascii=False, default=str))
+        text = sanitize_for_llm(json.dumps(result, ensure_ascii=False, default=str))
     except (TypeError, ValueError):
         return
     if is_outside_content(text) or role_markers(text, limit=1):
@@ -157,10 +157,10 @@ def model_copy(result: Any, name: str, untrusted_source: Optional[str],
               if run is not None and read_before is not None else [])
     if not untrusted_source and gained:
         untrusted_source = f"{name}, which read {', '.join(gained)}"
-    text = sanitize_json_content(json.dumps(result, ensure_ascii=False, default=json_default))
+    text = sanitize_for_llm(json.dumps(result, ensure_ascii=False, default=json_default))
     marked = with_data_notice(result, text, untrusted_source)
     if marked is not result:
-        text = sanitize_json_content(json.dumps(marked, ensure_ascii=False, default=json_default))
+        text = sanitize_for_llm(json.dumps(marked, ensure_ascii=False, default=json_default))
     record_outside_content(name, text)
     return text
 

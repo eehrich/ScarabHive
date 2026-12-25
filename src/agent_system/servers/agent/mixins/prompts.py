@@ -140,9 +140,8 @@ class PromptsMixin:
         max_steps: int, 
         current_step: int,
         session_id: Optional[str] = None
-    ) -> tuple[str, Optional[str]]:
-        """Render (system_prompt, tools_prompt or None) for these tools; prompt_strategies.py has the order of the
-        sources."""
+    ) -> str:
+        """The system prompt for these tools; prompt_strategies.py has the order of its sources."""
         session_template_vars = None
         if session_id and hasattr(self, '_session_tracker') and self._session_tracker:
             session_template_vars = self._session_tracker.get_session_template_vars(session_id)
@@ -184,5 +183,5 @@ class PromptsMixin:
         except Exception as e:
             logger.warning(f"Failed to list usable tools for system prompt: {e}", exc_info=True)
             usable_tools = []
-        system_msg, _ = self._render_prompts(usable_tools, self._max_steps(), current_step=0)
+        system_msg = self._render_prompts(usable_tools, self._max_steps(), current_step=0)
         return system_msg

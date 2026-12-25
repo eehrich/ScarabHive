@@ -54,7 +54,7 @@ def test_the_workflow_skill_is_found_and_offered_to_the_coder(config, coder):
 def render(coder, config, tools):
     ctx = PromptContext(agent_name="coder", agent_config=coder.agent_config, system_config=config,
                         available_tools=tools, max_steps=300, current_step=0, agent_instance=object())
-    return PromptRenderer().render(ctx)[0]
+    return PromptRenderer().render(ctx)
 
 
 def test_the_prompt_speaks_of_forge_only_when_its_tools_are_there(coder, config):

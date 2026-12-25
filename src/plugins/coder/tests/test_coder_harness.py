@@ -68,7 +68,7 @@ def _rendered_prompt(config, name, tools=()):
     ctx = PromptContext(agent_name=name, agent_config=_agent_config(config, name),
                         system_config=config, available_tools=list(tools), max_steps=300,
                         current_step=0, agent_instance=object())
-    rendered, _ = PromptRenderer().render(ctx)
+    rendered = PromptRenderer().render(ctx)
     return rendered
 
 
@@ -887,7 +887,7 @@ def test_a_session_variable_does_not_change_what_the_prompt_names(config):
     ctx = PromptContext(agent_name="coder", agent_config=_agent_config(config, "coder"), system_config=config,
                         available_tools=[], max_steps=300, current_step=0, agent_instance=object(),
                         session_template_vars={"harness_fs": "elsewhere_fs", "okf_bundle": "data/okf/elsewhere"})
-    rendered, _ = PromptRenderer().render(ctx)
+    rendered = PromptRenderer().render(ctx)
 
     assert rendered == _rendered_prompt(config, "coder")
     assert "elsewhere" not in rendered

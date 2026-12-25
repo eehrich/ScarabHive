@@ -184,11 +184,10 @@ class TestRawPromptWithTemplateVars:
         )
         
         strategy = RawPromptStrategy()
-        system_prompt, tools_prompt = strategy.render(context)
+        system_prompt = strategy.render(context)
         
         assert "AgentSystem" in system_prompt
         assert "Developer" in system_prompt
-        assert tools_prompt is None
 
     def test_raw_prompt_with_complex_template_vars(
         self, mock_system_config: AgentSystemConfig, mock_agent_instance: MagicMock
@@ -218,7 +217,7 @@ class TestRawPromptWithTemplateVars:
         )
         
         strategy = RawPromptStrategy()
-        system_prompt, _ = strategy.render(context)
+        system_prompt = strategy.render(context)
         
         assert "Project: TestProject" in system_prompt
         assert "Tags: ai, agent, automation" in system_prompt
@@ -263,7 +262,7 @@ class TestTemplateFileWithTemplateVars:
         )
         
         strategy = TemplateFileStrategy()
-        system_prompt, _ = strategy.render(context)
+        system_prompt = strategy.render(context)
         
         # Custom template vars
         assert "CustomProject" in system_prompt
@@ -290,7 +289,7 @@ class TestTemplateFileWithTemplateVars:
             agent_instance=mock_agent_instance,
         )
 
-        system_prompt, _ = TemplateFileStrategy().render(context)
+        system_prompt = TemplateFileStrategy().render(context)
 
         assert system_prompt == "Today is 2000-01-01."
 
@@ -321,10 +320,9 @@ class TestPromptRendererWithTemplateVars:
         )
         
         renderer = PromptRenderer()
-        system_prompt, tools_prompt = renderer.render(context)
+        system_prompt = renderer.render(context)
         
         assert system_prompt == "Hello Agent, you work on AgentSystem."
-        assert tools_prompt is None
 
 
 class TestYAMLConfigParsing:

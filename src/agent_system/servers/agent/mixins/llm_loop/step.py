@@ -146,7 +146,7 @@ class StepMixin:
 
         # Rendered again: session-scoped template vars may have changed. No per-step values in it, it is the
         # cached prefix; the step count reaches the model through _step_budget_note.
-        updated_system_msg, _ = self._render_prompts(
+        updated_system_msg = self._render_prompts(
             run.context.available_tools, run.max_steps, current_step=step + 1,
             session_id=run.context.session_id
         )

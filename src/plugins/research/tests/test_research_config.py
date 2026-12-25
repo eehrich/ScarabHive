@@ -56,7 +56,7 @@ def test_the_prompt_that_actually_renders_is_this_agents_own(agent, config):
     ctx = PromptContext(agent_name="research_agent", agent_config=agent.agent_config,
                         system_config=config, available_tools=[], max_steps=40,
                         current_step=0, agent_instance=object())
-    rendered, _ = PromptRenderer().render(ctx)
+    rendered = PromptRenderer().render(ctx)
     assert "You are a web research agent" in rendered
     assert "You are a skills agent" not in rendered
     assert "# Web research" in rendered, "the always-skill is not in the prompt"
@@ -196,7 +196,7 @@ def test_the_branch_is_told_to_branch_only_when_it_can(config):
         ctx = PromptContext(agent_name=name, agent_config=cfg.agent_config,
                             system_config=config, available_tools=[], max_steps=10,
                             current_step=0, agent_instance=object())
-        rendered, _ = PromptRenderer().render(ctx)
+        rendered = PromptRenderer().render(ctx)
         assert ("research_sam_manage_sub_agent" in rendered) is expected, name
         assert "You are a web research agent" in rendered, name
         assert "# Web research" in rendered, f"{name} lost the skill"
@@ -285,7 +285,7 @@ def test_the_wait_all_it_is_shown_carries_the_ids_the_manager_requires(config):
     ctx = PromptContext(agent_name="research_agent", agent_config=cfg.agent_config,
                         system_config=config, available_tools=[], max_steps=10,
                         current_step=0, agent_instance=object())
-    rendered, _ = PromptRenderer().render(ctx)
+    rendered = PromptRenderer().render(ctx)
     lines = [line for line in rendered.splitlines() if "wait_all" in line]
     assert lines, "the branching section no longer shows how to wait"
     for line in lines:

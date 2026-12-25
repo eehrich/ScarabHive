@@ -27,7 +27,7 @@ from ....core.request_context import current_tool_bindings, current_tool_scope
 from ....hooks.plugin_hook import HookType
 from ....llm.caller_llm import context_for_tool
 from ....llm.models import ChatMessage
-from ....llm.text_sanitizer import sanitize_for_llm, sanitize_json_content
+from ....llm.text_sanitizer import sanitize_for_llm
 from ....utils.json_utils import parse_tool_arguments
 from ....utils.params import typed_params
 from . import tool_bindings, tool_scope
@@ -634,4 +634,4 @@ class ToolExecutionManager:
             logger.exception("post_tool_call hooks failed for %s; the result stays as the tool returned it",
                              call.get("name"))
             return
-        message.content = sanitize_json_content(content)
+        message.content = sanitize_for_llm(content)

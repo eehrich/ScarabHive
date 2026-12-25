@@ -397,6 +397,6 @@ class TestCompiledOnceReadEveryTime:
         context = SimpleNamespace(agent_config=SimpleNamespace(system_prompt="Inline {{ agent_name }} -- once"),
                                   agent_name="inline")
         monkeypatch.setattr(strategy, "_get_context_values", lambda ctx: {"agent_name": "inline"})
-        assert strategy.render(context)[0] == "Inline inline -- once"
-        assert strategy.render(context)[0] == "Inline inline -- once"
+        assert strategy.render(context) == "Inline inline -- once"
+        assert strategy.render(context) == "Inline inline -- once"
         assert compiles.count("Inline {{ agent_name }} -- once") == 1, compiles

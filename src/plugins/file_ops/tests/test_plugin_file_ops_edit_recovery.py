@@ -16,7 +16,7 @@ from unittest.mock import Mock
 import pytest
 
 from agent_system.config import AgentSystemConfig, ToolServerConfig
-from agent_system.llm.text_sanitizer import sanitize_json_content
+from agent_system.servers.agent.components.data_notice import model_copy
 from plugins.file_ops import base as server_module  # _similar_paths reads is_secret there
 from plugins.file_ops import edit_text
 from plugins.file_ops.server import FileOpsServer
@@ -521,9 +521,23 @@ async def test_an_empty_file_is_filled_by_an_empty_old_string(ops):
 # --- characters the model is not shown ------------------------------------------------------------------------------
 
 async def as_the_model_reads(server, path: Path) -> str:
-    """The file's text after read_file and what the agent loop does to every result (tool_execution)."""
+    """The file's text after read_file and what the agent loop does to every result."""
     result = await server.read_file({"filePath": str(path)})
-    return json.loads(sanitize_json_content(json.dumps(result, ensure_ascii=False)))["content"]
+    return json.loads(model_copy(result, "file_ops_read_file", None))["content"]
+
+
+@pytest.mark.parametrize("line", [
+    "- \U0001F469\u200D\U0001F4BB guide", "title: \u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645",
+    "\u0641\u0627\u06CC\u0644 PDF\u200C\u0647\u0627", "\u0D05\u0D35\u0D28\u0D4D\u200D \u0D35\u0D28\u0D4D\u0D28\u0D41",
+    "Mu\u0308ller GmbH",
+], ids=["joined emoji", "Persian", "Persian plural of a Latin word", "Malayalam", "decomposed umlaut"])
+async def test_the_model_reads_a_line_whose_joiners_and_marks_carry_meaning_as_the_file_has_it(ops, line):
+    server, root = ops
+    path = root / "notes.md"
+    put(path, f"first\n{line}\nlast\n")
+    copied = next(row for row in (await as_the_model_reads(server, path)).splitlines() if row.endswith(line))
+    assert (await edit(server, path, copied.split("\t")[-1], "changed"))["status"] == "success"
+    assert text_of(path) == "first\nchanged\nlast\n"
 
 
 @pytest.mark.parametrize("text, old, new, after", [

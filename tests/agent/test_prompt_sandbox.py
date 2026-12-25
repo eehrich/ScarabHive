@@ -43,17 +43,17 @@ def _context(system_prompt: str, **template_vars) -> PromptContext:
 
 class TestInlineSystemPrompt:
     def test_variables_and_filters_still_render(self):
-        rendered, _ = RawPromptStrategy().render(
+        rendered = RawPromptStrategy().render(
             _context("You are {{ role }}; tools: {{ tools | join(', ') }}.", role="worker"))
         assert rendered == "You are worker; tools: read, write."
 
     def test_python_internals_are_out_of_reach(self):
-        rendered, _ = RawPromptStrategy().render(_context("Start. " + ESCAPE))
+        rendered = RawPromptStrategy().render(_context("Start. " + ESCAPE))
         assert os.getcwd() not in rendered
 
     def test_small_repetition_renders_oversized_one_does_not(self):
-        assert RawPromptStrategy().render(_context("{{ '-' * 3 }}{{ 2 ** 3 }}"))[0] == "---8"
-        rendered, _ = RawPromptStrategy().render(_context(OVERSIZED))
+        assert RawPromptStrategy().render(_context("{{ '-' * 3 }}{{ 2 ** 3 }}")) == "---8"
+        rendered = RawPromptStrategy().render(_context(OVERSIZED))
         assert "True" not in rendered and "1200000" not in rendered
 
     def test_a_prompt_that_does_not_render_is_sent_as_it_is(self, caplog):
@@ -61,7 +61,7 @@ class TestInlineSystemPrompt:
         prompt = "You are the billing assistant. Never delete an invoice. {{ customer | no_such_filter }}"
         with caplog.at_level(logging.WARNING):
             for _ in range(2):
-                assert PromptRenderer().render(_context(prompt))[0] == prompt
+                assert PromptRenderer().render(_context(prompt)) == prompt
         assert [r.getMessage() for r in caplog.records if "no_such_filter" in r.getMessage()], "nothing said why"
         assert len(caplog.records) == 1, "said on every model call"
 

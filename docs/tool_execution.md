@@ -442,14 +442,14 @@ Errors are streamed as events:
 Tool results are sanitized before being passed on to the LLM:
 
 ```python
-from agent_system.llm.text_sanitizer import sanitize_for_llm, sanitize_json_content
+from agent_system.llm.text_sanitizer import sanitize_for_llm
 
 # Tool name sanitization
 message = ChatMessage(
     role="tool",
     tool_call_id=tc.get("id"),
     name=openai_tool_name,  # success path of plugin tools; error/external paths: sanitize_for_llm(...)
-    content=sanitize_json_content(json.dumps(result, ensure_ascii=False, default=str))
+    content=sanitize_for_llm(json.dumps(result, ensure_ascii=False, default=str))
 )
 ```
 

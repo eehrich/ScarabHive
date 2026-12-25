@@ -36,13 +36,6 @@ def sanitize_for_llm(text: Optional[Union[str, bytes]]) -> str:
         return ""
 
 
-def sanitize_json_content(content: str) -> str:
-    """``sanitize_for_llm`` for a text that is JSON-encoded afterwards: ``json.dumps`` escapes the rest."""
-    content = sanitize_for_llm(content)
-
-    return content
-
-
 #: Half a character: what a text cut at UTF-16 units, or a broken JSON escape, leaves of an emoji.
 _HALF = re.compile("[\ud800-\udfff]")
 

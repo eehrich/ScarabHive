@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ....core.request_context import register_request_user
 from ....llm.models import ChatMessage
-from ....llm.text_sanitizer import sanitize_for_llm, sanitize_json_content
+from ....llm.text_sanitizer import sanitize_for_llm
 from ....tools.base import tool_error_of
 from ..deferred_tools import NOT_LOADED_TYPE
 
@@ -174,7 +174,7 @@ def tool_error_message(call_id: str, openai_tool_name: str, error_content: str) 
         role="tool",
         tool_call_id=call_id,
         name=sanitize_for_llm(openai_tool_name),
-        content=sanitize_json_content(error_content),
+        content=sanitize_for_llm(error_content),
         timestamp=datetime.now(timezone.utc)
     )
 
