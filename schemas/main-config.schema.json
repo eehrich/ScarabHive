@@ -344,6 +344,7 @@
         },
         "escalate_error_streak": {
           "default": 2,
+          "minimum": 1,
           "title": "Escalate Error Streak",
           "type": "integer"
         },
@@ -1990,7 +1991,8 @@
       "additionalProperties": false
     },
     "LoopDetectionConfig": {
-      "description": "Configuration for tool call loop detection.\n\nPrevents agents from getting stuck in infinite loops calling\nthe same tool(s) repeatedly with identical arguments.",
+      "additionalProperties": false,
+      "description": "An agent that repeats the same tool calls: a note first, then the repeated call is not run any more\n(servers/agent/loop_detection.py). ``enabled: false`` switches it off; a threshold below 2 would stop the first\ncall of every tool.",
       "properties": {
         "enabled": {
           "default": true,
@@ -1999,33 +2001,31 @@
         },
         "history_size": {
           "default": 20,
+          "minimum": 2,
           "title": "History Size",
           "type": "integer"
         },
         "exact_match_threshold": {
           "default": 3,
+          "minimum": 2,
           "title": "Exact Match Threshold",
           "type": "integer"
         },
         "sequence_threshold": {
           "default": 2,
+          "minimum": 2,
           "title": "Sequence Threshold",
           "type": "integer"
         },
         "block_after_threshold": {
           "default": 5,
+          "minimum": 2,
           "title": "Block After Threshold",
-          "type": "integer"
-        },
-        "auto_unblock_after_steps": {
-          "default": 3,
-          "title": "Auto Unblock After Steps",
           "type": "integer"
         }
       },
       "title": "LoopDetectionConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "MCPAuthConfig": {
       "description": "How this system signs in at an external server.",

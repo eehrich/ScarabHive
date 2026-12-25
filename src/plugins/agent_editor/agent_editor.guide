@@ -205,8 +205,7 @@ The core's run settings, key by key: @{b}Max steps@{ub}; auto-escalation
 @{tt}escalate_rounds@{utt}, @{tt}escalate_max_calls@{utt}); loop detection
 (@{tt}enabled@{utt}, @{tt}history_size@{utt},
 @{tt}exact_match_threshold@{utt}, @{tt}sequence_threshold@{utt},
-@{tt}block_after_threshold@{utt}, @{tt}auto_unblock_after_steps@{utt});
-reasoning loop detection (@{tt}enabled@{utt},
+@{tt}block_after_threshold@{utt}); reasoning loop detection (@{tt}enabled@{utt},
 @{tt}repetition_threshold@{utt} from 0.01 to 1); and the timeouts
 @{tt}session_lock_timeout@{utt}, @{tt}tool_cleanup_timeout@{utt},
 @{tt}llm_task_max_iterations@{utt}. Each field has a help line. Tool
@@ -308,12 +307,11 @@ press Enter.
 
 The panel counts as the agent does. A server is considered when the
 allowed list as a whole matches it (a @{tt}server/tool@{utt} entry counts,
-also with a wildcard in the tool); its tools are kept when the list matches
-them; then the blocked ones are dropped. So @{tt}web/web_*@{utt} grants every
-@{tt}web_*@{utt} tool of @{tt}web@{utt}, while @{tt}web_s*@{utt} alone grants
-nothing: it does not let @{tt}web@{utt} through. Next to
-@{tt}web/web_fetch@{utt} it grants every @{tt}web_s*@{utt} tool of
-@{tt}web@{utt}. An external server's tool is
+also with a wildcard in either part, and a wildcard without a slash lets
+every server through); its tools are kept when the list matches them; then
+the blocked ones are dropped. So @{tt}web/web_*@{utt} grants every
+@{tt}web_*@{utt} tool of @{tt}web@{utt}, and @{tt}web_s*@{utt} every tool of
+that name, whichever server has it. An external server's tool is
 reached by its exact dotted name (@{tt}everything.echo@{utt}) or a pattern
 ending in @{tt}*@{utt} (@{tt}everything.*@{utt}); a bare
 @{tt}everything@{utt} or @{tt}everything/*@{utt} is not.

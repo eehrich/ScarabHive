@@ -380,6 +380,18 @@ async def test_a_message_does_not_start_an_agent_that_cannot_pause(sam):
     await asyncio.wait_for(run, 10)
 
 
+async def test_a_message_does_not_start_a_run_that_code_waits_for(sam):
+    """It does not pause either: freed by the message, it would run past the limit."""
+    await _first_at_work(sam)
+    run, instance = await _blocking_that_waits(sam, _request_id="code_001", _pauses=False)
+    tracker = SessionTracker({"code": {"message_event": asyncio.Event(), "appended": []}})
+    assert await tracker.append_user_message("code", "look at this first")
+    await asyncio.sleep(0.1)
+    assert sam.server._blocking_runs[instance].get("queued") is True
+    sam.llm.hold.set()
+    assert (await asyncio.wait_for(run, 10))["outcome"] == "completed"
+
+
 async def test_a_message_to_the_waiting_caller_frees_it(sam):
     await _first_at_work(sam)
     run, instance = await _blocking_that_waits(sam, _request_id="main_001")

@@ -223,19 +223,12 @@ agent._tool_visible: bool   # Available in tool discovery
 
 ### Tool Discovery Filtering
 
-When an agent queries `list_usable_tools()`, the registry is filtered:
+What an agent may call starts at `ToolDiscoveryService.visible_servers()` (`servers/agent/tool_discovery.py`): the
+servers of the plugin registry and of the tool registry, without those whose `_tool_visible` is False. The agent's
+`tools.allowed` is applied to the rest, so no pattern -- not `"*"`, not the agent's own name -- offers another agent a
+`ui` or `private` one. The Agent Editor lists the same servers.
 
-```python
-# In ToolDiscoveryService._get_registry_tools() (servers/agent/tool_discovery.py), used by Agent.list_usable_tools()
-for tool_name in self.registry.list():
-    server = self.registry.get(tool_name)
-    if hasattr(server, '_tool_visible'):
-        if not server._tool_visible:
-            continue  # Skip agents with tool_visible=False
-    available_tools.append(tool_name)
-```
-
-This ensures that UI-only agents (`visibility: "ui"`) do **not** appear in tool lists for other agents.
+A server that is no agent has no visibility and is always listed.
 
 ## Use Cases
 

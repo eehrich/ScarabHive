@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from agent_system.servers.agent import tool_schema_builder
+from agent_system.servers.agent.components.tool_bindings import values_for
+from agent_system.servers.agent.components.tool_scope import refusal, scope_of
 from agent_system.servers.agent.tool_schema_builder import ToolSchemaBuilder
 
 LOGGER = "agent_system.servers.agent.tool_schema_builder"
@@ -25,14 +27,20 @@ class _Integration:
         return [{"type": "function", "function": {"name": "tally_count"}}], {"tally_count": "tally"}
 
 
+class _Nothing(_Integration):
+    async def build_tool_schemas(self, tools):
+        return [], {}
+
+
 @pytest.fixture(autouse=True)
 def _fresh_reports(monkeypatch):
     monkeypatch.setattr(tool_schema_builder, "_REPORTED_UNMATCHED", set())
+    monkeypatch.setattr(tool_schema_builder, "_REPORTED_SERVERS", set())
 
 
-async def _build(allowed, agent="writer"):
+async def _build(allowed, agent="writer", blocked=None):
     builder = ToolSchemaBuilder(agent, _Integration(), lambda name: None)
-    return await builder.build_schemas(["tally"], allowed_patterns=allowed)
+    return await builder.build_schemas(["tally"], allowed_patterns=allowed, blocked_patterns=blocked)
 
 
 def _messages(caplog, level):
@@ -82,6 +90,56 @@ async def test_a_glob_that_also_reaches_an_enabled_server_still_warns(caplog):
 
     warnings = _messages(caplog, logging.WARNING)
     assert len(warnings) == 2, warnings
+
+
+class TestCapitals:
+    """Patterns are compared with case. One that differs from a tool in its capitals only does nothing, and a block
+    that does nothing leaves the tool open."""
+
+    @pytest.mark.parametrize("pattern", ["Tally/*", "Tally", "tally/Tally_Count", "*_Count", "tally/*_COUNT"])
+    async def test_a_block_is_named_once(self, caplog, pattern):
+        for _ in range(2):
+            schemas, *_ = await _build(["tally/*"], blocked=[pattern])
+
+        assert len(schemas) == 1, "fixture: the pattern must not match"
+        [warning] = _messages(caplog, logging.WARNING)
+        assert f"'{pattern}'" in warning and "tools.blocked" in warning and "tally/tally_count" in warning, warning
+
+    @pytest.mark.parametrize("pattern", ["tally/*", "*_count", "Other/*", "nosuch", "tally/tally_Coun"])
+    async def test_a_block_that_works_or_is_about_something_else_is_not(self, caplog, pattern):
+        await _build(["tally/*"], blocked=[pattern])
+        assert not [line for line in _messages(caplog, logging.WARNING) if "capitals" in line]
+
+    @pytest.mark.parametrize("pattern, meant", [
+        ("tally/Tally_Count", "'tally/tally_count'"), ("Tally/*", "'tally"), ("Everything.*", "'everything'")])
+    async def test_an_allowed_pattern_is_told_what_it_misses(self, caplog, pattern, meant):
+        await _build([pattern])
+        [warning] = _messages(caplog, logging.WARNING)
+        assert "capitals" in warning and meant in warning, warning
+
+    @pytest.mark.parametrize("pattern", ["tally_count", "tally/count", "tally/tally_cuont"])
+    async def test_what_is_wrong_in_another_way_is_not_put_on_the_capitals(self, caplog, pattern):
+        await _build([pattern])
+        assert not [line for line in _messages(caplog, logging.WARNING) if "capitals" in line]
+
+    async def test_an_allowed_server_that_discovery_left_out_is_named_too(self, caplog):
+        """`Tally/*` lets no server through: the build has no tool to compare it with."""
+        await ToolSchemaBuilder("writer", _Nothing(), lambda name: None).build_schemas([], allowed_patterns=["Tally/*"])
+        [warning] = _messages(caplog, logging.WARNING)
+        assert "capitals" in warning and "'tally'" in warning, warning
+
+    def test_a_binding_and_a_scope_are_named_at_the_call_they_miss(self, caplog):
+        for _ in range(2):
+            assert values_for({"Tally/*": {"unit": "m"}}, "tally_count", "tally") == ({}, None)
+            assert refusal(scope_of([["tally_Count"]]), "tally_count", "tally")
+        said = _messages(caplog, logging.WARNING)
+        assert len(said) == 2 and all("tally/tally_count" in line for line in said), said
+        assert "tool_bindings" in said[0] and "'Tally/*'" in said[0], said
+        assert "tool_scope" in said[1] and "'tally_Count'" in said[1], said
+
+        assert values_for({"other/*": {"unit": "m"}, "tally_count": {"unit": "m"}}, "tally_count", "tally")[0]
+        assert not refusal(scope_of([["Other/*", "tally/*"]]), "tally_count", "tally")
+        assert _messages(caplog, logging.WARNING) == said, "nothing is wrong with these"
 
 
 async def test_an_enabled_server_without_tools_says_so(caplog):

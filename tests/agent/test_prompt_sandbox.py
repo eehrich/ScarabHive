@@ -11,12 +11,13 @@ same 213 prompts (2026-10-26): what prompts legitimately do still works.
 """
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
 from agent_system.config.models import AgentConfig, AgentSystemConfig, ContextConfig
-from agent_system.servers.agent.prompt_strategies import PromptContext, RawPromptStrategy
+from agent_system.servers.agent.prompt_strategies import PromptContext, PromptRenderer, RawPromptStrategy
 from agent_system.utils.prompt_renderer import _render_text_template
 
 #: Reaches the os module of the interpreter -- in a plain environment this prints the working directory.
@@ -54,6 +55,15 @@ class TestInlineSystemPrompt:
         assert RawPromptStrategy().render(_context("{{ '-' * 3 }}{{ 2 ** 3 }}"))[0] == "---8"
         rendered, _ = RawPromptStrategy().render(_context(OVERSIZED))
         assert "True" not in rendered and "1200000" not in rendered
+
+    def test_a_prompt_that_does_not_render_is_sent_as_it_is(self, caplog):
+        """The default prompt came in its place: an agent with all its tools and none of its rules."""
+        prompt = "You are the billing assistant. Never delete an invoice. {{ customer | no_such_filter }}"
+        with caplog.at_level(logging.WARNING):
+            for _ in range(2):
+                assert PromptRenderer().render(_context(prompt))[0] == prompt
+        assert [r.getMessage() for r in caplog.records if "no_such_filter" in r.getMessage()], "nothing said why"
+        assert len(caplog.records) == 1, "said on every model call"
 
 
 class TestTemplateFile:

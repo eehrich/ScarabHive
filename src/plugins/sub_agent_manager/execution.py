@@ -14,6 +14,7 @@ import anyio
 
 from agent_system.core.session_presence import presence_for
 from agent_system.llm.model_tiers import ADVANCED, current_llm_tiers, own_tier, settled_tier
+from agent_system.servers.agent.result_utils import close_run
 from plugins.sub_agent_manager.manager import CallerMistake
 
 from .common import WAITS_FOR_ITS_TURN
@@ -242,6 +243,7 @@ class RunExecution:
         run: dict[str, Any],
         status: Any = None,
         pauses_for: Optional[str] = None,
+        pauses: bool = True,
         caller_token: Any = None,
         **consumed: Any,
     ) -> str:
@@ -257,7 +259,8 @@ class RunExecution:
         What ends the wait early: a cancel of the run (``early``, as while it is prepared), one of its waiting
         caller, or a message to that caller -- the run then starts and stops or pauses at once, which stores how it
         ended. A background job is stopped by its task. ``caller_token`` is that of the waiting caller's tool call;
-        a caller without one (agent_caller) is asked by its run."""
+        a caller without one (agent_caller) is asked by its run. ``pauses`` False: that caller is code
+        (AgentCaller), whose runs go on when somebody writes."""
         from agent_system.core import turn_runs
         from agent_system.core.cancellation import get_cancellation_manager
         from agent_system.core.request_context import run_at_work, run_done
@@ -276,7 +279,7 @@ class RunExecution:
         def gives_up() -> bool:
             if caller_stopped():
                 run["early"] = True   # the run's own token, made at its start, knows nothing of that cancel
-            return bool(run.get("early")) or bool(pauses and written_above(pauses_for))
+            return bool(run.get("early")) or bool(freed_by_a_message and written_above(pauses_for))
 
         async def note(activity: Optional[str]) -> None:
             try:
@@ -285,7 +288,7 @@ class RunExecution:
                 logger.debug(f"Could not note the activity of {instance_id}: {error}")
 
         # a machine does not pause: freed from the queue by a message, it would run to its end past the limit
-        pauses = pauses_for and getattr(agent, "pauses_for_callers", True)
+        freed_by_a_message = pauses_for and pauses and getattr(agent, "pauses_for_callers", True)
         locked = held = False
 
         @contextlib.asynccontextmanager
@@ -323,7 +326,7 @@ class RunExecution:
                 with turn_runs.telling_below(parent_session_id if held and not pauses_for else None, keep=True):
                     return await self._consume_run(agent, manager, parent_session_id=parent_session_id,
                                                    instance_id=instance_id, request_id=request_id, run=run,
-                                                   pauses_for=pauses_for, **consumed)
+                                                   pauses_for=pauses_for if pauses else None, **consumed)
         finally:
             try:
                 if locked:
@@ -355,12 +358,12 @@ class RunExecution:
 
         `run` is the entry in `_blocking_runs` of a blocking run: with it, a cancel that arrived
         while the run was still being prepared reaches the request as soon as it exists. A
-        background job passes a dict of its own (it is stopped by its task handle); either way the
-        run's error event leaves its `error_type` and message there (a refusal before the run,
-        `_refusal_of`).
+        background job passes a dict of its own (it is stopped by its task handle). Either way the
+        run leaves there how it ended when it did not complete: `outcome` (error, cancelled, paused), and the
+        `error_type` and message of an error (a refusal before the run, `_refusal_of`).
 
         The text is what the caller hands back to the model: the answer, or "Error: ..." /
-        "Cancelled: ..." -- the two prefixes `_outcome_status` reads the outcome from.
+        "Cancelled: ...". The outcome is not read from it: an answer may begin with any word.
 
         `tool_bindings` are the instance's (`_tool_bindings` of its create, kept in its metadata):
         every run of it -- create, continue, a background job -- is held to them.
@@ -436,7 +439,7 @@ class RunExecution:
                     pass
                 elif event_type == "thinking_delta":
                     activity = "💭 Thinking..."
-                elif event_type in ("tool_call", "mcp_call"):  # the old name until every deployed side is new (rename 17.09.2026)
+                elif event_type == "tool_call":
                     activity = f"🔧 Running tool: {event.get('action', 'tool')}"
                 elif event_type == "status":
                     phase = event.get("phase", "progress")
@@ -451,16 +454,17 @@ class RunExecution:
                 # Collect final result (can be "final", "error", or "cancelled")
                 if event_type == "final":
                     result_text = event.get("summary", "")
-                    # stopped for a message to its caller (Agent.run_events(pauses_for=...)): told by the event, not
-                    # read from the text -- an answer of the model may start with any word
+                    # stopped for a message to its caller (Agent.run_events(pauses_for=...))
                     if event.get("paused") and run is not None:
-                        run["paused"] = True
+                        run["outcome"] = "paused"
                     # DON'T break here - continue iterating to get "end" event
                     # This ensures _finalize_request runs and messages are persisted
                 elif event_type == "end":
                     # Generator fully completed, messages are now in SessionTracker
                     break
                 elif event_type in ("error", "cancelled"):
+                    if run is not None:
+                        run["outcome"] = event_type
                     if event_type == "error":
                         result_text = f"Error: {event.get('message', 'Unknown error')}"
                         logger.warning(f"Sub-agent {instance_id} returned error: {result_text}")
@@ -478,13 +482,7 @@ class RunExecution:
             try:
                 await track(None)
             finally:
-                # Closed here, not left to the garbage collector: that closes it in another task, and
-                # this one would keep the run's request id and user (Agent.run_events restores them).
-                # Shielded: a cancel scope hands its cancel out again at every await -- the close was
-                # skipped with track(None), and the run lay at a yield holding its session's lock until
-                # the collector came; or its last save and its session-end hooks were cut short.
-                with anyio.CancelScope(shield=True):
-                    await events.aclose()
+                await close_run(events)
         return result_text
 
     @staticmethod

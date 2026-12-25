@@ -30,7 +30,7 @@ from agent_system.config.models import (
     HooksConfig
 )
 from agent_system.servers.agent.server import Agent
-from agent_system.tools.base import ToolServerRegistry
+from agent_system.tools.base import ToolDef, ToolServerRegistry
 from agent_system.hooks.registry import HookRegistry
 from agent_system.tools.status import status_bus
 
@@ -107,7 +107,7 @@ def agent_config():
         llm_profile="test-profile",
         system_prompt="You are a helpful test assistant.",
         tools=ToolConfig(allowed=["datetime/*"]),  # Simple tool for testing
-        hooks=HooksConfig(disabled=[])
+        hooks=HooksConfig()
     )
 
 
@@ -120,14 +120,7 @@ def mock_registry():
     mock_server = MagicMock()
     mock_server.name = "datetime"
     mock_server.list_tools = AsyncMock(return_value=[
-        {
-            "name": "get_current_time",
-            "description": "Get current time",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            }
-        }
+        ToolDef("get_current_time", "Get current time", {"type": "object", "properties": {}})
     ])
     
     registry._servers["datetime"] = mock_server
@@ -187,11 +180,7 @@ async def test_tool_filtering_applied(test_config, agent_config, mock_registry):
         mock_server = MagicMock()
         mock_server.name = server_name
         mock_server.list_tools = AsyncMock(return_value=[
-            {
-                "name": f"{server_name}_tool",
-                "description": f"Tool from {server_name}",
-                "inputSchema": {"type": "object", "properties": {}}
-            }
+            ToolDef(f"{server_name}_tool", f"Tool from {server_name}", {"type": "object", "properties": {}})
         ])
         mock_registry._servers[server_name] = mock_server
     

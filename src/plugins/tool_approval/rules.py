@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, List, Mapping, Optional, Tuple
 
-from agent_system.servers.agent.tool_schema_builder import tool_matches_patterns
+from agent_system.servers.agent.tool_schema_builder import tool_matches_patterns, warn_about_capitals
 
 _RULE_KEYS = frozenset({"tool", "arguments"})
 
@@ -41,6 +41,7 @@ class Rule:
     def matches(self, name: str, server: str, arguments: Mapping[str, Any]) -> bool:
         """Whether the call of ``name`` on ``server`` with ``arguments`` is one this rule names."""
         if not tool_matches_patterns(name, server, [self.tool]):
+            warn_about_capitals("tool_approval, a rule", [self.tool], [(server, name)])
             return False
         for key, pattern in self.arguments:
             if key not in arguments:

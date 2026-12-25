@@ -1,12 +1,12 @@
 """BasicAgent - the simplest agent that can execute tasks and list tools."""
 from __future__ import annotations
 
+import itertools
 import logging
-
-import anyio
-from typing import Dict, Any, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from agent_system.utils.params import as_bool
+from agent_system.servers.agent.result_utils import collect_outcome
 from agent_system.servers.agent.schema_based import SchemaBasedAgent
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from agent_system.tools.base import ToolServerRegistry
@@ -129,95 +129,30 @@ class BasicAgent(SchemaBasedAgent):
             if status:
                 await status.progress(f"Starting basic agent task: {task[:100]}...")
 
-            # Execute the task and collect results
-            result_text = ""
-            step_count = 0
-            tool_calls = []
-            cancelled_event = None
-
-            events = self.run_events(
+            outcome = await collect_outcome(
+                self,
                 task,
                 request_id=request_id,
                 session_id=session_id,
+                on_event=self._status_lines(status) if status else None,
                 llm_override=llm_override,
                 llm_profile_info_override=llm_profile_info,
                 # An explicit llm_profile wins: then no advanced mapping.
                 use_advanced_model=as_bool(use_advanced_model) and not llm_profile_name
             )
-            try:
-                async for event in events:
-                    event_type = event.get("type")
-
-                    if event_type == "start":
-                        step_count += 1
-                        if status:
-                            await status.progress("Starting analysis...")
-
-                    elif event_type in ("tool_call", "mcp_call"):  # the old name until every deployed side is new (rename 17.09.2026)
-                        step_count += 1
-                        tool_name = event.get("server", "unknown")
-                        action = event.get("action", "unknown")
-                        if status:
-                            await status.progress(f"Step {step_count} - Using {tool_name} ({action})")
-
-                        # Store tool calls for result summary
-                        filtered_params = {k: v for k, v in event.get("params", {}).items() if not k.startswith('_')}
-                        tool_calls.append({
-                            "tool": tool_name,
-                            "action": action,
-                            "params": filtered_params
-                        })
-
-                    elif event_type in ("tool_result", "mcp_result"):  # the old name until every deployed side is new (rename 17.09.2026)
-                        tool_name = event.get("server", "unknown")
-                        if status:
-                            await status.progress(f"Processing results from {tool_name}...")
-
-                    elif event_type == "final":
-                        # This is where the actual result is!
-                        result_text = event.get("summary", "") or event.get("message", "")
-                        if status:
-                            await status.progress("Finalizing results...")
-
-                    elif event_type == "error":
-                        error_msg = event.get("message", "Unknown error")
-                        if status:
-                            await status.error(f"Task failed: {error_msg}")
-                        return {
-                            "status": "error",
-                            "error": error_msg,
-                            "request_id": request_id,
-                            # the error's own error_type, whatever the run's error was -- a refusal before the run
-                            # (Agent.run_events: REFUSED_BEFORE_THE_RUN) says which, as Agent.call's answer does
-                            **({"error_type": event["error_type"]} if event.get("error_type") else {}),
-                        }
-
-                    elif event_type == "cancelled":
-                        # Read to the end: the run closes its own scope after this event.
-                        cancelled_event = event
-            finally:
-                # Closed here, not left to the garbage collector: the error
-                # branch returns from inside the loop, and a collector-closed
-                # run sits at a yield holding its session's lock, its last save
-                # and session-end hooks run out of context. Shielded, as in the
-                # sub-agent manager, so a pending cancel cannot skip the close.
-                with anyio.CancelScope(shield=True):
-                    await events.aclose()
-
-            if cancelled_event is not None:
-                # Without this the run answered "success" with the invented
-                # result "Task completed successfully" -- nothing was completed.
-                message = f"Task cancelled at step {cancelled_event.get('step', '?')}"
+            tool_calls = [
+                {"tool": call["server"], "action": call["action"],
+                 "params": {key: value for key, value in call["params"].items() if not key.startswith("_")}}
+                for call in outcome.calls
+            ]
+            failure = outcome.failure()
+            if failure is not None:
                 if status:
-                    await status.error(message)
-                return {
-                    "status": "cancelled",
-                    "cancelled": True,
-                    "error": message,
-                    "tool_calls": tool_calls,
-                    "request_id": request_id,
-                }
+                    await status.error(f"Task failed: {failure['error']}" if failure["status"] == "error"
+                                       else failure["error"])
+                return {**failure, "tool_calls": tool_calls, "request_id": request_id}
 
+            step_count = 1 + len(tool_calls)
             if status:
                 # end, not progress: this was the last thing said, so the
                 # scope's default overwrote it with a bare "completed" and
@@ -226,12 +161,12 @@ class BasicAgent(SchemaBasedAgent):
                 subject = task_text if len(task_text) <= 60 else task_text[:57] + "..."
                 await status.end(
                     f"{step_count} step(s), {len(tool_calls)} tool call(s), "
-                    f"{len(result_text or '')} chars -- {subject}")
+                    f"{len(outcome.answer)} chars -- {subject}")
 
             # Return the actual result from the final event
             return {
                 "status": "success",
-                "result": result_text or "Task completed successfully",
+                "result": outcome.answer or "Task completed successfully",
                 "tool_calls": tool_calls,
                 "steps": step_count,
                 "request_id": request_id
@@ -250,6 +185,24 @@ class BasicAgent(SchemaBasedAgent):
             if own_request_id:
                 from agent_system.core.request_context import release_request_user_tree
                 release_request_user_tree(own_request_id)
+
+    @staticmethod
+    def _status_lines(status: Any) -> Callable[[Dict[str, Any]], Awaitable[None]]:
+        """What the run does, said on the call's own status scope (collect_outcome's ``on_event``)."""
+        step = itertools.count(2)
+
+        async def say(event: Dict[str, Any]) -> None:
+            kind, server = event.get("type"), event.get("server", "unknown")
+            if kind == "start":
+                await status.progress("Starting analysis...")
+            elif kind == "tool_call":
+                await status.progress(f"Step {next(step)} - Using {server} ({event.get('action', 'unknown')})")
+            elif kind == "tool_result":
+                await status.progress(f"Processing results from {server}...")
+            elif kind == "final":
+                await status.progress("Finalizing results...")
+
+        return say
 
     async def list_available_tools(self, params: Dict[str, Any]) -> list[Dict[str, Any]]:
         """List all available tools for this agent.

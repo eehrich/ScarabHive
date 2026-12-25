@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Collection, Optional
 
-from ..tool_schema_builder import tool_matches_patterns
+from ..tool_schema_builder import tool_matches_patterns, warn_about_capitals
 from .tool_call_contract import FRAMEWORK_REQUEST_ID_KEYS
 
 Bindings = dict[str, dict[str, Any]]
@@ -59,6 +59,7 @@ def values_for(bindings: Optional[Bindings], tool_name: str, server_name: Option
         # The bare tool name too, which the allowlist reads as a server's: written that way (a gateway's `tools` are),
         # a binding would hold nothing. Matching more only binds more.
         if pattern != tool_name and not tool_matches_patterns(tool_name, server_name or "", [pattern]):
+            warn_about_capitals("tool_bindings", [pattern], [(server_name or "", tool_name)])
             continue
         for key, value in bound.items():
             if key in values and values[key] != value:

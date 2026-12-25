@@ -184,7 +184,7 @@ Scripts in `src/scripts/` (run with `.venv/Scripts/python.exe`; all read-only un
 | Script | Checks | Run |
 |---|---|---|
 | `validate_plugin.py` | plugin.toml against `schemas/plugin-config.schema.json` (e.g. missing `requires`), schema.yaml sections per `type`, tool definitions, file layout, hooks, template vars | `validate_plugin.py src/plugins/my_plugin` · `--plugin my_plugin` · `--all` |
-| `validate_all_tool_schemas.py` | every tool in every schema.yaml is valid OpenAI/MCP format **and routes to a method the plugin defines**; templated schemas rendered in both states | `validate_all_tool_schemas.py` · `--plugin my_plugin` |
+| `validate_all_tool_schemas.py` | every tool in every schema.yaml is a function entry (`type: function`, `function:`) **and routes to a method the plugin defines**; templated schemas rendered in both states | `validate_all_tool_schemas.py` · `--plugin my_plugin` |
 | `validate_agent_configs.py` | agent YAML: syntax, `plugins.servers` shape, `tools`/`hooks` at the right level, Pydantic models (`agent_config` typos, `self_tool_descriptions` in the wrong place) | `validate_agent_configs.py src/plugins/my_plugin/agents/*.yaml` (also `validate-agents`) |
 | `analyze_plugin_config.py` | lists the config keys the code reads (`getattr(server_config, …)`) | `analyze_plugin_config.py src/plugins/my_plugin` |
 | `generate_config_schemas.py` | **writes** `schemas/*.schema.json` from the config models — run after changing `config/models/`; drift test `tests/config/test_config_schemas.py` | `generate_config_schemas.py` |

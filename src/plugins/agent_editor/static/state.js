@@ -49,8 +49,8 @@ export const MODE_HELP = {
   own: 'This list replaces the inherited one.',
 };
 export const PATTERN_HELP = 'server or server/* is the whole server, server/tool one tool; only a pattern with * is a wildcard, '
-  + 'matched against the full path and the tool name. An allowed tool also needs its server let through by the list: '
-  + 'a wildcard without server/ must match the server name as well, unless another entry lets the server through.';
+  + 'matched against the full path and the tool name: without server/ it names the tools of every server. '
+  + 'Capitals count.';
 export const SYSTEM_PROMPT = ['agent_config', 'system_prompt'];
 export const SYSTEM_TEMPLATE = ['agent_config', 'system_template'];
 export const SKILLS = ['agent_config', 'skills'];

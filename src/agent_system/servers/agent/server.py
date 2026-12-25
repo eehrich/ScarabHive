@@ -1,26 +1,8 @@
-"""
-Enhanced Agent Core - Agent extends ToolServer for direct agent-to-agent communication
-Supports multiple tool calls per conversation turn for better efficiency
+"""The agent: an LLM in a loop with its tools, and itself a tool for other agents.
 
-Agent is built from one mixin per responsibility (mixins/, the package docstring says why mixins):
-
-- mixins/run.py: run_events, the run's entry, and _run_events, which drives its three phases;
-  the session presence a request holds
-- mixins/run_phases.py: Phase 1 (the conversation a run starts with) and Phase 3 (its end and
-  final save)
-- mixins/llm_loop/: Phase 2, the step loop, one module per part of a step, and the LLM call of a
-  step
-- mixins/llm_selection.py: the clients a run switches to (fallback, escalation, the caller's) and
-  the per-request guards
-- mixins/prompts.py: the system prompt and the notes a run writes for the model
-- mixins/usable_tools.py: the tools the agent can use, their schemas, programmatic dispatch
-- mixins/live_state.py: a request while it runs -- cancel, appended messages, live state
-- mixins/persistence.py: the session's saves (tracker, disk, checkpoints)
-- mixins/tool_session.py: the session an agent called as a tool runs on
-- mixins/access.py: the role gate and the user a session is held for
-
-This module keeps the constructor, the config reload and the ToolServer interface (what the agent
-offers to others), and the module-level API callers import from here.
+Built from one mixin per responsibility (mixins/; docs/_arch_agent_architecture.md lists them). Here are the
+constructor, the config reload, the ToolServer interface (what the agent offers to others) and the names callers import
+from this module.
 """
 from __future__ import annotations
 
@@ -32,7 +14,7 @@ if TYPE_CHECKING:
     from ...services.session_service import SessionService
 
 from ...config.models import AgentSystemConfig, ToolServerConfig
-from ...tools.base import ToolServerRegistry, ToolServer
+from ...tools.base import ToolServerRegistry, ToolServer, tool_defs_from_openai
 from ...utils.id import short_id
 
 from ...llm.models import LLMClient
@@ -50,6 +32,7 @@ from .mixins.run import RunMixin
 from .mixins.run_phases import RunPhasesMixin
 from .mixins.tool_session import ToolSessionMixin, tool_session_id
 from .mixins.usable_tools import UsableToolsMixin
+from .result_utils import collect_outcome
 
 # The module-level API callers import from here. Each name lives with the code that uses it.
 from .refusals import (  # noqa: F401 - re-exported: the error_types of the refusals
@@ -66,9 +49,7 @@ from .mixins.run_phases import ConversationContext  # noqa: F401 - re-exported
 from .mixins.llm_loop.fallback import FORMAT_NOTE  # noqa: F401 - re-exported
 from .mixins.llm_loop.llm_call import _name_the_model  # noqa: F401 - re-exported
 from .mixins.llm_loop.step import _instruction_head  # noqa: F401 - re-exported
-#: STRUCTURED_OUTPUT_UNSUPPORTED and STRUCTURED_OUTPUT_INVALID are the
-#: ``error_type``s of a structured run's error events; llm/structured_output.py says when.
-from ...llm.structured_output import (  # noqa: F401 - re-exported
+from ...llm.structured_output import (  # noqa: F401 - re-exported: the error_types of a structured run
     STRUCTURED_OUTPUT_INVALID,
     STRUCTURED_OUTPUT_UNSUPPORTED,
 )
@@ -99,88 +80,41 @@ class Agent(
     AccessMixin,
     ToolServer,
 ):
-    """Enhanced Agent with dual interface: execution engine + callable tool.
+    """An agent, and a tool server whose one tool is the agent.
 
-    TOOL INTERFACE CLARITY:
-    ----------------------
-    Agent has TWO distinct tool interfaces that are easily confused:
-
-    1. EXTERNAL (what this agent OFFERS to others):
-       - list_tools() → List[ToolDef] - Returns this agent as a callable tool
-       - ToolServer interface: What OTHER agents see when they query our tools
-       - Used by: ToolSchemaBuilder when other agents discover available tools
-
-    2. INTERNAL (what this agent CAN USE):
-       - list_usable_tools() → List[str] - Tool names this agent can call
-       - Filtered by agent_config.tools.allowed patterns
-       - Used by: _run_events() to build LLM prompt with available tools
-       - Example: ["datetime", "web_search", "other_agent"]
-
-    3. UTILITY (detailed info for user-facing endpoints):
-       - _list_usable_tools_with_details() → List[Dict] - Name + description
-       - Used by: BasicAgent's list_available_tools tool
-       - For debugging/introspection, not for execution
-
-    REMEMBER:
-    - list_tools() = what I OFFER (ToolServer standard)
-    - list_usable_tools() = what I CAN USE (internal execution)
+    Two listings, easily confused: ``list_tools()`` is what it offers to others, ``list_usable_tools()`` what it may
+    call itself (docs/agent_tool_interface_guide.md).
     """
 
     def __init__(self, name: str, system_config: AgentSystemConfig, server_config: ToolServerConfig,
                  registry: ToolServerRegistry | None = None,
                  llm: LLMClient | None = None, llm_factory: Any = None,
                  session_service: "SessionService | None" = None) -> None:
-        """
-        Initialize Agent as both an executor and a Tool server.
-
-        Modern signature matching plugin pattern:
-        - system_config: Complete system configuration
-        - server_config: tool server configuration object (contains agent_config, type, enabled)
-        - registry: Tool registry with available tools (required for agents)
-        - session_service: SessionService for managing agent sessions (optional, will be injected if available)
-
-        Args:
-            name: Name of this agent (used when serving as Tool server)
-            system_config: Complete system configuration (includes llm_system, network, context, etc.)
-            server_config: tool server configuration object (ToolServerConfig with agent_config)
-            registry: Tool registry with available tools
-            llm: Optional LLM client instance (for testing)
-            llm_factory: Optional LLM factory for creating client (for testing)
-            session_service: Optional SessionService for session management (injected by CLI/App)
-        """
-        # Initialize as ToolServer with ToolServerConfig object
+        """*registry* and ``server_config.agent_config`` are required. *llm* and *llm_factory* take the place of the
+        client of the agent's profile (tests). Without *session_service* no session is saved."""
         super().__init__(name, system_config, server_config)
 
-        # Extract agent_config from ToolServerConfig (required, no fallbacks)
         if not server_config.agent_config:
             raise ValueError(f"Agent '{name}' requires agent_config in ToolServerConfig")
         self.agent_config = server_config.agent_config
 
-        # Agent-specific initialization (registry required for agents)
         if registry is None:
             raise ValueError(f"Agent '{name}' requires ToolServerRegistry instance")
         self.registry = registry
 
-        # Store session_service for tools that need session access (e.g., sub-agent manager)
-        # This is optional - if None, tools that need it will fail gracefully
         self._session_service: "SessionService | None" = session_service
 
-        # Visibility flags control where the agent appears
-        # _tool_public: Show in UI agent dropdown (GET /agents endpoint)
-        # _tool_visible: Available as tool for other agents
-        # Default both to False for config agents, can be overridden based on metadata
+        # Whether GET /agents lists it, and whether other agents are offered it as a tool. For an agent a plugin
+        # builds, metadata.visibility decides (runtime.py).
         self._tool_public = False
         self._tool_visible = False
 
-        # Role gate, from THIS instance's merged config: the direct `type: agent`
+        # Role gate, from this instance's merged config: the direct `type: agent`
         # gets no Runtime post-processing (apply_to), so the agent reads it itself.
         self.min_role = self._declared_min_role(server_config)
 
-        # Allow dependency injection of an LLM client or a factory that
-        # creates one (tests). Injected -- or assigned later, ``agent.llm = x`` --
-        # the client is PINNED and never rebuilt. Otherwise ``llm`` is the client
-        # of the agent's own profile, resolved against the config the agent holds
-        # NOW (see the property): a config reload reaches it.
+        # A client injected here or assigned later (``agent.llm = x``) is pinned and never rebuilt. Otherwise ``llm``
+        # is the client of the agent's own profile, and follows a config reload (see the property).
         self._llm_pinned = False
         self._llm_pin: LLMClient | None = None
         self._llm_shown: LLMClient | None = None
@@ -198,22 +132,17 @@ class Agent(
                 logger.warning("LLM factory creation failed: %s", e)
                 self.llm = None
 
-        # Store profile information for status display
         self.llm_profile_info = None
 
-        # Which LLMs are blocked (rate limit, quota, refused key) is no state of
-        # this agent: the block belongs to the LLM, for every agent
-        # (llm/model_health.py). What stays here are the fallback clients a run
-        # walked to, by profile; a reload empties it, self._clients answers anew.
+        # The fallback clients a run walked to, by profile; a reload empties it. Which LLMs are blocked is not kept
+        # here: a block holds for every agent (llm/model_health.py).
         self._fallback_clients: Dict[str, LLMClient] = {}
         # The client answering each session's running step (fallback, escalation
         # or override included); cleared when the request ends.
         self._step_llms: Dict[str, LLMClient] = {}
 
-        # Extract profile info even if LLM is provided externally
         if self._llm_pinned and self.llm is not None and self.agent_config and system_config.llm_system:
             try:
-                # Build llm_kwargs from config for profile info extraction
                 llm_kwargs = {
                     "profile_name": self.agent_config.llm_profile,
                     "provider": getattr(self.llm, "provider", "external"),
@@ -223,33 +152,19 @@ class Agent(
             except Exception as e:
                 logger.debug(f"Could not extract profile info for external LLM: {e}")
 
-        # Context management now handled by hook plugins (context_engineer, context_summarizer)
-
-        # NOTE: the global cancellation manager is configured ONCE at process
-        # bootstrap (servers/bootstrap.py), not per agent — reconfiguring here
-        # replaced the manager and orphaned tokens of in-flight requests.
-
-        # Centralized internal tool-call counter (used to generate per-tool suffixes)
+        # The number in the ids of the tool calls' own requests
         self._internal_tool_counter = 0
         self._internal_tool_counter_lock = asyncio.Lock()
 
         # Session presence: request id -> the session it holds (_presence_step)
         self._presence_holds: dict[str, tuple] = {}
 
-        # Cache for list_tools() to avoid creating new ToolDef objects on every call
         self._list_tools_cache: list | None = None
 
-        # Per-session live conversation state (request-scoped). This agent is a
-        # process-wide singleton shared by concurrent requests for DIFFERENT
-        # sessions, so a single shared "current messages/tools" attribute is a
-        # cross-session race: request B overwrites it while a compaction tool
-        # for session A reads it, persisting B's conversation into A. Key the
-        # live state by session_id instead. Readers (context_engineer /
-        # context_summarizer compaction tools, token-estimating hooks) resolve
-        # by their own session_id. Bounded by eviction of the session written
-        # least recently (_touch_live_state); a session's entry goes once its
-        # last run and job have ended (_release_live_state), and a discarded
-        # session takes it along (_drop_live_state).
+        # The live messages and tools, by session: the agent serves many sessions at once, and with one shared
+        # attribute a compaction tool of session A would write the conversation of session B into A. Bounded: the
+        # session written least recently goes first (_touch_live_state); an entry goes with the session's last run
+        # and job (_release_live_state) or with the session (_drop_live_state).
         self._live_state_by_session: dict[str, dict[str, Any]] = {}
         self._live_state_max_sessions: int = 200
         # The schemas of the most recent request, for a session that is not tracked
@@ -258,10 +173,8 @@ class Agent(
         self._current_tools_schema: List[Dict[str, Any]] = []
         self._current_held_back_schemas: List[Dict[str, Any]] = []
 
-        # Initialize component managers for better code organization
-        # Create request manager first (owns _active_requests dict)
         self._request_manager = AgentRequestManager(self.name)
-        # Session tracker shares the same _active_requests dict for coordination
+        # Both work on one map of the active requests
         self._session_tracker = SessionTracker(self._request_manager._active_requests)
         self._session_tracker.on_discard = self._drop_live_state
         self._session_tracker.agent_name = self.name  # the parent_agent of the sessions its tool calls run on
@@ -269,13 +182,9 @@ class Agent(
         self._tool_session_openings: dict[str, list[Any]] = {}
         self._tool_integration_manager = ToolIntegrationManager(self.system_config, self.agent_config)
 
-        # Context management now handled by hook plugins via HookIntegrationManager
-
-        # Initialize hook integration manager
         from .components.hook_integration import HookIntegrationManager
         self._hook_manager = HookIntegrationManager(self)
 
-        # Note: StatusEventForwarder is now created per-request (not shared) to prevent race conditions
         self._tool_execution_manager = ToolExecutionManager(
             self.registry,
             self,
@@ -289,17 +198,15 @@ class Agent(
             if self.llm is not None:
                 self._wire_client(self.llm)
         else:
-            self.llm  # noqa: B018 - builds it
+            self.llm  # builds it
 
         self._derive_from_config()
 
     def _derive_from_config(self) -> None:
         """What the agent reads once from its config into objects of its own -- at start and after a reload.
 
-        Loop detection is stored for per-request detector creation: each request creates its own
-        ToolCallLoopDetector, so concurrent requests on this singleton do not contaminate each other.
-        Reasoning loop detection is stored the same way, but its detector is created per LLM CALL: its
-        state is the thinking of one call, and a retry has to start from an empty window.
+        Of the two loop detections only the settings: a run makes its own tool-call detector, an LLM call its own
+        for the thinking, so that nothing passes from one to another.
         """
         self.timeouts = self.agent_config.timeouts if self.agent_config else None
         reasoning_config = self.agent_config.reasoning_loop if self.agent_config else None
@@ -316,21 +223,18 @@ class Agent(
                 "exact_match_threshold": loop_config.exact_match_threshold,
                 "sequence_threshold": loop_config.sequence_threshold,
                 "block_after_threshold": loop_config.block_after_threshold,
-                "auto_unblock_after_steps": loop_config.auto_unblock_after_steps,
             }
         else:
-            # Disabled: the detector does nothing (no note, no block, no stuck signal)
             self._loop_detection_config = {"enabled": False}
             if loop_config and not loop_config.enabled:
                 logger.debug(f"[{self.name}] Loop detection disabled via config")
 
-        # The hook switches of this agent (hooks.enabled, per-hook overrides).
         self._hook_manager._hooks_config = getattr(self.agent_config, "hooks", None)
 
     @property
     def llm(self) -> LLMClient | None:
         """The client of the agent's own profile: pinned if one was injected or assigned, else the one
-        ``self._clients`` holds for the profile as the agent's config resolves it NOW. After a reload that
+        ``self._clients`` holds for the profile as the agent's config resolves it now. After a reload that
         changed the model, the first access builds the new client once; a run that started before keeps the
         one it took (``active_llm``, llm_loop/loop.py). None when the profile does not build."""
         if self._llm_pinned:
@@ -377,20 +281,13 @@ class Agent(
 
     def _llm_build_failed(self, profile: str, error: Exception) -> None:
         self._llm_error = error
-        # Missing API key is an expected situation in test/dev environments;
-        # avoid noisy warnings for that case. The provider factories raise
-        # "<VAR> is required when provider=<name>" -- since the registry split
-        # there are two openai-family variants, so match both.
+        # No API key is normal in a test or development setup: no warning.
         msg = str(error)
         if isinstance(error, ValueError) and msg in (
                 "OPENAI_API_KEY is required when provider=openai",
                 "OPENAI_API_KEY is required when provider=openai_httpx"):
             logger.debug("Agent '%s': LLM %s not initialized (no API key): %s", self.name, profile, msg)
         else:
-            # WITH the agent name. Without it these lines are indistinguishable:
-            # one model removed from llm.yaml produced 50 identical warnings
-            # (measured), and the agents kept running with llm=None until their
-            # first request.
             logger.warning("Agent '%s': LLM %s initialization failed: %s", self.name, profile, msg)
 
     #: The keys of an entry besides agent_config (which a reload takes whole) that a reload applies to a running
@@ -399,26 +296,19 @@ class Agent(
     RELOADED_ENTRY_KEYS = ("description", "metadata", "self_tool_descriptions")
 
     def reload_config(self, server_config: Any, system_config: Any = None) -> dict:
-        """Take over a fresh parse: the agent's whole config, the system config, its own entry.
+        """Take over a fresh config: the agent's whole agent_config, the system config and its own entry.
 
-        Called by the deliberate config-reload flow (POST /admin/reload-config, ``agent-cli reload``) with
-        the MERGED entry of this server and the freshly loaded system config. Until 2026-10-24 only seven
-        scalars (max_steps and the escalation knobs) were copied: llm_profile, llm_params, fallback_chain and
-        every model change in llm.yaml stayed at the start-up state, while a run switched to a profile
-        already resolved against the fresh config -- half a reload.
+        Called by the config reload (POST /admin/reload-config, ``agent-cli reload``) with the merged entry of this
+        server and the freshly loaded system config.
 
-        - Every field of the fresh agent_config is copied onto the agent's own object, in place: the tool
-          integration and discovery hold the same object. What the agent derived from it at start is
-          derived again (_derive_from_config); the LLM clients follow by themselves (``llm``).
-        - The new primary client is built HERE, before anything changes: a profile that does not build
-          raises, the reload reports it as this server's error, and the agent keeps running as it was --
-          unless it had no working client to keep, then it takes the rest of its config.
-        - A run in flight keeps its primary client; everything else it reads per step (fallback chain,
-          prompt, tool lists) it reads from the fresh config from its next step on.
-        - The role gate (``metadata.min_role``) is refreshed on THIS instance: the entries that read it from
-          the instance (every HTTP check, the SAM and the backstop in run_events, through ``Runtime.view``)
-          apply the new gate from the next run on. Not reached: the wake check and the start-up warning
-          (both read the process's config, not a reloaded one).
+        - The new primary client is built before anything changes: a profile that does not build raises, and the agent
+          keeps running as it was -- unless it had no working client to keep, then it takes the rest of its config.
+        - The fields of the fresh agent_config are copied onto the agent's own object, because the tool integration
+          and discovery hold the same one.
+        - A run in flight keeps its primary client, the list of tools its model sees and ``max_steps``. Its prompt and
+          fallback chain follow with the next step, and a tool call is judged by the new ``tools`` lists at once.
+        - The role gate (``metadata.min_role``) holds from the next run on. Not for the wake check, which reads the
+          config of the process.
 
         Returns the fields that changed ({} if none): scalars as {old, new}, anything bigger as
         {"changed": True}; ``llm`` ({old, new} as ``profile:provider/model``) when the agent's own client is
@@ -485,29 +375,17 @@ class Agent(
 
     @property
     def description(self) -> str:
-        """Get the agent description."""
-        # Try to get description from server_config
+        """The entry's description, else a line with the agent's name."""
         if hasattr(self, 'server_config') and self.server_config:
             desc = getattr(self.server_config, 'description', None)
             if desc:
                 return desc
         return f"Agent: {self.name}"
 
-    # ToolServer interface implementation
     async def call(self, tool: str, params: dict[str, Any]) -> Any:
+        """Run the task in *params* (``task``, ``query`` or ``prompt``) on a session of this agent's own below the
+        caller's, and answer with its result. An agent is one tool: *tool* is not looked at.
         """
-        ToolServer interface: Handle tool calls from other agents.
-
-        An agent is a tool that executes tasks. No special "actions" needed.
-
-        Args:
-            tool: The tool name (should be agent's name when called via MCP)
-            params: Parameters including task/query/prompt (required)
-
-        Returns:
-            The agent's execution result
-        """
-        # Extract task from parameters
         task = params.get("task") or params.get("query") or params.get("prompt")
         if not task:
             return {
@@ -515,34 +393,21 @@ class Agent(
                 "error": "Missing required parameter: 'task', 'query', or 'prompt'"
             }
 
-        # Extract session context from injected params (populated by ToolExecutionManager).
-        # The session only from the injected ``_session_id``, never a plain
-        # ``session_id``: no agent tool schema offers one, and tool execution strips
-        # a model's ``_*`` and request-id keys, not that one -- so the model could
-        # name ANY session this agent holds, another user's sub-session included,
-        # and the run would continue it with its history, its user and that
-        # session's approvals instead of its caller's. And not the caller's session
-        # itself: a sub-session of this agent's own below it (tool_session_id).
+        # Only the injected ``_session_id``: a plain ``session_id`` comes from the model, which could name another
+        # user's session and go on in it with that user's history and approvals.
         request_id = params.get("request_id") or params.get("_request_id")
         caller_session_id = params.get("_session_id")
         session_id = tool_session_id(caller_session_id, self.name) if caller_session_id else None
 
-        # A call that brings a ``_user_id`` but no request naming a user --
-        # dispatched without a request id: a plugin command (run_plugin_command)
-        # -- runs under an id of its own registered for that user, as
-        # MachineAgent.call does. Unregistered, the run stored "anonymous" as
-        # the session's user and ran its tools as anonymous, and the same user's
-        # next call in the session was refused as somebody else's. A dispatch
-        # that brings a request id and a user registered the request itself
-        # (inject_runtime_params); one that brings no user injects none.
+        # A call with a ``_user_id`` but no request that names a user (a plugin command) runs under an id registered
+        # for that user. Without it the run and its session would be nobody's, and the user's next call on the session
+        # would be refused as somebody else's.
         own_request_id = self._request_for_injected_user(request_id, params.get("_user_id"))
         if own_request_id:
             request_id = own_request_id
 
         try:
-            # The role gate and the session's user, asked here as well as in
-            # run_events: refused there, the run's error would come back inside a
-            # "success" answer -- the calling model should read a refusal as one.
+            # The role gate and the session's user, asked before the session is opened for the call.
             refusal = self._refusal_event(request_id, session_id)
             if refusal:
                 return {"status": "error", "agent": self.name, "task": task, "error": refusal["message"],
@@ -551,31 +416,12 @@ class Agent(
             if opening_refusal:
                 return {"status": "error", "agent": self.name, "task": task, **opening_refusal}
 
-            # Execute the task using this agent
             logger.info("Agent %s executing task: %s", self.name, task[:100])
-            from .result_utils import collect_final_result, extract_summary
-            result = await collect_final_result(
-                self, 
-                str(task),
-                request_id=request_id,
-                session_id=session_id
-            )
-            if result.get("refused"):
-                # Refused at its start -- another call of the same caller session has the session (its lock):
-                # the calling model reads a refusal as one, not a "success" with the error inside.
-                errors = result.get("errors") or []
-                return {"status": "error", "agent": self.name, "task": task,
-                        "error": errors[-1] if errors else "the run was refused before it started",
-                        "error_type": result["refused"]}
-
-            # Wrap result with agent metadata
-            return {
-                "status": "success",
-                "agent": self.name,
-                "task": task,
-                "result": result,
-                "summary": extract_summary(result)
-            }
+            outcome = await collect_outcome(self, str(task), request_id=request_id, session_id=session_id)
+            # A run without an answer is no success: the calling model would build on work that was never done.
+            ending = outcome.failure() or {
+                "status": "success", "result": outcome.as_result(str(task)), "summary": outcome.answer}
+            return {**ending, "agent": self.name, "task": task}
 
         except Exception as e:
             logger.error("Agent %s failed to execute task: %s", self.name, e)
@@ -587,8 +433,6 @@ class Agent(
             }
         finally:
             if own_request_id:
-                # What this call registered goes with it, as the API lets go of
-                # its request tree when the request ends.
                 from ...core.request_context import release_request_user_tree
                 release_request_user_tree(own_request_id)
 
@@ -613,24 +457,12 @@ class Agent(
         return own
 
     def get_schema(self) -> dict[str, Any]:
-        """
-        ToolServer interface: Return the OpenAI function schema for this agent.
-
-        Returns:
-            OpenAI function schema dict
-        """
-        # Try to get description from: server_config.description -> fallback to agent name
-        description = None
-        if hasattr(self, 'server_config') and self.server_config:
-            description = getattr(self.server_config, 'description', None)
-        if not description:
-            description = getattr(self, '_agent_description', f"Agent: {self.name}")
-
+        """The function schema of the agent as a tool."""
         return {
             "type": "function",
             "function": {
                 "name": self.name,
-                "description": description,
+                "description": self.description,
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -645,51 +477,14 @@ class Agent(
         }
 
     async def list_tools(self) -> List:
-        """Return tools this agent OFFERS to other agents (ToolServer interface).
-
-        EXTERNAL INTERFACE - What this agent exposes as callable tools.
-        When other agents query available tools, they get this agent's schema.
-
-        Contrast with list_usable_tools() which returns tools this agent CAN USE.
-
-        Returns:
-            List[ToolDef] - Single ToolDef representing this agent
-        """
-        # Return cached tools to avoid creating new objects on every call
-        if self._list_tools_cache is not None:
-            return self._list_tools_cache
-
-        from agent_system.tools.base import ToolDef
-
-        # Get the agent's schema (what it offers as a callable tool)
-        schema = self.get_schema()
-        func = schema.get("function", {})
-
-        # Convert to ToolDef format
-        tool = ToolDef(
-            name=func.get("name", self.name),
-            description=func.get("description", f"Agent: {self.name}"),
-            input_schema=func.get("parameters", {})
-        )
-
-        self._list_tools_cache = [tool]
+        """What this agent offers to others: one tool, itself. What it may call is ``list_usable_tools()``."""
+        if self._list_tools_cache is None:
+            self._list_tools_cache = tool_defs_from_openai([self.get_schema()])
         return self._list_tools_cache
 
     async def call_tool(self, tool_name: str, params: Dict[str, Any]) -> Any:
-        """Call a tool by name with parameters.
-        
-        This is a convenience method that allows calling tools directly
-        without going through the full agent run loop. Useful for:
-        - Precondition checks (task_switch plugin)
-        - Direct tool invocations from sub-agents
-        - Testing individual tools
-        
-        Args:
-            tool_name: The full tool name (e.g., "sub_agent_manager_manage_sub_agent")
-            params: Parameters to pass to the tool
-            
-        Returns:
-            The tool's result; a call the run's tool bindings refuse answers with the refusal, not run
+        """Call a tool by its full name, outside the run loop. For code: ``tools.allowed`` is not asked. A call the
+        run's tool bindings refuse answers with the refusal and is not run.
         """
         from .components.tool_execution import ToolDispatchError
 

@@ -53,9 +53,11 @@ plugins:
   deleted one is forgotten; the next call starts it afresh. A custom
   `execute_task` takes it from
   `session_id, refusal = await self.tool_session(params)` and answers a refusal
-  with `{"status": "error", **refusal}` (and a `collect_final_result` whose
-  `refused` is set with that error_type) -- passing `params["_session_id"]` to the
-  run writes the agent's transcript into the caller's session file.
+  with `{"status": "error", **refusal}` -- passing `params["_session_id"]` to the
+  run writes the agent's transcript into the caller's session file. The run itself:
+  `outcome = await collect_outcome(self, task, session_id=session_id, request_id=...)`,
+  then `outcome.failure() or {"status": "success", "result": outcome.answer}`
+  (`servers/agent/result_utils.py`) -- a failed or cancelled run is no success.
 - `min_role` gates who may run the agent on every path -- HTTP (answered like an
   unknown agent, except `/run`/`/events` for the default agent with no name and
   `POST /api/sessions`: 403), SAM (`error_type: "agent_role_gate"`), agent as a tool, stategraph, wakes,

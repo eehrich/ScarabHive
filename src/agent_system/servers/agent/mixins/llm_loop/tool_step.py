@@ -1,7 +1,7 @@
 """A step whose answer calls tools: loop detection, the tools, and the history after them.
 
 The calls are checked against the run's tool-call loop detector first (an intervention note, an
-escalation window, calls blocked); the rest run through the tool execution manager, their events
+escalation window, identical calls answered instead of run); the rest run through the tool execution manager, their events
 streamed as they come. A step whose calls all failed counts towards the stuck escalation. The
 results then join the history -- or a tool replaced the history (set_compacted_messages) and it is
 rebuilt around them -- and the turn is saved. On the final call the tools run once and the run ends
@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING
 
 from .....llm.message_roles import DEVELOPER
 from .....llm.models import ChatMessage
-from .....utils.json_utils import history_safe_tool_calls
+from .....utils.reasoning_artifacts import invalidate_reasoning_artifacts
+from ...components.tool_call_contract import blocked_answer
 from ...components.tool_execution import tool_message_never_ran
 from .state import LoopState, StepEnd, StepState
 
@@ -46,7 +47,9 @@ class ToolStepMixin:
         if st.ended():
             return
 
-        await run.status_worker.progress(f"Executing Tools ({len(st.tool_calls)} total)", meta={"step": st.step + 1})
+        # Signal tool execution start
+        if st.tool_calls:
+            await run.status_worker.progress(f"Executing Tools ({len(st.tool_calls)} total)", meta={"step": st.step + 1})
 
         self._set_live_messages(run.session_id, run.messages.copy())
 
@@ -57,6 +60,10 @@ class ToolStepMixin:
         # What the status queries were answered: a repeat of one counts towards a loop only with the same answer.
         run.loop_detector.record_results(st.tool_messages,
                                          functools.partial(self._status_query_ignores, run.tool_name_mapping))
+
+        # Not before: a status query's record would take its refusal for the query's new answer.
+        for position, answer in st.dropped_calls.items():
+            st.tool_messages.insert(position, answer)
 
         await self._count_all_error_step(run, st)
 
@@ -73,7 +80,7 @@ class ToolStepMixin:
         for status_event in run.pending_status_events():
             yield status_event
 
-        if st.final_call:
+        if st.final_call and st.tool_calls:
             async with contextlib.aclosing(self._end_after_final_tools(run, st)) as events:
                 async for event in events:
                     yield event
@@ -95,12 +102,12 @@ class ToolStepMixin:
             return None
 
     async def _police_tool_loop(self: Agent, run: LoopState, st: StepState):
-        """Check the calls for repeated patterns that say the agent is stuck: an intervention note,
-        an escalation window, and the calls of a blocked tool dropped. Ends the step when none is
-        left to run."""
+        """Check the calls for repeated patterns that say the agent is stuck: an intervention note, an
+        escalation window, and calls that are answered instead of run. Ends the step when the final call
+        is left with nothing but its text."""
         assistant_msg = st.assistant_msg
         assert assistant_msg is not None
-        content = st.content
+        # Check for repeated tool call patterns that indicate the agent is stuck
         loop_result = run.loop_detector.record_batch_and_check(st.tool_calls, st.step)
 
         st.pending_intervention_msg = None
@@ -126,51 +133,23 @@ class ToolStepMixin:
 
             await self._open_escalation(run, st, f"tool-call loop ({loop_result.tool_name})")
 
-            # If tool should be blocked, filter it out
-            if loop_result.should_block_tool:
-                blocked_tools = loop_result.blocked_tools
-                original_count = len(st.tool_calls)
-                st.tool_calls = [
-                    tc for tc in st.tool_calls
-                    if tc.get("function", {}).get("name") not in blocked_tools
-                ]
-                tool_calls = st.tool_calls
-                if len(tool_calls) < original_count:
-                    logger.warning(
-                        f"[{self.name}] Blocked {original_count - len(tool_calls)} tool calls "
-                        f"due to loop detection. Blocked tools: {blocked_tools}"
-                    )
-                    if st.final_call:
-                        # A blocked call gets no result. After a step the
-                        # next call's message_validator drops it from the
-                        # history; after the final call no call follows,
-                        # and the session would keep it unanswered.
-                        assistant_msg.tool_calls = (
-                            history_safe_tool_calls(tool_calls) if tool_calls else None)
-                        messages, context = run.messages, run.context
-                        if (not tool_calls and not (content and content.strip())
-                                and messages[-1] is assistant_msg):
-                            messages.pop()
-                            if (context.messages is not messages and context.messages
-                                    and context.messages[-1] is assistant_msg):
-                                context.messages.pop()
-                    # If all tools were blocked, continue to next iteration
-                    # The intervention message will prompt the LLM to try something else
-                    if not tool_calls:
-                        # No tool results will follow, so inject now to keep the loop warning.
-                        # Not after the final call, like the empty-response nudge.
-                        if not st.final_call:
-                            run.messages.append(st.pending_intervention_msg)
-                            run.context.messages = run.messages
-                        elif content and content.strip():
-                            # What is left is a text answer on the final
-                            # call: delivered like the no-tool answer below.
-                            # No step is left to ask for a correction in.
-                            async with contextlib.aclosing(self._deliver_text_answer(run, st, log_unavailable=False)) as events:
-                                async for event in events:
-                                    yield event
-                            return
-                        st.end = StepEnd.NEXT_STEP
+        if loop_result.dropped:
+            logger.warning(f"[{self.name}] {len(loop_result.dropped)} of {len(st.tool_calls)} tool calls of step "
+                           f"{st.step} not run: identical calls")
+            for position, reason in loop_result.dropped.items():
+                call = st.tool_calls[position]
+                name = (call.get("function") or {}).get("name") or "unknown"
+                st.dropped_calls[position], event = blocked_answer(
+                    call, run.tool_name_mapping.get(name, name), name, reason)
+                yield event
+            st.tool_calls = [call for position, call in enumerate(st.tool_calls) if position not in st.dropped_calls]
+            if st.final_call and not st.tool_calls and (st.content or "").strip():
+                # Nothing runs and no step follows: what is left of the message is a text answer.
+                assistant_msg.tool_calls = None
+                invalidate_reasoning_artifacts(run.messages, start=run.messages.index(assistant_msg))
+                async with contextlib.aclosing(self._deliver_text_answer(run, st, log_unavailable=False)) as events:
+                    async for event in events:
+                        yield event
 
     async def _open_escalation(self: Agent, run: LoopState, st: StepState, reason: str) -> None:
         """A sign that the run is stuck: its next few steps run on the advanced model, budget permitting. Not after
@@ -186,6 +165,8 @@ class ToolStepMixin:
         """Run the step's tool calls, their events streamed as they come; the tool messages
         land on the step."""
         st.tool_messages = []
+        if not st.tool_calls:
+            return
 
         user_id = self.tool_user(run.request_id, run.session_id)
 
@@ -259,7 +240,7 @@ class ToolStepMixin:
         # delivery its whole run was for. No call follows to read the results, and the run says so.
         ran = ", ".join(
             f"{m.name} ({'error' if self._tool_message_is_error(m) else 'ok'})"
-            for m in st.tool_messages) or "none"
+            for m in st.tool_messages if not tool_message_never_ran(m)) or "none"
         logger.warning(
             f"[{self.name}] Agent returned tool calls after max_steps limit and they "
             f"ran without a further LLM call: {ran}. Increase max_steps or simplify the task."

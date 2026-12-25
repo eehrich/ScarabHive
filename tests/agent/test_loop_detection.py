@@ -4,12 +4,18 @@ Verifies that the ToolCallLoopDetector correctly identifies:
 1. Repeated identical tool calls
 2. Repeated sequences of tool calls
 3. Generates appropriate intervention messages
-4. Blocks tools after threshold is reached
+4. Drops a call repeated past the threshold, and answers it
 5. Per-request isolation (no cross-contamination between requests)
 """
 
-import pytest
+import json
 
+import pytest
+from pydantic import ValidationError
+
+from agent_system.config.models import AgentConfig
+from agent_system.config.models.agent import LoopDetectionConfig
+from agent_system.servers.agent.components.tool_call_contract import tool_message_never_ran
 from agent_system.servers.agent.loop_detection import (
     ToolCallLoopDetector,
     ToolCallRecord,
@@ -145,60 +151,47 @@ class TestToolCallLoopDetector:
         assert "failing_tool" in result.intervention
         assert "2" in result.intervention  # Count mentioned
     
-    def test_tool_blocking_after_threshold(self):
-        """Test that tools get blocked after exceeding block threshold."""
-        detector = ToolCallLoopDetector(
-            exact_match_threshold=2,
-            block_after_threshold=3
-        )
-        
-        call = {"function": {"name": "problematic_tool", "arguments": '{"a": 1}'}}
-        
-        # Call 3 times to reach block threshold
-        detector.record_and_check(call, step=0)
-        detector.record_and_check(call, step=1)
-        result = detector.record_and_check(call, step=2)
-        
-        assert result.should_block_tool
-        assert "problematic_tool" in result.blocked_tools
-    
-    def test_auto_unblock_after_steps(self):
-        """Test that blocked tools get unblocked after N steps."""
-        detector = ToolCallLoopDetector(
-            exact_match_threshold=2,
-            block_after_threshold=2,
-            auto_unblock_after_steps=2
-        )
-        
-        call = {"function": {"name": "tool_a", "arguments": '{"x": 1}'}}
-        
-        # Get tool blocked at step 1
-        detector.record_and_check(call, step=0)
-        result = detector.record_and_check(call, step=1)
-        assert "tool_a" in result.blocked_tools
-        
-        # After 2 more steps, should be unblocked
-        other_call = {"function": {"name": "tool_b", "arguments": '{"y": 2}'}}
-        detector.record_and_check(other_call, step=2)
-        detector.record_and_check(other_call, step=3)
-        
-        # Check blocked tools at step 4 (3 steps after block at step 1)
-        result = detector.record_and_check(other_call, step=4)
-        assert "tool_a" not in result.blocked_tools
-    
-    def test_batch_check_consecutive_in_batch(self):
-        """Test that identical consecutive calls within batches are detected."""
-        detector = ToolCallLoopDetector(exact_match_threshold=2)
-        
-        # Batch where same tool is called consecutively
-        batch = [
-            {"function": {"name": "tool_a", "arguments": '{"x": 1}'}},
-            {"function": {"name": "tool_a", "arguments": '{"x": 1}'}},
-        ]
-        result = detector.record_batch_and_check(batch, step=0)
-        assert result.is_loop
-        assert result.tool_name == "tool_a"
-    
+    def test_a_call_repeated_past_the_threshold_is_dropped_and_no_other(self):
+        """The same tool with other arguments is another call: it was dropped along with the repeated one."""
+        detector = ToolCallLoopDetector(exact_match_threshold=2, block_after_threshold=3)
+        same = {"function": {"name": "read", "arguments": '{"a": 1}'}}
+        other = {"function": {"name": "read", "arguments": '{"a": 2}'}}
+
+        results = [detector.record_batch_and_check([same], step=step) for step in range(2)]
+        results.append(detector.record_batch_and_check([other, same, same], step=2))
+        assert [list(r.dropped) for r in results] == [[], [], []], "another call came in between"
+        results = [detector.record_batch_and_check(calls, step=3 + step)
+                   for step, calls in enumerate([[same], [same, other], [other]])]
+        assert [list(r.dropped) for r in results] == [[], [0], []]
+        assert "3 times in a row" in results[1].dropped[0]
+
+    def test_identical_calls_of_one_answer_are_one_question(self):
+        """The model has seen no result yet, so it cannot be stuck: five variants of an image are asked for this way."""
+        detector = ToolCallLoopDetector(exact_match_threshold=2, sequence_threshold=2, block_after_threshold=5)
+        a, b, c = ({"function": {"name": name, "arguments": '{"x": 1}'}} for name in ("tool_a", "tool_b", "tool_c"))
+
+        assert not detector.record_batch_and_check([c, c, c, c, c], step=0).is_loop
+        assert not detector.record_batch_and_check([a, b, a, b, a, b], step=1).is_loop
+        again = [detector.record_batch_and_check([b, b], step=step) for step in (2, 3)]
+        assert [r.repetition_count for r in again] == [2, 3], again
+
+    def test_one_answer_runs_an_identical_call_so_many_times_and_not_more(self):
+        detector = ToolCallLoopDetector(block_after_threshold=5)
+        a = {"function": {"name": "tool_a", "arguments": '{"x": 1}'}}
+        b = {"function": {"name": "tool_a", "arguments": '{"x": 2}'}}
+
+        result = detector.record_batch_and_check([a, a, a, b, a, a, a, a, b], step=0)
+        assert not result.is_loop
+        assert list(result.dropped) == [6, 7]
+        assert "more than 5 times" in result.dropped[6]
+
+    def test_the_same_call_below_its_own_threshold_is_no_sequence(self):
+        """Four of them are also a pair, twice: `exact_match_threshold: 5` said nothing against that."""
+        detector = ToolCallLoopDetector(exact_match_threshold=5, sequence_threshold=2, block_after_threshold=9)
+        call = {"function": {"name": "read", "arguments": '{"x": 1}'}}
+        results = [detector.record_and_check(call, step=step) for step in range(5)]
+        assert [r.loop_type for r in results] == ["", "", "", "", "exact"]
+
     def test_batch_check_non_consecutive_across_batches(self):
         """Test that same tool in different batches with other tools in between does NOT trigger."""
         detector = ToolCallLoopDetector(exact_match_threshold=2)
@@ -243,23 +236,6 @@ class TestToolCallLoopDetector:
         # The last call of the repeated sequence should detect the loop
         assert result.is_loop
         assert result.loop_type == "sequence"
-    
-    def test_reset(self):
-        """Test that reset clears all state."""
-        detector = ToolCallLoopDetector(exact_match_threshold=2)
-        
-        call = {"function": {"name": "tool", "arguments": '{}'}}
-        
-        # Build up state
-        detector.record_and_check(call, step=0)
-        detector.record_and_check(call, step=1)
-        
-        # Reset
-        detector.reset()
-        
-        # Should start fresh - no loop on first two calls again
-        result1 = detector.record_and_check(call, step=2)
-        assert not result1.is_loop
 
 
 class TestLoopDetectorConstruction:
@@ -277,20 +253,18 @@ class TestLoopDetectorConstruction:
     def test_custom_config(self):
         """Detector from a config dict (production pattern: **config)."""
         config = {
-            "history_size": 10,
+            "history_size": 30,
             "exact_match_threshold": 5,
             "sequence_threshold": 3,
             "block_after_threshold": 8,
-            "auto_unblock_after_steps": 5
         }
 
         detector = ToolCallLoopDetector(**config)
 
         assert detector.exact_match_threshold == 5
         assert detector.sequence_threshold == 3
-        assert detector.history_size == 10
+        assert detector.history_size == 30
         assert detector.block_after_threshold == 8
-        assert detector.auto_unblock_after_steps == 5
 
     def test_disabled_detects_nothing(self):
         """enabled=False (loop_detection.enabled: false) switches every
@@ -302,13 +276,13 @@ class TestLoopDetectorConstruction:
         results = [detector.record_and_check(c, step=i)
                    for i, c in enumerate([a, b, a, b, a, b])]
         results += [detector.record_and_check(a, step=6 + i) for i in range(8)]
-        results.append(detector.record_batch_and_check([a, b, a, b], step=14))
+        results.append(detector.record_batch_and_check([a, b, a, b, *[a] * 9], step=14))
 
         for result in results:
             assert not result.is_loop
             assert not result.intervention
-            assert not result.should_block_tool
-            assert not result.blocked_tools
+            assert not result.drop_call
+            assert not result.dropped
 
 
 class TestInterventionMessages:
@@ -419,17 +393,13 @@ class TestPerRequestIsolation:
 
         # Drive detector A past the block threshold
         for step in range(5):
-            det_a.record_and_check(call, step=step)
-        assert "write_file" in det_a.get_blocked_tools(), (
-            "Detector A should have blocked write_file"
-        )
+            result_a = det_a.record_and_check(call, step=step)
+        assert result_a.drop_call, "Detector A should drop the call"
 
         # Detector B has only one call — no blocking
         result_b = det_b.record_and_check(call, step=0)
         assert not result_b.intervention
-        assert det_b.get_blocked_tools() == set(), (
-            "Independent detector B must have no blocked tools"
-        )
+        assert not result_b.drop_call
 
     def test_construction_produces_independent_instances(self):
         """Two detectors constructed from the same config dict share no
@@ -463,7 +433,7 @@ class TestRepeatsWithAnswers:
         detector = ToolCallLoopDetector(exact_match_threshold=3, block_after_threshold=5)
         results = [self._poll(detector, step, f"running {step}s") for step in range(6)]
         assert not any(r.is_loop for r in results), [r.intervention for r in results]
-        assert detector.get_blocked_tools() == set()
+        assert not any(r.drop_call for r in results)
 
     def test_a_query_answered_the_same_each_time_is_a_loop(self):
         detector = ToolCallLoopDetector(exact_match_threshold=3)
@@ -563,7 +533,7 @@ async def test_the_agent_loop_hands_the_answers_to_the_detector(caplog, monkeypa
     async def schemas(self, usable_tools, **kwargs):
         entry = {"type": "function", "function": {"name": tool, "description": "x",
                                                   "parameters": {"type": "object", "properties": {}}}}
-        return [entry], {tool: "statusy"}, [tool], [tool]
+        return [entry], {tool: "statusy"}, [tool]
     monkeypatch.setattr(ToolSchemaBuilder, "build_schemas", schemas)
 
     llm = final_call._LLM(same_args=True, text_on_final="done")
@@ -573,7 +543,7 @@ async def test_the_agent_loop_hands_the_answers_to_the_detector(caplog, monkeypa
     agent._get_server_from_any_registry = lambda name: server if name == "statusy" else None
     agent.agent_config.max_steps = 5
     agent._loop_detection_config = {"history_size": 20, "exact_match_threshold": 3, "sequence_threshold": 2,
-                                    "block_after_threshold": 5, "auto_unblock_after_steps": 3}
+                                    "block_after_threshold": 5}
     agent.llm = llm
     llm.agent = agent
     count = itertools.count()
@@ -602,4 +572,138 @@ def test_a_tool_that_is_no_status_query_loops_whatever_its_answer_carries():
                                   "content": '{"exit_code": 1, "execution_time": %f}' % (1.5 + step)}],
                                 lambda name: frozenset() if name == "get_run" else None)
     assert [r.is_loop for r in results] == [False, False, True, True, True]
-    assert results[-1].should_block_tool
+    assert results[-1].drop_call
+
+
+class TestSettings:
+    @pytest.mark.parametrize("setting", [
+        {"exact_match_threshold": 0, "block_after_threshold": 0}, {"exact_match_threshold": 1},
+        {"sequence_threshold": 1}, {"block_after_threshold": 1}, {"history_size": -1}, {"exact_match_treshold": 5},
+    ])
+    def test_a_value_that_stops_every_call_is_refused(self, setting):
+        """0 stopped the first call of every tool, a negative history failed every run at its start."""
+        with pytest.raises(ValidationError):
+            AgentConfig(loop_detection=setting)
+
+    def test_the_smallest_values_are_allowed(self):
+        settings = LoopDetectionConfig(history_size=4, exact_match_threshold=2, sequence_threshold=2,
+                                       block_after_threshold=2)
+        assert settings.enabled
+
+    @pytest.mark.parametrize("setting, calls, found", [
+        ({"exact_match_threshold": 25, "block_after_threshold": 30}, "a" * 25, "exact"),
+        ({"exact_match_threshold": 25}, "a" * 25, "dropped"),
+        ({"block_after_threshold": 25}, "a" * 25, "dropped"),
+        ({"exact_match_threshold": 9999}, "a" * 30, ""),  # as good as switched off
+        ({"history_size": 4}, "abcdabcd", "sequence"),
+        ({"history_size": 6, "sequence_threshold": 6}, "abcd" * 6, "sequence"),
+    ])
+    def test_a_history_too_short_for_the_thresholds_is_made_long_enough(self, setting, calls, found):
+        """Such a config is no reason to stop the whole process: an agent may set one of the numbers and inherit the
+        others."""
+        import test_agent_max_steps_final_call as final_call
+
+        agent = final_call._real_agent()
+        agent.agent_config = AgentConfig(loop_detection=setting)
+        agent._derive_from_config()
+        detector = agent._create_loop_detector()
+        *_, last = [detector.record_batch_and_check(
+            [{"id": "1", "function": {"name": "search", "arguments": json.dumps({"q": call})}}], step)
+            for step, call in enumerate(calls)]
+        assert ("dropped" if last.dropped else last.loop_type) == found
+
+    def test_an_error_streak_needs_a_step(self):
+        with pytest.raises(ValidationError):
+            AgentConfig(escalate_error_streak=0)
+
+    def test_a_config_that_still_unblocks_after_steps_loads_and_is_told(self, caplog, monkeypatch):
+        monkeypatch.setattr("agent_system.config.models.retired._named", set())
+        with caplog.at_level("WARNING"):
+            settings = AgentConfig(loop_detection={"auto_unblock_after_steps": 3, "exact_match_threshold": 4})
+            AgentConfig(loop_detection={"auto_unblock_after_steps": 3})
+        assert settings.loop_detection.exact_match_threshold == 4
+        assert caplog.text.count("auto_unblock_after_steps") == 1, caplog.text
+
+
+class _Asks:
+    """A model that makes the given calls (their arguments), one list per answer, then says "done"."""
+
+    model = "test/model"
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.seen = []
+        self.agent = None
+
+    def supports_streaming(self):
+        return True
+
+    async def chat_tools_streaming(self, messages, tools, cancellation_token=None, status_scope=None):
+        self.seen.append(list(messages))
+        if not self.answers:
+            yield {"type": "final", "assistant": {"role": "assistant", "content": "done"}}
+            return
+        yield {"type": "final", "assistant": {"role": "assistant", "content": None, "tool_calls": [
+            {"id": f"{len(self.seen)}.{n}", "type": "function",
+             "function": {"name": "missing_tool", "arguments": json.dumps({"a": argument})}}
+            for n, argument in enumerate(self.answers.pop(0))]}}
+
+
+async def _answers(*calls_per_answer) -> tuple[list[tuple[str, bool]], _Asks]:
+    """The run's tool messages in their order -- (call id, whether the call was dropped) -- and its model."""
+    import test_agent_max_steps_final_call as final_call
+
+    llm = _Asks(*calls_per_answer)
+    _, _, stored = await final_call._run(llm, max_steps=len(calls_per_answer) + 1, session="repeated_calls")
+    for request in [*llm.seen, stored]:
+        assert not final_call._orphans(request), "a call without an answer went into the history"
+    return [(m.tool_call_id, tool_message_never_ran(m)) for m in stored if m.role == "tool"], llm
+
+
+async def test_the_identical_calls_of_one_answer_run():
+    answers, llm = await _answers("aaaaa")
+    assert answers == [(f"1.{n}", False) for n in range(5)]
+    assert "agent.loop_intervention" not in [m.injected_by for m in llm.seen[1]]
+
+
+async def test_a_repeated_call_is_answered_instead_of_run_and_other_arguments_run():
+    answers, llm = await _answers("a", "a", "a", "a", "ba", "a", "b", "a")
+    dropped = [call for call, never_ran in answers if never_ran]
+    assert dropped == [], "fixture: b came in between, the count starts again"
+    answers, llm = await _answers("a", "a", "a", "a", "a", "ab", "b", "a")
+    assert [call for call, never_ran in answers if never_ran] == ["5.0", "6.0"], answers
+    assert [call for call, _ in answers][4:7] == ["5.0", "6.0", "6.1"], "not in the order of the calls"
+    refusal = next(m for m in llm.seen[5] if m.role == "tool" and m.tool_call_id == "5.0")
+    assert "5 times in a row" in refusal.content, refusal.content
+
+
+async def test_a_runaway_answer_runs_its_first_calls_only():
+    answers, _ = await _answers("aaaabaaaa")
+    assert answers == [(f"1.{n}", n > 5) for n in range(9)]
+
+
+async def test_a_call_that_is_not_run_leaves_its_event():
+    """The chat shows a call by its events: without one it would wait for a result for good."""
+    import test_agent_max_steps_final_call as final_call
+
+    events, _, _ = await final_call._run(_Asks("aaaaaaa", "a"), max_steps=3, session="dropped_calls_events")
+    refused = [event for event in events if event.get("type") == "tool_error" and event.get("blocked")]
+    assert [(event["tool"], event["error"][:7]) for event in refused] == [("missing_tool", "Not run")] * 2, events
+
+
+async def test_the_end_of_a_run_names_the_calls_of_the_last_answer_that_ran():
+    import test_agent_max_steps_final_call as final_call
+
+    events, _, _ = await final_call._run(_Asks("b", "aaaaaaa"), max_steps=1, session="dropped_calls_end")
+    [error] = [event["message"] for event in events if event.get("type") == "error"]
+    assert error.count("missing_tool") == 5, error
+
+
+async def test_a_query_refused_as_a_repeat_stays_refused(monkeypatch):
+    """The refusal is no answer of the query: taken for one, the query looked changed and ran again."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("agent_system.servers.agent.server.Agent._resolve_flat_tool_name",
+                        lambda self, name: (SimpleNamespace(status_query_tools={"missing_tool": frozenset()}), name))
+    answers, _ = await _answers(*"aaaaaaa")
+    assert [never_ran for _, never_ran in answers] == [False] * 4 + [True] * 3, answers

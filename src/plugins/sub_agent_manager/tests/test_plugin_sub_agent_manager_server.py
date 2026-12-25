@@ -1647,7 +1647,8 @@ class SlowAgent:
     for a request that is not running (any more) -- the real one also answers True while a child request of it
     runs, which these tests never have."""
 
-    def __init__(self, answer="done"):
+    def __init__(self, answer="done", fails=None):
+        self.fails = fails  # a run ends with this error instead of the answer
         self.agent_config = Mock(default_llm_profile="normal")
         self._session_tracker = Mock(wraps=SessionTracker())  # the real locks, calls recorded
         self.answer = answer
@@ -1678,7 +1679,7 @@ class SlowAgent:
             if cancelled.is_set():
                 yield {"type": "cancelled", "reason": "Request was cancelled"}
                 return
-            yield {"type": "final", "summary": self.answer}
+            yield {"type": "error", "message": self.fails} if self.fails else {"type": "final", "summary": self.answer}
             del self.live[request_id]  # the real loop finalizes its request before it says "end"
             yield {"type": "end"}
         finally:
@@ -2445,12 +2446,13 @@ class TestTheCallerIsWokenWhenItsJobIsDone:
         assert rings == ["parent1"], "rung again for it"
 
     @pytest.mark.asyncio
-    async def test_a_run_that_answered_an_error_stores_what_went_wrong(self, server, monkeypatch):
+    async def test_a_run_that_failed_stores_what_went_wrong(self, server, monkeypatch):
         """A reader of the stored state -- a caller woken into a process of its own -- was told
         "Sub-agent failed" about a run that had said what went wrong."""
         self.presence(monkeypatch)
-        answer = "Error: the provider refused -- " + "details " * 1000  # an answer that only starts so
-        agent = SlowAgent(answer=answer)
+        reason = "the provider refused -- " + "details " * 1000
+        answer = f"Error: {reason}"
+        agent = SlowAgent(fails=reason)
         TestCancelReachesABlockingRun.wire(server, agent)
         await self.start(server)
         await self.run_to_end(server, agent)
@@ -3767,7 +3769,6 @@ class TestWhatEveryRunSetsUpAndReports:
             asked.update(kwargs)
             yield {"type": "thinking_delta"}
             yield {"type": "tool_call", "action": "file_ops_read"}
-            yield {"type": "mcp_call", "action": "legacy_name"}  # until every deployed side is new
             yield {"type": "status", "phase": "progress", "message": "reading"}
             yield {"type": "final", "summary": "done"}
             yield {"type": "end"}
@@ -3784,12 +3785,9 @@ class TestWhatEveryRunSetsUpAndReports:
         # WHICH sub-agent, under WHICH parent -- swapped, the activity is written where nobody
         # looks, and `list` reads an empty one and cannot tell a working run from a crashed one.
         said = [call.args[2] for call in manager.update_sub_agent_activity.call_args_list]
-        for tool in ("file_ops_read", "legacy_name"):
-            assert any(tool in (s or "") for s in said), tool
-            manager.update_sub_agent_activity.assert_any_call(
-                "parent1", "sub_1", f"🔧 Running tool: {tool}")
+        manager.update_sub_agent_activity.assert_any_call("parent1", "sub_1", "🔧 Running tool: file_ops_read")
         assert any("reading" in (s or "") for s in said), "a status event is activity too"
-        assert len([s for s in said if s]) >= 4, said
+        assert len([s for s in said if s]) >= 3, said
         assert said[-1] is None, "and it is cleared when the run is over"
 
     @pytest.mark.asyncio

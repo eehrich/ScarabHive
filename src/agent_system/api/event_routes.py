@@ -339,15 +339,16 @@ async def _handle_events(
             # the same id (a duplicate) never touches a live run's mark.
             set_run_attended(request_id, asks_a_person(attended, current_user, ctx.live_config().auth.enabled))
             try:
-                async for ev in selected_agent.run_events(
+                async with aclosing(selected_agent.run_events(
                     task, request_id, actual_session_id,
                     llm_override=llm_override, llm_profile_info_override=llm_profile_info,
                     llm_tiers=run_tiers(llm_choice),
-                ):
-                    # Here, not where the stream is read: the run waits at this
-                    # event until it is passed on, so no save of it comes first.
-                    carry_title(selected_agent, ev, session_title)
-                    yield ev
+                )) as events:
+                    async for ev in events:
+                        # Here, not where the stream is read: the run waits at this
+                        # event until it is passed on, so no save of it comes first.
+                        carry_title(selected_agent, ev, session_title)
+                        yield ev
             finally:
                 release_run_attended(request_id)
 

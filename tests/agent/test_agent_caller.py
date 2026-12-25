@@ -4,10 +4,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+from pydantic.errors import PydanticSchemaGenerationError
 
 from agent_system.core.agent_caller import AgentCaller, parse_json_object, parse_json_value
 from agent_system.core.cancellation import CancellationToken
@@ -468,6 +470,225 @@ def test_a_schema_call_hands_the_sam_exactly_what_it_always_did() -> None:
     ])
     asyncio.run(caller(agent).call("judge", "task", schema=Verdict))
     (_, create), (_, follow) = agent.calls
-    runtime = {"_session_id", "_user_id", "_request_id", "_agent"}
+    runtime = {"_session_id", "_user_id", "_request_id", "_agent", "_pauses"}
     assert set(create) == {"operation", "agent_type", "task", "blocking"} | runtime
     assert set(follow) == {"operation", "instance_id", "message"} | runtime
+    assert create["_pauses"] is follow["_pauses"] is False
+
+
+def ended(outcome: str, text: str) -> dict[str, Any]:
+    """The manager's answer for a blocking run: ``status`` says that it is over, ``outcome`` how it ended."""
+    return {**ok(text), "outcome": outcome}
+
+
+class TestTheRunsOutcomeDecides:
+    """How a run ended is told by the manager's ``outcome``, not read out of the text."""
+
+    @pytest.mark.parametrize("outcome, text", [
+        ("error", "the model refused it"),
+        ("cancelled", "stopped by the user"),
+        ("paused", "Paused: stopped before step 1 because the user wrote to the conversation."),
+    ])
+    async def test_only_a_completed_run_gave_an_answer(self, outcome, text):
+        agent = FakeAgent([ended(outcome, text), ended(outcome, text)])
+        c = caller(agent)
+        with pytest.raises(RuntimeError, match="did not answer"):
+            await c.call_text("writer", "task")
+        with pytest.raises(RuntimeError, match="did not answer"):
+            await c.follow_up_text("inst-1", "again")
+        assert c.counters["transport_failures"] == 2
+        assert c.counters["transport_failures:writer"] == c.counters["transport_failures:follow_up"] == 1
+
+    async def test_an_answer_may_begin_with_the_word_error(self):
+        text = "Error: is the word the log repeats forty times."
+        c = caller(FakeAgent([ended("completed", text)]))
+        assert await c.call_text("writer", "task") == text
+        assert "transport_failures" not in c.counters
+
+
+class TestWhatIsNotTriedAgain:
+    REFUSALS = [
+        {"status": "limit_reached", "error": "Maximum number of active sub-agents reached"},
+        {"status": "error", "error": "not allowed by this sub-agent manager", "error_type": "agent_blocked"},
+        ended("cancelled", "Cancelled: stopped by the user"),
+    ]
+
+    @pytest.mark.parametrize("reply", REFUSALS)
+    async def test_what_the_next_try_would_meet_again(self, reply):
+        agent = FakeAgent([dict(reply) for _ in range(4)])
+        c = caller(agent, retries=2, model_fallback=True)
+        with pytest.raises(RuntimeError):
+            await c.call("writer", "task")
+        assert len(agent.calls) == 1
+        with pytest.raises(RuntimeError):
+            await c.follow_up("inst-1", "again")
+        assert len(agent.calls) == 2
+
+    @pytest.mark.parametrize("retries", [0, 2])
+    async def test_a_run_stopped_together_with_its_caller_ends_the_call_as_cancelled(self, retries):
+        token = CancellationToken("r1")
+
+        class StoppedMeanwhile(FakeAgent):
+            async def call_tool(self, tool_name: str, params: dict[str, Any]) -> Any:
+                token.cancel()
+                return await super().call_tool(tool_name, params)
+
+        agent = StoppedMeanwhile([ended("cancelled", "Cancelled: Request was cancelled")])
+        with pytest.raises(asyncio.CancelledError):
+            await caller(agent, retries=retries, cancellation_token=token).call("writer", "task")
+
+    async def test_a_schema_that_cannot_be_checked_starts_no_run(self):
+        class NotAModel:
+            pass
+
+        agent = FakeAgent([ok('{"a": 1}') for _ in range(3)])
+        c = caller(agent)
+        with pytest.raises(PydanticSchemaGenerationError):
+            await c.call("judge", "task", schema=NotAModel)
+        with pytest.raises(PydanticSchemaGenerationError):
+            await c.follow_up("inst-1", "again", schema=NotAModel)
+        assert agent.calls == []
+
+
+async def test_the_feedback_has_one_line_per_error() -> None:
+    class Picky(BaseModel):
+        score: int
+
+        @field_validator("score")
+        @classmethod
+        def _in_range(cls, value: int) -> int:
+            if value < 1:
+                raise ValueError("too low; the scale starts at 1")
+            return value
+
+    agent = FakeAgent([ok('{"score": 0}'), ok('{"score": 3}')])
+    assert (await caller(agent).call("judge", "task", schema=Picky)).score == 3
+    lines = [line for line in agent.calls[1][1]["message"].splitlines() if line.startswith("- ")]
+    assert len(lines) == 1 and "too low; the scale starts at 1" in lines[0], lines
+
+
+class TestEveryValueOfAnAnswerIsRead:
+    """No object of an answer goes missing on the way: each value is read from where it opens to its own end."""
+
+    @pytest.mark.parametrize("text, expected", [
+        ('Result: [{"id": 1}]', [{"id": 1}]),
+        ('Result: [{"id": 1}, {"id": 2}] -- that is all.', [{"id": 1}, {"id": 2}]),
+        ('{"id": 1}\n{"id": 2}\n{"id": 3}', [{"id": 1}, {"id": 2}, {"id": 3}]),
+        ('{"id": 1},\n{"id": 2}', [{"id": 1}, {"id": 2}]),
+        ('{"summary": "ok"}\n[{"id": 3}]', [{"summary": "ok"}, [{"id": 3}]]),
+        # cut off by the output limit: a list stays one, with every item that got through
+        ('[{"id": 1}, {"id": 2}, {"id": 3, "te', [{"id": 1}, {"id": 2}, {"id": 3}]),
+        ('Here: [{"id": 1}, {"id": 2, "te', [{"id": 1}, {"id": 2}]),
+        ('[{"id": 1},]\nThat is all, see {x}.', [{"id": 1}]),
+    ])
+    def test_the_items_of_a_list(self, text, expected):
+        assert parse_json_value(text) == expected
+
+    @pytest.mark.parametrize("text, expected", [
+        ('{"a": 1}\nNote: {x} stays a placeholder, see [2].', {"a": 1}),
+        ('{"a": 1,}\nNote: see [2].', {"a": 1}),
+        ('The set {x} is empty, as in [1]: {"issues": []}', {"issues": []}),
+        # the first one was a draft: same fields, corrected after a sentence
+        ('I considered {"score": 1, "why": []} but decided:\n{"score": 9, "why": ["a"]}',
+         {"score": 9, "why": ["a"]}),
+        # said twice
+        ('{"a": 1}\n\n{"a": 1}', {"a": 1}),
+        ('{"a": 1} {}', {"a": 1}),
+        # a line break as it stands inside a string is no damage
+        ('Here: {"text": "one\ntwo", "n": 1}', {"text": "one\ntwo", "n": 1}),
+    ])
+    def test_what_stands_around_an_object_is_no_part_of_it(self, text, expected):
+        assert parse_json_value(text) == expected
+
+    @pytest.mark.parametrize("text, expected", [
+        # numbered, or with ids of their own
+        ('Scene 1: {"mood": "calm"}\nScene 2: {"mood": "tense"}', [{"mood": "calm"}, {"mood": "tense"}]),
+        ('### Scene 1\n\n{"ok": true}\n\n### Scene 2\n\n{"ok": true}', [{"ok": True}, {"ok": True}]),
+        ('Scene 1: {"mood": "calm"}\nScene 2:\n{"mood": "tense"}', [{"mood": "calm"}, {"mood": "tense"}]),
+        ('The first:\n{"id": 1, "mood": "calm"}\nThe second:\n{"id": 2, "mood": "calm"}',
+         [{"id": 1, "mood": "calm"}, {"id": 2, "mood": "calm"}]),
+        # more than a draft and its answer
+        ('The low {"score": 1}, the middle {"score": 5}, the high {"score": 9}', [{"score": 1}, {"score": 5}, {"score": 9}]),
+        # the first on the line that announces them
+        ('The scenes: {"id": 1}\n{"id": 2}', [{"id": 1}, {"id": 2}]),
+        # lists of lists, also of names
+        ('Groups:\n[["a", "b"], ["c"]]', [["a", "b"], ["c"]]),
+    ])
+    def test_items_with_words_between_them_stay(self, text, expected):
+        assert parse_json_value(text) == expected
+
+    @pytest.mark.parametrize("text, expected", [
+        ('Draft: {"score": 1}. Final: {"score": 9}', {"score": 9}),
+        ('{"score": 1}\nNo, on a second look:\n{"score": 9}', {"score": 9}),
+        ('Scene 1:\n{"id": 1, "mood": "calm"}\nNow corrected:\n{"id": 1, "mood": "tense"}', {"id": 1, "mood": "tense"}),
+        # a line of its own counts before a sentence, whichever comes first
+        ('{"score": 9}\n\nWithout the ending it would be {"score": 1}.', {"score": 9}),
+        ('The last one had {"score": 1}, this one:\n\n{"score": 9}', {"score": 9}),
+        ('{"score": 9}\nA failure would read {"error": "none"}.', {"score": 9}),
+    ])
+    def test_of_a_draft_or_a_mention_and_the_answer_the_answer_counts(self, text, expected):
+        assert parse_json_value(text) == parse_json_object(text) == expected
+
+    FINDINGS = {"approved": False, "issues": [{"scene": 5}, {"scene": 7}]}
+
+    @pytest.mark.parametrize("text", [
+        '%s\n\nIf nothing had been wrong, the answer would be {"approved": true, "issues": []}.',
+        '%s\n\nWithout findings it is:\n{"approved": true, "issues": []}',
+        'I found %s. Without findings it is {"approved": true, "issues": []}.',
+        'I found %s. Without findings it is:\n{"approved": true, "issues": []}',
+        'The form is {"approved": true, "issues": []}. The answer:\n%s',
+        'The form is:\n{"approved": true, "issues": []}\nThe answer is %s',
+    ])
+    def test_an_answer_without_findings_never_takes_the_place_of_one_with_them(self, text):
+        text %= json.dumps(self.FINDINGS)
+        assert parse_json_value(text) == parse_json_object(text) == self.FINDINGS
+
+    def test_nor_for_a_caller_that_wants_one_object_of_several(self):
+        assert parse_json_object('{"issues": [{"scene": 5}], "score": 3}\n{"issues": []}') == {"issues": [{"scene": 5}], "score": 3}
+        assert parse_json_object('{"issues": [{"scene": 5},]}\nFixed, it is:\n{"issues": []}') == {"issues": [{"scene": 5}]}, "damaged"
+
+    @pytest.mark.parametrize("text", ["[" * 32_000, "[ " * 16_000, "[\n" * 16_000, '{"a":' * 32_000],
+                             ids=["brackets", "spaced", "lines", "objects"])
+    def test_a_model_that_only_opens_brackets_is_refused_at_once(self, text):
+        """Seconds of reading would hold up every other run of the process."""
+        started = time.perf_counter()
+        with pytest.raises(ValueError, match="Could not parse JSON"):
+            parse_json_value(text)
+        assert time.perf_counter() - started < 3
+
+    @pytest.mark.parametrize("text, expected", [
+        ("{score: 5, issues: [{\"code\": \"W1\"}]}", {"score": 5, "issues": [{"code": "W1"}]}),
+        ('{ // the verdict\n "a": 1 }', {"a": 1}),
+        ("{'a': True, 'b': 1}", {"a": True, "b": 1}),
+        ("{\u201ca\u201d: 1}", {"a": 1}),
+        ('{"text": "He said "no" twice", "n": 1}', {"text": 'He said "no" twice', "n": 1}),
+        ('{"issues": [{"id": 1}, {"id": 2, "te', {"issues": [{"id": 1}, {"id": 2}]}),
+    ])
+    def test_what_is_no_valid_json_is_repaired_as_a_whole(self, text, expected):
+        assert parse_json_value(text) == expected
+
+    def test_a_repair_is_said(self, caplog):
+        with caplog.at_level(logging.WARNING, logger="agent_system.core.agent_caller"):
+            parse_json_value('{"a": 1}')
+            assert not caplog.records, "nothing was repaired"
+            parse_json_value('[{"id": 1}, {"id": 2, "te')
+        assert len(caplog.records) == 1 and "repaired" in caplog.records[0].getMessage()
+
+    @pytest.mark.parametrize("scalar", ["42", "null", "true", '"done"'])
+    def test_a_scalar_is_no_result(self, scalar):
+        with pytest.raises(ValueError, match="Could not parse JSON"):
+            parse_json_value(scalar)
+
+    def test_a_caller_that_wants_one_object_gets_the_last(self):
+        assert parse_json_object('{"plan": "look"}\n{"score": 9}') == {"score": 9}
+        assert asyncio.run(caller(FakeAgent([ok('{"plan": "look"}\n{"score": 9}')])).call("x", "t")) == {"score": 9}
+
+    @pytest.mark.parametrize("text, expected", [
+        ("<p>Result:</p><pre><code>[{&quot;id&quot;: 1}]</code></pre>", [{"id": 1}]),
+        # valid JSON that carries HTML in a text field stays as it is, also after a sentence
+        ('Result: {"text": "<p>one</p>"}', {"text": "<p>one</p>"}),
+        # HTML and cut off
+        ("<pre><code>[{&quot;id&quot;: 1}, {&quot;id&quot;: 2, &quot;te", [{"id": 1}, {"id": 2}]),
+    ])
+    def test_json_that_arrives_as_html(self, text, expected):
+        assert parse_json_value(text) == expected

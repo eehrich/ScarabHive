@@ -52,6 +52,17 @@ def mock_status():
     return status
 
 
+async def test_every_listing_names_its_tool_and_its_parameters(config, server_config):
+    """The run's schema build, /tools/status and other agents read three different listings of a plugin."""
+    from agent_system.plugins.tool_adapter import PluginToolAdapter
+    from plugins.cognitive_stack.plugin import CognitiveStackHybridPlugin
+
+    plugin = CognitiveStackHybridPlugin("test_stack", config, server_config)
+    for tools in (await plugin.server.list_tools(), await PluginToolAdapter("test_stack", plugin).list_tools()):
+        [tool] = tools
+        assert tool.name == "test_stack" and "operation" in tool.input_schema["properties"], tool
+
+
 # =============================================================================
 # Stack Creation & Basic Operations
 # =============================================================================

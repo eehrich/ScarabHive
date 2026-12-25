@@ -223,25 +223,7 @@ def test_internal_substeps_do_not_inherit_the_scope():
 # --- the verdict a caller reads -------------------------------------------
 #
 # `status` is the lifecycle ("the run is over"), `outcome` is how it ended.
-# They are separate on purpose: agent_caller raises on a failing `status`, and
-# it raises BEFORE the transport-failure counter runs -- so putting the verdict
-# there would switch that counter off. These pin both halves.
-
-@pytest.mark.parametrize(
-    "result_text, expected",
-    [
-        ("Error: Agent execution failed: Error code: 429 - {'error': {...}}", "error"),
-        ("Cancelled: user stopped the run", "cancelled"),
-        ("Here is the answer.", "completed"),
-        # A sub-agent may legitimately WRITE about an error without failing.
-        ("The log shows Error: 429 in line 12.", "completed"),
-        ("", "completed"),
-    ],
-)
-def test_the_verdict_follows_the_text_the_caller_gets(result_text, expected):
-    from plugins.sub_agent_manager.common import _outcome_status
-    assert _outcome_status(result_text) == expected
-
+# These pin both halves (all endings: test_..._user_wrote.py).
 
 async def test_an_aborted_continuation_reports_the_same_verdict(server):
     """Continue must not be the softer path: same text, same verdict.

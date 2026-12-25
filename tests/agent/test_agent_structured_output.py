@@ -419,7 +419,7 @@ def _blocking(agent: Agent) -> list[int]:
     """Loop detection pinned so that the same call is blocked on the last step and the final call (as in
     test_agent_max_steps_final_call); returns the steps whose tools ran."""
     agent._loop_detection_config = {"history_size": 20, "exact_match_threshold": 3, "sequence_threshold": 2,
-                                    "block_after_threshold": 5, "auto_unblock_after_steps": 3}
+                                    "block_after_threshold": 5}
     executed: list[int] = []
     execute = agent._tool_execution_manager.execute_tools_streaming
 

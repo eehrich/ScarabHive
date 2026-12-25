@@ -170,6 +170,7 @@ limit | info | messages per page; default 20, at most 200 (info_default_limit, i
 offset | info | 0-based index to start at; without it the page is the last limit messages
 max_chars | info | each text and each tool call's arguments are cut after it, saying how much was left out; default 4000; 0 or less: no cut
 _tool_bindings | create, continue | framework code only (a model's or a script's call loses it, as every name with a leading _): @{tt}{tool pattern: {parameter: value}}@{utt} every tool call of the instance is held to. A create in a bound run adds that run's own (it can hold the instance tighter, never looser: a value the run holds otherwise creates no instance, invalid_tool_bindings), a continue in one adds them too. Kept with the instance from its create, so each later run of it has them; a continue that names other ones is refused (error_type tool_bindings_mismatch), a malformed one creates no instance (invalid_tool_bindings)
+_pauses | create, continue | framework code only: false for a caller that is code and reads no messages (AgentCaller) -- the run does not stop when the person writes to the calling conversation
 @{body}
 
 @{h2}Answers

@@ -16,6 +16,7 @@ from ....tools.base import ToolServer
 from ....utils.params import typed_params
 from ....utils.redact import redact_secrets
 from ..components.server_resolution import resolve_registry_server, resolve_longest_prefix
+from ..components.tool_invocation import call_server
 from ..components.tool_call_contract import declared_parameters
 from ..tool_discovery import ToolDiscoveryService
 from ..tool_schema_builder import ToolSchemaBuilder
@@ -105,7 +106,7 @@ class UsableToolsMixin:
             server_getter_func=self._get_server_from_any_registry,
         )
         usable_tools, allowed_patterns, blocked_patterns = await self.list_usable_tools()
-        tools_schema, mapping, usable, _display = await schema_builder.build_schemas(
+        tools_schema, mapping, usable = await schema_builder.build_schemas(
             usable_tools, allowed_patterns=allowed_patterns, blocked_patterns=blocked_patterns)
         return list(tools_schema), mapping, usable
 
@@ -358,10 +359,7 @@ class UsableToolsMixin:
                     tool_name, self.name)
         started_at = time.time()
         try:
-            if hasattr(server, 'call_with_status'):
-                result = await server.call_with_status(tool_name, params)
-            else:
-                result = await server.call(tool_name, params)
+            result = await call_server(server, tool_name, params)
         except Exception as exc:
             if hook_source is None:
                 raise

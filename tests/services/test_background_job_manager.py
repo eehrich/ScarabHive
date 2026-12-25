@@ -459,6 +459,28 @@ class TestBackgroundJobManager:
         assert [event["type"] for event in events] == ["final"]
 
     @pytest.mark.asyncio
+    async def test_a_job_cancelled_between_two_events_closes_its_run_first(self, job_manager):
+        """Left to the garbage collector, the run kept its session's lock after the job was over."""
+        closed = []
+
+        async def run():
+            try:
+                while True:
+                    yield {"type": "status"}
+            finally:
+                await asyncio.sleep(0)
+                closed.append(True)
+
+        job = await job_manager.create_job("req_between", "user1", "test_agent", None, run)
+        async with job.changed:
+            await asyncio.sleep(0.05)
+            assert job.events, "fixture: the job does not wait to pass its first event on"
+            job.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await job.task
+        assert closed
+
+    @pytest.mark.asyncio
     async def test_cancel_nonexistent_job(self, job_manager):
         """Test cancelling a job that doesn't exist."""
         result = await job_manager.cancel_job("nonexistent")

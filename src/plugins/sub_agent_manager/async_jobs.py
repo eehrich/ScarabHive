@@ -14,7 +14,7 @@ from agent_system.utils.id import short_id
 from agent_system.utils.params import as_bool
 
 from . import constants
-from .common import _outcome_status, _ran_on, _register_request_user
+from .common import _ran_on, _register_request_user
 
 if TYPE_CHECKING:
     from plugins.sub_agent_manager.manager import SubAgentManager
@@ -293,13 +293,9 @@ class AsyncJobs:
             else:   # refused before it started: nothing to save, and nothing of it to keep
                 self._let_go_of_history(agent, instance_id, opening, True)
 
-            # A run whose ANSWER is "Error: ..."/"Cancelled: ..." did not
-            # complete -- it aborted and handed the transport's complaint
-            # back as content. Only an exception marked such a job failed
-            # until now, so `wait_all` counted it under "Completed: N,
-            # Failed: 0" and a fan-out of dead reviewers read as a clean
-            # one. The job status uses the vocabulary it already has.
-            outcome = _outcome_status(result_text)
+            # A run that aborted comes back with its reason as the text, not with an exception: counted as
+            # completed, a fan-out of dead reviewers reads as a clean one.
+            outcome = run.get("outcome", "completed")
             job_status = constants._ABORTED_AS.get(outcome, "completed")
 
             # Update metadata: a finished-but-aborted run is not active any

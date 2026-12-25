@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Optional, Sequence
 
-from ..tool_schema_builder import tool_matches_patterns
+from ..tool_schema_builder import tool_matches_patterns, warn_about_capitals
 
 Scope = tuple[tuple[str, ...], ...]
 
@@ -44,6 +44,8 @@ def refusal(scope: Optional[Scope], tool_name: str, server_name: Optional[str]) 
     """Why *tool_name* may not run in this run, or None."""
     if admits(scope, tool_name, server_name):
         return None
+    warn_about_capitals("tool_scope", (pattern for layer in scope or () for pattern in layer),
+                        [(server_name or "", tool_name)])
     shown = " and ".join(f"[{', '.join(layer)}]" for layer in scope or ())
     return (f"{tool_name} is not callable in this run: the run is narrowed to the tools matching {shown}. "
             "Use one of those tools.")

@@ -109,6 +109,18 @@ def test_a_refused_plugin_says_why(plugin_copy):
     assert "Missing required file" in out.getvalue(), out.getvalue()
 
 
+def test_a_tool_outside_the_function_block_is_refused_by_both_validators(plugin_copy):
+    """No reader of schema.yaml finds the name of such an entry: it would be a tool nobody is offered."""
+    from scripts.validate_all_tool_schemas import ToolSchemaValidator
+    (plugin_copy / "schema.yaml").write_text(
+        "tools:\n  - name: probe_run\n    description: Runs\n    inputSchema: {type: object}\n", encoding="utf-8")
+    listing = ToolSchemaValidator()
+    listing.validate_plugin(plugin_copy)
+
+    for errors in (_validate(plugin_copy).errors, listing.errors):
+        assert [e for e in errors if "its keys are ['name', 'description', 'inputSchema']" in e], errors
+
+
 class TestTheShapesTheRuntimeSupports:
     """The validator refused three shapes the runtime has always run."""
 
@@ -278,7 +290,7 @@ class TestTheShapesTheRuntimeSupports:
 
         assert second.validate_plugin(subject), second.errors
         names = [(t.get("function") or {}).get("name") or t.get("name")
-                 for _, t, _ in second.all_schemas]
+                 for _, t in second.all_schemas]
 
         assert len(names) == len(set(names)), names
 

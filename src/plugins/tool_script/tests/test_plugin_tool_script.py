@@ -521,6 +521,13 @@ class TestSecurityAndCaps:
         assert res["status"] == "error"
         assert "blocked" in res["error"]
 
+    @pytest.mark.parametrize("patterns, refused", [
+        ({"allowed_tools": ["Forum_*"]}, True), ({"blocked_tools": ["Forum_*"]}, False)])
+    async def test_patterns_are_matched_with_case_on_every_platform(self, agent, patterns, refused):
+        """The same config let a call through on one system and not on the other."""
+        res = await run(make_server(**patterns), agent, 'call_tool("forum_post", content="x")\nresult = 1')
+        assert (res["status"] == "error") is refused, res
+
     @pytest.mark.asyncio
     async def test_oversized_call_result_rejected(self, agent):
         agent.add_tool("big_tool", lambda p: {"status": "ok", "blob": "x" * 2000})

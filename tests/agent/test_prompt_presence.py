@@ -144,7 +144,7 @@ def _agent_with_tools(monkeypatch):
         return ["srv"], None, None
 
     async def build_schemas(self, usable_tools, allowed_patterns=None, blocked_patterns=None):
-        return [], {}, [*usable_tools, "srv_do_thing"], list(usable_tools)
+        return [], {}, [*usable_tools, "srv_do_thing"]
 
     async def no_setup():
         return None

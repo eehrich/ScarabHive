@@ -13,18 +13,24 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, Dict
 
+from unittest.mock import AsyncMock
+
 import pytest
 
+from agent_system.config.models import AgentConfig, ToolConfig
 from agent_system.core.request_context import current_tool_bindings, current_tool_scope
 from agent_system.servers.agent.server import Agent
+from agent_system.servers.agent.tool_discovery import ToolDiscoveryService
 from agent_system.servers.agent.tool_schema_builder import (
     ToolSchemaBuilder,
+    server_matches_patterns,
     tool_matches_patterns,
 )
 from agent_system.servers.agent.components.tool_execution import (
     ToolDispatchError,
     inject_runtime_params,
 )
+from agent_system.tools.base import ToolDef
 from agent_system.tools.base import ToolServerRegistry
 from test_agent_blocked_tools import _agent as real_agent, _Model
 
@@ -45,36 +51,43 @@ MATCH_MATRIX = [
     ("doc_graph_batch_link", "doc_graph", ["doc_graph/doc_graph_*"], True),
     ("some_tool", "some", [], False),
     ("app_workflow_set_context", "app_workflow", ["app_workflow/app_workflow_set_context"], True),
+    ("files_read", "files", ["*_read"], True),  # no server named
+    ("files_read", "files", ["fil*/files_read"], True),
+    ("files_read", "files", ["f*/*"], True),
+    ("files_read", "files", ["files/files_rea?"], True),
+    ("files_read", "files", ["files/files_[a-m]*"], False),
+    ("files_read", "files", ["*_write"], False),
+    ("files_read", "files", ["files.*"], False),  # the form of an external server's tools
+    ("terminal_execute", "terminal", ["Terminal/*"], False),  # with case, on Windows as on the server
+    ("terminal_execute", "terminal", ["*_Execute"], False),
 ]
 
 
 class TestMatcherParity:
-    @pytest.fixture
-    def schema_builder(self):
-        class MockToolIntegrationManager:
-            async def build_tool_schemas(self, tools):
-                return [], {}
-
-        return ToolSchemaBuilder(
-            agent_name="test_agent",
-            tool_integration_manager=MockToolIntegrationManager(),
-            server_getter_func=lambda name: None,
-        )
-
     @pytest.mark.parametrize("tool,server,patterns,expected", MATCH_MATRIX)
     def test_shared_matcher_matrix(self, tool, server, patterns, expected):
         assert tool_matches_patterns(tool, server, patterns) is expected
 
-    @pytest.mark.parametrize("tool,server,patterns,expected", MATCH_MATRIX)
-    def test_schema_build_allowed_delegates_to_shared_matcher(
-            self, schema_builder, tool, server, patterns, expected):
-        # Schema build (what the LLM sees) must agree with the shared matcher
-        assert schema_builder._is_tool_allowed(tool, server, patterns) is expected
+    @pytest.mark.parametrize("tool,server,patterns,expected", [case for case in MATCH_MATRIX if case[2]])
+    async def test_an_agent_is_offered_what_the_matcher_grants(self, tool, server, patterns, expected):
+        """Discovery, then the schema build, as a run does it: a server dropped by discovery loses its granted tools."""
+        servers = SimpleNamespace(list=lambda: [server], describe=lambda name: None, get=lambda name: offering)
+        external = SimpleNamespace(tool_integration=None, get_available_tools=AsyncMock(return_value=[]),
+                                   build_tool_schemas=AsyncMock(return_value=([], {})))
+        offering = SimpleNamespace(list_tools=AsyncMock(return_value=[ToolDef(tool, "", {})]))
+        config = AgentConfig(llm_profile="normal", tools=ToolConfig(allowed=patterns))
 
-    @pytest.mark.parametrize("tool,server,patterns,expected", MATCH_MATRIX)
-    def test_schema_build_blocked_delegates_to_shared_matcher(
-            self, schema_builder, tool, server, patterns, expected):
-        assert schema_builder._is_tool_blocked(tool, server, patterns) is expected
+        found, allowed, blocked = await ToolDiscoveryService("a", config, external, servers).discover_allowed_tools()
+        builder = ToolSchemaBuilder("a", external, servers.get)
+        schemas, _, _ = await builder.build_schemas(found, allowed, blocked)
+        assert [schema["function"]["name"] for schema in schemas] == ([tool] if expected else [])
+
+        schemas, _, _ = await builder.build_schemas([server], blocked_patterns=patterns)
+        assert [schema["function"]["name"] for schema in schemas] == ([] if expected else [tool])
+
+    @pytest.mark.parametrize("pattern", ["weather", "weather/*", "*/*", "w*/get_*"])
+    def test_an_external_tool_passes_by_the_dot_form_only(self, pattern):
+        assert not server_matches_patterns("weather.get_forecast", [pattern])
 
 
 # ---------------------------------------------------------------------------

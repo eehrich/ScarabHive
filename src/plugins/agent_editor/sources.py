@@ -227,23 +227,19 @@ class _InternalServers:
 
 
 async def tool_catalog(state: Any) -> list[dict]:
-    """The tools an agent can be given, found the way tool discovery finds them: every server of the plugin registry
-    plus every tool-visible server of the app's registry, each mapped to its tools as the schema build does it."""
+    """The tools an agent can be given: the servers tool discovery offers, each mapped to its tools by the schema
+    build."""
     registry = getattr(state, "tool_registry", None)
     runtime = getattr(state, "runtime", None)
     integration = _InternalServers()
-    visible = ToolDiscoveryService("agent_editor", None, integration, registry)._is_tool_visible
-    names = list(dict.fromkeys([*integration.tool_integration.plugin_registry.list_servers(),
-                                *(name for name in (registry.list() if registry is not None else []) if visible(name))]))
+    names = ToolDiscoveryService("agent_editor", None, integration, registry).visible_servers()
     builder = ToolSchemaBuilder("agent_editor", integration,
-                                lambda name: resolve_registry_server(registry, integration, name) if name in names else None)
-    schemas, mapping, _, _ = await builder.build_schemas(list(names))
+                                lambda name: resolve_registry_server(registry, integration, name))
+    schemas, mapping, _ = await builder.build_schemas(names)
     tools: dict[str, list[dict]] = {name: [] for name in names}
     for schema in schemas:
-        function = schema.get("function") or {}
-        server = mapping.get(function.get("name"))
-        if server in tools:
-            tools[server].append({"name": function["name"], "description": function.get("description") or ""})
+        function = schema["function"]
+        tools[mapping[function["name"]]].append({"name": function["name"], "description": function["description"] or ""})
     rows = []
     for name in sorted(tools):
         decl = runtime.describe(name) if runtime is not None else None

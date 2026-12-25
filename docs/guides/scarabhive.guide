@@ -1480,9 +1480,10 @@ variable you forgot renders as an empty string, silently.
 @{bullet}@{b}Routing@{ub}: the tool @{tt}{name}_x@{utt} calls the method
 @{tt}x@{utt}; a tool named exactly @{tt}{name}@{utt} calls
 @{tt}execute@{utt}; anything else calls the method of the same name.
-@{bullet}@{b}Always prefix @{tt}{{ name }}_@{utt}@{ub}: two tools with the
-same name collide silently, and a second instance of the plugin needs names
-of its own.
+@{bullet}@{b}Always prefix @{tt}{{ name }}_@{utt}@{ub}: a second instance
+of the plugin needs names of its own. Of two tools with the same name an
+agent is offered one -- a plugin's before an external server's, otherwise
+the first -- and the log says so once.
 @{bullet}Parameter names never start with @{tt}_@{utt} and are never
 @{tt}request_id@{utt}: the framework sets those and drops what the model
 sends.
@@ -1923,7 +1924,7 @@ Key | Default | Meaning
 @{tt}auto_escalate_on_stuck@{utt} | @{tt}false@{utt} | true: when the run is stuck -- a tool-call loop, or @{tt}escalate_error_streak@{utt} (2) steps in a row whose tool calls all failed -- switch to @{tt}llm_profile_advanced@{utt} for @{tt}escalate_rounds@{utt} (2) steps, at most @{tt}escalate_max_calls@{utt} (6) advanced calls per run
 @{tt}fallback_recovery_seconds@{utt} | @{tt}3600@{utt} | the longest a failing model is set aside: a rate limit starts at 60 s and doubles up to this; a refused key (401, 402, 403, 404) or an exhausted quota blocks this long at once
 @{tt}network_outage_seconds@{utt} | @{tt}1800@{utt} | when no model of the chain could be reached at all (the connect timed out or found no route, a name that does not resolve; a refused connection ends the run at once): the step waits, 10 s doubling up to 2 min, and asks the run's own model again, for this many seconds from the first failed call; time in which other runs find the network gone (two or more hosts unreachable since the last answer of any run) does not count (for at most a day, then it runs again); 0: the run ends at once
-@{tt}loop_detection@{utt} | on | repeated identical tool calls: a warning after @{tt}exact_match_threshold@{utt} (3) of them or @{tt}sequence_threshold@{utt} (2) repeated sequences, the tool blocked after @{tt}block_after_threshold@{utt} (5), released after @{tt}auto_unblock_after_steps@{utt} (3) steps
+@{tt}loop_detection@{utt} | on | repeated identical tool calls: a warning after @{tt}exact_match_threshold@{utt} (3) of them or @{tt}sequence_threshold@{utt} (2) repeated sequences; from the @{tt}block_after_threshold@{utt}-th (5) on the identical call does not run any more, and the model is told so. What counts is how often the model asks: identical calls side by side in one answer are one question, and at most @{tt}block_after_threshold@{utt} of them run
 @{tt}reasoning_loop@{utt} | on | a call whose thinking keeps repeating itself is aborted and the same model tried once more (streaming calls only; @{tt}repetition_threshold@{utt} 0.5)
 @{tt}output_cap_notes@{utt} | @{tt}0@{utt} | how often in a row an answer cut off at the output limit is sent back with a note instead of delivered; for agents that work through tool calls
 @{tt}timeouts@{utt} | see @{tt}config/plugins.yaml@{utt} | internal safety timeouts (status queue, session lock, tool clean-up)

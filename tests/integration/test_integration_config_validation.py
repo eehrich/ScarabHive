@@ -27,7 +27,7 @@ from agent_system.config.models import (
     LLMProfile
 )
 from agent_system.servers.agent.server import Agent
-from agent_system.tools.base import ToolServerRegistry
+from agent_system.tools.base import ToolDef, ToolServerRegistry
 
 
 logger = logging.getLogger(__name__)
@@ -94,11 +94,7 @@ def mock_registry_with_servers():
         mock_server = MagicMock()
         mock_server.name = server_name
         mock_server.list_tools = AsyncMock(return_value=[
-            {
-                "name": f"{server_name}_tool",
-                "description": f"Tool from {server_name}",
-                "inputSchema": {"type": "object", "properties": {}}
-            }
+            ToolDef(f"{server_name}_tool", f"Tool from {server_name}", {"type": "object", "properties": {}})
         ])
         registry._servers[server_name] = mock_server
 

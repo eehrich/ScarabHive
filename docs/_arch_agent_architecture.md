@@ -2,548 +2,171 @@
 
 ## Overview
 
-The Agent System provides two base classes for building intelligent agents with MCP (Model Context Protocol) integration:
+Two base classes for agents:
 
-1. **`Agent`** - Core agent logic for LLM interaction, tool orchestration, and conversation management
-2. **`SchemaBasedAgent`** - Extends Agent with automatic `schema.yaml` loading for declarative tool definitions
-
-This architecture follows the **Single Responsibility Principle** and maintains consistency with the existing `SchemaBasedToolServer` pattern used for simpler tools.
-
-## Architecture Diagram
+1. **`Agent`** — the agent itself: LLM calls, tool calls, sessions, hooks.
+2. **`SchemaBasedAgent`** — an `Agent` whose tools are declared in the plugin's `schema.yaml`. This is the
+   one to build on.
 
 ```
-ToolServer (base protocol implementation)
-│
-├─ SchemaBasedToolServer (simple schema-based tools)
-│  ├─ DateTimeServer
-│  ├─ WebScraperServer
-│  ├─ LLMRouterServer
-│  └─ ... (other schema-based tools)
-│
-└─ Agent (core agent logic)
-   │
-   └─ SchemaBasedAgent (adds schema.yaml loading)
-      ├─ BasicAgent
-      └─ ... (custom intelligent agents)
+ToolServer                    tools/base.py
+├─ SchemaBasedToolServer      tools/schema_based.py: a tool server without an LLM
+└─ Agent                      servers/agent/server.py: one tool, itself
+   └─ SchemaBasedAgent        servers/agent/schema_based.py: the tools of its schema.yaml
+      └─ BasicAgent           plugins/basic_agent
 ```
+
+Most agents need no class of their own: an agent YAML with `type: basic_agent`
+([config_based_agents.md](config_based_agents.md)) sets the prompt, the models and the tools. A class is for an agent
+whose own tools do more than run a task. How to write the plugin around it, step by step:
+[plugin_authoring.md](plugin_authoring.md#agent-based-plugins).
 
 ## Base Classes
 
-### `Agent` - Core Agent Logic
+### `Agent`
 
-**Location:** `src/agent_system/servers/agent/server.py`, its responsibilities one mixin each in
-`src/agent_system/servers/agent/mixins/` (see [Component Structure](#component-structure))
+`src/agent_system/servers/agent/server.py`, its responsibilities one mixin each in
+`src/agent_system/servers/agent/mixins/` (see [Component Structure](#component-structure)): the conversation with the
+LLM and its fallback chain, the tool calls, the hooks around both, the session with its history, cancelling.
 
-**Purpose:** Provides core functionality for intelligent agents:
-- LLM integration (conversation management, streaming)
-- Tool orchestration (execution, result handling)
-- Hook integration (pre/post message, context optimization)
-- Session management (message history, context)
-- Error handling and retry logic
-- **LLM fallback system** with automatic recovery for rate limits and quota exhaustion
+As a tool, an `Agent` is one tool named after the instance. Its `call()` takes the task from `task`, `query` or
+`prompt`, runs the agent on a session of its own below the caller's, and answers with the result.
 
-**Use When:**
-- Building custom agents with **programmatic tool definitions**
-- Tools are dynamic or require runtime configuration
-- Complex tool generation logic beyond simple schema files
+### `SchemaBasedAgent`
 
-**Example:**
-```python
-from agent_system.servers.agent import Agent
-from typing import Any, Dict
+`src/agent_system/servers/agent/schema_based.py`. Its tools are those of the `schema.yaml` beside the module that
+defines the class; a call goes to the method of the tool's name without the `{name}_` prefix.
 
-class CustomAgent(Agent):
-    """Agent with programmatically defined tools."""
-    
-    def get_tools(self) -> list[Dict[str, Any]]:
-        """Define tools programmatically."""
-        return [
-            {
-                "name": "custom_tool",
-                "description": f"A tool for {self.name}",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "task": {
-                            "type": "string",
-                            "description": "What the agent should do"
-                        }
-                    },
-                    "required": ["task"]
-                }
-            }
-        ]
+`schema.yaml`:
 
-    # No handler method: calling any of the agent's tools runs the agent
-    # (Agent.call takes the task from `task`, `query` or `prompt`).
+```yaml
+tools:
+  - type: function
+    function:
+      name: "{{ name }}_count_words"
+      description: "Count the words of a text for {{ name }}"
+      parameters:
+        type: object
+        properties:
+          text:
+            type: string
+            description: "The text"
+        required: ["text"]
+        additionalProperties: false
 ```
 
-### `SchemaBasedAgent` - Schema-Based Agent
+`server.py`:
 
-**Location:** `src/agent_system/servers/agent/schema_based.py`
-
-**Purpose:** Extends Agent with automatic `schema.yaml` loading:
-- Loads tool definitions from `schema.yaml` in plugin directory
-- Supports Jinja2 template variables (`{{name}}`, etc.)
-- Caches loaded schemas for performance
-- Follows declarative configuration pattern
-
-**Use When:**
-- Building agents with **static, declarative tool definitions**
-- Tools don't require runtime generation
-- Maintaining consistency with other schema-based plugins
-- Simplifying plugin maintenance (tools in YAML, not code)
-
-**Example:**
 ```python
 from agent_system.servers.agent.schema_based import SchemaBasedAgent
 
-class MyAgent(SchemaBasedAgent):
-    """Agent with schema.yaml tool definitions."""
-    
-    # No need to override get_tools() - automatically loaded
-    
-    async def my_tool(self, arguments: dict) -> str:
-        """Handle tool defined in schema.yaml."""
-        return f"Result: {arguments['input']}"
+
+class WordAgent(SchemaBasedAgent):
+    async def count_words(self, params: dict) -> dict:
+        """Tool "{name}_count_words"."""
+        return {"status": "success", "words": len(params["text"].split())}
 ```
 
-**Corresponding `schema.yaml`:**
-```yaml
-tools:
-  - name: my_tool
-    description: A declarative tool for {{name}}
-    inputSchema:
-      type: object
-      properties:
-        input:
-          type: string
-          description: Tool input
-      required: [input]
-```
-
-## Pattern Consistency
-
-### SchemaBasedToolServer vs SchemaBasedAgent
-
-Both follow the same pattern but serve different purposes:
-
-| Feature | SchemaBasedToolServer | SchemaBasedAgent |
-|---------|---------------------|------------------|
-| **Purpose** | Simple tools | Intelligent agents with LLM |
-| **Base Class** | `ToolServer` | `Agent` (extends `ToolServer`) |
-| **Schema Loading** | `schema.yaml` | `schema.yaml` |
-| **Tool Execution** | Direct handlers | Via Agent orchestration |
-| **LLM Integration** | No | Yes (core feature) |
-| **Use Case** | Utility tools (datetime, scraper) | Agentic workflows (research, coding) |
-
-**Example Comparison:**
-
-```python
-# SchemaBasedToolServer - Simple tool
-class DateTimeServer(SchemaBasedToolServer):
-    async def get_current_time(self, arguments: dict) -> str:
-        return datetime.now().isoformat()
-
-# SchemaBasedAgent - Intelligent agent
-class ResearchAgent(SchemaBasedAgent):
-    async def research(self, arguments: dict) -> str:
-        # Agent can use LLM, other tools, hooks, etc.
-        context = await self.llm.analyze(arguments['topic'])
-        return await self.synthesize_results(context)
-```
+A tool that runs the agent takes its session from `tool_session()` and reads the run with `collect_outcome()`; the
+example is in [plugin_authoring.md](plugin_authoring.md#creating-an-agent-plugin).
 
 ## When to Use Each Base Class
 
-### Use `Agent` (Core) When:
-
-✅ Tools require **runtime configuration** or dynamic generation  
-✅ Complex tool definition logic beyond simple schemas  
-✅ Tools depend on agent-specific state or configuration  
-✅ Need full control over tool metadata generation  
-
-**Example Scenarios:**
-- Tools with dynamically computed descriptions
-- Tools that change based on agent configuration
-- Tools requiring complex validation logic
-- Integration with external tool registries
-
-### Use `SchemaBasedAgent` When:
-
-✅ Tools can be defined **declaratively in YAML**  
-✅ Tools are static and don't require runtime generation  
-✅ Want to maintain consistency with schema-based plugins  
-✅ Simplifying maintenance (non-developers can edit YAML)  
-
-**Example Scenarios:**
-- Standard agent tools (research, scraping, analysis)
-- Plugins where tools don't change at runtime
-- Teams with non-technical contributors editing tools
-- Following established plugin patterns
+| | Base class |
+|---|---|
+| Another prompt, other models, other tools | none: an agent YAML with `type: basic_agent` |
+| Tools that can be written down | `SchemaBasedAgent` |
+| Tools known only at run time (one per entry of a remote catalogue) | `Agent`, with `list_tools()` and `call()` overridden |
+| Tools, but no LLM loop | `SchemaBasedToolServer`, no agent |
 
 ## Implementation Details
 
-### Schema Loading (SchemaBasedToolMixin)
+### Schema Loading
 
-Both `SchemaBasedToolServer` and `SchemaBasedAgent` inherit from `SchemaBasedToolMixin` (built on `SchemaBaseMixin` in `src/agent_system/core/schema_base_mixin.py`), which provides common schema loading functionality:
+`SchemaBasedToolServer` and `SchemaBasedAgent` share `SchemaBasedToolMixin` (`tools/schema_mixin.py`), built on
+`SchemaBaseMixin` (`core/schema_base_mixin.py`):
 
-**Location:** `src/agent_system/tools/schema_mixin.py`
+- The directory is that of the module the class is defined in.
+- `schema.yaml` is rendered as a Jinja template with the values of `get_template_vars()`: `name`, for an agent also
+  `llm_profiles` and `has_advanced`. A plugin adds its own by overriding the method.
+- The file is read once per instance. `clear_schema_cache()` makes the next access read it again; a config reload does
+  that for an agent, whose template can depend on its config.
+- A missing or broken `schema.yaml` raises `RuntimeError`.
 
-**Features:**
-1. **Directory Discovery:** Uses `importlib.util.find_spec()` for robust plugin directory resolution
-2. **Schema Loading:** Calls `load_schema_from_dir()` from `plugins.schema_loader`
-3. **Template Variables:** Supports `{{name}}` and custom variables via `get_template_vars()`
-4. **Caching:** Stores both full schema (`_schema_cache`) and tools (`_tools_cache`)
-5. **Generic Call Dispatcher:** Automatically routes tool calls to methods by name
-6. **Development Tools:** `clear_schema_cache()`, `get_schema_data()`
+### Tool Calls
 
-**Performance Characteristics:**
-- First call: ~10-50ms (file I/O, YAML parsing)
-- Subsequent calls: <1ms (cached)
-- Template rendering: <1ms per variable
+`SchemaBasedToolMixin.call()` finds the method (`_get_method_name()`):
 
-**Architecture:**
-```python
-# Mixin provides shared functionality
-class SchemaBasedToolMixin(SchemaBaseMixin):
-    def _init_schema_mixin()        # Initialize caches
-    def _get_plugin_directory()      # Robust directory resolution
-    def get_template_vars()          # Template variables (overridable)
-    def _load_schema()               # Load and cache schema
-    def get_tools()                  # Extract tools from schema
-    def get_schema_data()            # Access full schema
-    def clear_schema_cache()         # Development utility
-    def _get_method_name(tool_name)  # Tool → method routing (overridable)
-    async def call(tool, params)     # Generic dispatcher
+| Tool name | Method |
+|---|---|
+| `{name}_count_words` | `count_words(params)` |
+| `count_words` | `count_words(params)` |
+| `{name}` | `execute(params)`; of an agent `Agent.call()`, which runs a task |
 
-# Used by both:
-class SchemaBasedToolServer(SchemaBasedToolMixin, ToolServer):
-    pass  # Direct tool name → method mapping
-
-class SchemaBasedAgent(SchemaBasedToolMixin, Agent):
-    def _get_method_name(tool_name):
-        # Strip agent name prefix: "basic_agent_execute_task" → "execute_task"
-        return tool_name.removeprefix(f"{self.name}_")
-```
-
-### Automatic Method Routing
-
-The `SchemaBasedToolMixin.call()` dispatcher automatically routes tool calls to methods:
-
-**For SchemaBasedToolServer:**
-- Tool: `"search_tweets"` → Method: `search_tweets(params)`
-- Direct 1:1 mapping
-
-**For SchemaBasedAgent:**
-- Tool: `"basic_agent_execute_task"` → Method: `execute_task(params)`
-- Agent name prefix automatically stripped via `_get_method_name()`
-
-**Example:**
-```python
-# schema.yaml defines tool
-tools:
-  - name: "{{name}}_execute_task"
-    # ...
-
-# Plugin implements method (no "handle_" prefix needed with SchemaBasedToolMixin)
-class BasicAgent(SchemaBasedAgent):
-    async def execute_task(self, params: dict) -> dict:
-        # Automatically called when tool is invoked
-        return {"status": "success"}
-```
-
-**No Manual Routing Required:**
-```python
-# ❌ OLD WAY (manual routing - 40 lines of boilerplate)
-async def call(self, tool: str, params: dict):
-    if tool == f"{self.name}_execute_task":
-        return await self.execute_task(params)
-    elif tool == f"{self.name}_list_tools":
-        return await self.list_tools(params)
-    else:
-        raise ValueError(f"Unknown tool: {tool}")
-
-# ✅ NEW WAY (automatic routing - 0 boilerplate)
-# Just implement the method - SchemaBasedToolMixin.call() handles routing
-async def execute_task(self, params: dict):
-    return {"status": "success"}
-```
-
-## Migration Guide
-
-### Moving from Agent to SchemaBasedAgent
-
-If you have an agent that loads `schema.yaml` manually:
-
-**Before:**
-```python
-from agent_system.servers.agent import Agent
-from agent_system.plugins.schema_loader import load_schema_from_dir
-from pathlib import Path
-import inspect
-
-class MyAgent(Agent):
-    def get_tools(self) -> list[Dict[str, Any]]:
-        plugin_dir = Path(inspect.getfile(self.__class__)).parent
-        schema = load_schema_from_dir(str(plugin_dir), {"name": self.name})
-        return schema.get("tools", [])
-```
-
-**After:**
-```python
-from agent_system.servers.agent.schema_based import SchemaBasedAgent
-
-class MyAgent(SchemaBasedAgent):
-    # get_tools() automatically loads schema.yaml
-    pass
-```
-
-### Moving from SchemaBasedAgent to Agent
-
-If your tools require runtime generation:
-
-**Before:**
-```python
-from agent_system.servers.agent.schema_based import SchemaBasedAgent
-
-class MyAgent(SchemaBasedAgent):
-    pass  # Uses schema.yaml
-```
-
-**After:**
-```python
-from agent_system.servers.agent import Agent
-
-class MyAgent(Agent):
-    def get_tools(self) -> list[Dict[str, Any]]:
-        # Generate tools programmatically
-        tools = []
-        for feature in self.config.get("features", []):
-            tools.append({
-                "name": f"handle_{feature}",
-                "description": f"Dynamic tool for {feature}",
-                # ...
-            })
-        return tools
-```
+A method whose name begins with `_` is no tool. The method may be sync or async and gets the arguments as one dict; the
+runtime adds `_session_id`, `_user_id`, `_request_id` and `_status`.
 
 ## Plugin Configuration
 
-Both agent types use the same plugin configuration:
+An instance is an entry under `plugins.servers`; what concerns the agent stands in `agent_config`:
 
-**`plugin.toml`:**
-```toml
-[plugin]
-name = "my_agent"
-version = "1.0.0"
-description = "My custom agent"
-author = "Your Name"
-entrypoint = "plugin:PLUGIN_FACTORY"
-type = ["tool-server"]
-```
-
-**Plugin configuration in `plugins:` section:**
 ```yaml
 plugins:
   servers:
-    research_agent_1:
-      type: my_agent
+    word_agent:
+      type: my_agent          # `name` in plugin.toml
       enabled: true
-      model: "gpt-4"
-      max_tokens: 2000
+      description: "Counts words"
+      agent_config:
+        llm_profile: ["fast", "fallback"]
+        tools:
+          allowed: ["file_ops/*"]
 ```
 
 ## Testing
 
-### Testing Agents
-
-Both agent types should be tested similarly:
+An `Agent` needs an `agent_config` and an LLM profile that exists. A fake key is enough as long as the test replaces
+the client before a run:
 
 ```python
 import pytest
-from agent_system.config.models import AgentSystemConfig, ToolServerConfig
+
+from agent_system.config.models import (
+    AgentConfig, AgentSystemConfig, LLMModelConfig, LLMProfile, LLMSystemConfig, ToolServerConfig)
+from agent_system.tools.base import ToolServerRegistry
+
 
 @pytest.fixture
-def agent(mock_system_config: AgentSystemConfig):
-    """Create agent instance for testing."""
-    server_config = ToolServerConfig(
-        type="my_agent",
-        enabled=True,
-        config={}
-    )
-    agent = MyAgent(
-        name="test_agent",
-        system_config=mock_system_config,
-        server_config=server_config,
-        registry=None
-    )
-    return agent
+def agent():
+    system = AgentSystemConfig(llm_system=LLMSystemConfig(
+        models={"m": LLMModelConfig(provider="openai", model="m", api_key="fake")},
+        profiles={"normal": LLMProfile(model_ref="m")},
+        default_profile="normal"))
+    entry = ToolServerConfig(type="my_agent", enabled=True, agent_config=AgentConfig(llm_profile="normal"))
+    return WordAgent("words", system, entry, ToolServerRegistry())
 
-def test_agent_tools(agent: MyAgent):
-    """Test agent returns expected tools."""
-    tools = agent.get_tools()
-    assert len(tools) > 0
-    assert tools[0]["name"] == "expected_tool"
+
+async def test_the_words_are_counted(agent):
+    assert [tool.name for tool in await agent.list_tools()] == ["words_count_words"]
+    answer = await agent.call("words_count_words", {"text": "one two"})
+    assert answer == {"status": "success", "words": 2}
 ```
 
-### Testing Schema Loading
-
-For `SchemaBasedAgent`, verify schema loading:
-
-```python
-def test_schema_based_agent_loads_schema(agent: MyAgent):
-    """Test schema.yaml is loaded correctly."""
-    tools = agent.get_tools()
-    assert len(tools) > 0
-    
-    # First call loads from file
-    tools_1 = agent.get_tools()
-    
-    # Second call uses cache
-    tools_2 = agent.get_tools()
-    
-    assert tools_1 == tools_2
-
-def test_schema_template_variables(agent: MyAgent):
-    """Test template variables are replaced."""
-    tools = agent.get_tools()
-    tool = tools[0]
-    
-    # Check {{name}} was replaced with agent name
-    assert "{{name}}" not in tool["description"]
-    assert agent.name in tool["description"]
-```
-
-## Best Practices
-
-### 1. Prefer SchemaBasedAgent for Static Tools
-
-Most agents should use `SchemaBasedAgent` for simplicity and consistency:
-
-✅ **DO:**
-```python
-class ResearchAgent(SchemaBasedAgent):
-    """Uses schema.yaml for tool definitions."""
-    pass
-```
-
-❌ **DON'T:**
-```python
-class ResearchAgent(Agent):
-    def get_tools(self):
-        # Manually loading schema.yaml
-        return load_schema_from_dir(...)
-```
-
-### 2. Document Custom get_tools() Logic
-
-If using `Agent` with custom tool generation, document why:
-
-```python
-class DynamicAgent(Agent):
-    """Agent with runtime-generated tools.
-    
-    Uses Agent base class instead of SchemaBasedAgent because:
-    - Tools depend on runtime configuration
-    - Tool descriptions include dynamic content
-    - Tools are generated from external API metadata
-    """
-    
-    def get_tools(self) -> list[Dict[str, Any]]:
-        # Complex tool generation...
-        pass
-```
-
-### 3. Keep schema.yaml Simple
-
-For `SchemaBasedAgent`, keep `schema.yaml` declarative:
-
-✅ **DO:**
-```yaml
-tools:
-  - name: research
-    description: Research a topic using {{name}}
-    inputSchema:
-      type: object
-      properties:
-        topic:
-          type: string
-```
-
-❌ **DON'T:**
-```yaml
-tools:
-  # Avoid complex logic that should be in code
-  - name: "{{conditional_tool_name}}"  # Runtime conditionals
-    description: "{{complex_computed_description}}"  # Complex computations
-```
-
-### 4. Test Both Tool Loading and Execution
-
-```python
-def test_agent_full_workflow(agent: MyAgent):
-    """Test complete agent workflow."""
-    # 1. Verify tools load
-    tools = agent.get_tools()
-    assert len(tools) > 0
-    
-    # 2. Verify handler exists
-    assert hasattr(agent, "my_tool")
-    
-    # 3. Test execution
-    result = await agent.my_tool({"input": "test"})
-    assert result is not None
-```
+Call the tool by its name through `call()`, not the method: only that covers the schema's name and the routing.
 
 ## Troubleshooting
 
-### Schema Not Loading
+**"Failed to load schema for …"** — no `schema.yaml` beside the module of the class, a Jinja error, or broken YAML; the
+message ends with the reason.
 
-**Problem:** `SchemaBasedAgent.get_tools()` returns empty list
+**A template variable is empty in the schema** — `get_template_vars()` does not name it; Jinja renders an unknown one as
+nothing.
 
-**Solutions:**
-1. Verify `schema.yaml` exists in plugin directory
-2. Check YAML syntax is valid (use YAML validator)
-3. Check logs for schema loading errors
-4. Verify plugin directory structure:
-   ```
-   src/plugins/my_agent/
-   ├── server.py
-   ├── schema.yaml  ← Must exist
-   └── plugin.toml
-   ```
+**The model does not see the tool** — the server is not enabled, the agent's `tools.allowed` does not name it (a pattern
+that matches nothing is logged once as a warning), `tools.blocked` does, or another server offers a tool of the same
+name (logged once; a plugin's tool stays before an external one, otherwise the first).
 
-### Template Variables Not Replaced
-
-**Problem:** Tool descriptions contain `{{name}}` literally
-
-**Solutions:**
-1. Verify `schema_loader.load_schema_from_dir()` receives template context
-2. Check template variables are properly formatted: `{{variable}}` not `{variable}`
-3. Verify available variables: `name`, `description`, etc.
-
-### Tools Not Found by LLM
-
-**Problem:** LLM claims tool doesn't exist, but `get_tools()` returns it
-
-**Solutions:**
-1. Verify tool handler method exists: the tool name without the `{name}_` prefix (`_get_method_name()`)
-2. Check method signature: `async def my_tool(self, arguments: dict) -> str`
-3. Verify tool name matches exactly (case-sensitive)
-4. Check agent is registered in plugin system
-
-## Summary
-
-The Agent System's two-tier architecture provides flexibility while maintaining simplicity:
-
-- **`Agent`** → Full control, programmatic tools, complex logic
-- **`SchemaBasedAgent`** → Declarative, YAML-based, simple maintenance
-
-Choose based on your needs:
-- **90% of agents** → Use `SchemaBasedAgent` (declarative, simple)
-- **10% of agents** → Use `Agent` (dynamic tools, complex logic)
-
-Both integrate seamlessly with the Agent System's LLM, hooks, and plugin infrastructure.
+**"Tool '…' not found"** — the class has no method of the tool's name without the `{name}_` prefix.
 
 ---
 
@@ -680,6 +303,67 @@ A step that runs around a blocked LLM reports itself as
 
 ---
 
+## Stuck Runs
+
+### Repeated Tool Calls
+
+`servers/agent/loop_detection.py`, one detector per run, set with `agent_config.loop_detection`:
+
+| Key | Default | Effect |
+|---|---|---|
+| `exact_match_threshold` | 3 | The same call this many times in a row: the model gets a note |
+| `block_after_threshold` | 5 | From this many on the call is not run; the model reads the reason in place of a result |
+| `sequence_threshold` | 2 | A series of two to four calls repeated this many times: a note |
+| `history_size` | 20 | How many calls are compared; made longer when a threshold needs more |
+| `enabled` | true | |
+
+What counts is how often the model *asked*. It sees no result before its answer is complete, so identical calls side by
+side in one answer (variants of an image) are one question; more than `block_after_threshold` of them in one answer are
+not run either. The same tool with other arguments always runs. A tool with `status_query` in its schema repeats only
+while its answer stays the same too.
+
+### Repeated Thinking
+
+`servers/agent/reasoning_loop.py`. A reasoning model can go round in circles while it thinks and use up its whole output
+limit that way. The detector reads the thinking as it is streamed and measures the share of repeated pieces in a sliding
+window. Past `agent_config.reasoning_loop.repetition_threshold` the call is aborted and the same model is asked once
+more, unwatched for the rest of the step: nothing is wrong with the model or the request, the sampling was unlucky.
+
+**Why not a limit on time or tokens.** Of about 4,900 stored runs the two longest were healthy: they thought for over
+half an hour and then answered correctly.
+
+**The short window** (20,000 characters, every 10,000; pieces of 60 characters, one every 10):
+
+| | Share of repeated pieces |
+|---|---|
+| worst window of a healthy run | 0.19 |
+| the two stuck runs | 0.90 and 0.95 |
+| made-up plan, one number varies | 0.39 |
+| made-up sections, the title varies | 0.51 |
+| long fixed text, short varying end | 0.59 |
+
+The default threshold of 0.5 sits in the gap between the first two rows. The made-up texts show why it must not go down
+towards 0.3. It has to be a window: over the whole text so far the healthy first half hides the loop.
+
+The distance between two pieces decides which loops can be seen: pieces match only where their distance is a multiple of
+the loop's period. With 1 healthy runs reach 0.55, which leaves no room for a threshold; with 30 the weaker stuck run
+falls to 0.69, and a period above some 330 characters can disappear.
+
+**The long window** (200,000 characters, every 50,000). A window sees a period only when it is longer:
+the score cannot exceed `(window - period) / window`. Of nine stored loops with periods of 2,000 to 16,500 characters the
+short window finds none, the long one seven. It does not replace the short one: a window judges only once it is full, and
+the short one has found its loop long before.
+
+Its threshold is not calibrated: only eight healthy runs were long enough to fill it (worst score 0.043). A text from a
+template of which a quarter to a third varies scores below 0.5 in the short window and 0.91 in the long one. A false
+alarm costs one discarded call per client and step.
+
+**What it does not see.** It gets what a client emits as `thinking_delta`. For OpenAI (Responses) and Gemini that is a
+summary of the thinking, a kind of text the threshold was not measured on. A batch request streams nothing, so nothing
+is watched there.
+
+---
+
 ## Internal Component Architecture (Oct 2025 Refactoring)
 
 The `Agent` class has been refactored into a modular component-based architecture for better maintainability and testability. This section documents the internal components (for developers working on the agent system itself).
@@ -727,11 +411,11 @@ src/agent_system/servers/agent/
 │   ├── waiting.py (awaiting a task of the run while its status events go on)
 │   └── status_forwarding.py (status event streaming)
 ├── prompt_strategies.py (prompt rendering, strategy pattern)
-├── tool_discovery.py (tool enumeration & discovery-stage filtering)
-├── tool_schema_builder.py (tool schema generation + THE shared pattern matchers)
+├── tool_discovery.py (the servers and external tools an agent may see)
+├── tool_schema_builder.py (tool schema generation + the pattern matchers)
 ├── loop_detection.py (tool-call loop detection, per-request)
 ├── escalation.py (stuck-triggered auto-escalation to advanced profile)
-└── result_utils.py (result extraction & formatting)
+└── result_utils.py (a run read to its end: collect_outcome, collect_final_result)
 ```
 
 ### Mixins of `Agent`
@@ -854,7 +538,6 @@ if agent._request_manager.is_cancelled(request_id):
 
 - `run_events(task, session_id, ...)` - Execute agent task
 - `cancel_request(request_id)` - Cancel active request  
-- `get_tools()` - Define your agent's tools
-- `call(tool, params)` - Handle tool execution
+- `call(tool, params)` - Run one of the agent's tools
 
 The component architecture is transparent to plugin developers.

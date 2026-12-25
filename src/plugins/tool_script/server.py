@@ -34,11 +34,11 @@ import concurrent.futures
 import contextvars
 import json
 import logging
-import fnmatch
 import math
 import re
 import threading
 import time
+from fnmatch import fnmatchcase
 from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 
 from agent_system.tools.base import tool_error_of
@@ -399,11 +399,11 @@ class ToolScriptServer(SchemaBasedToolServer):
                 raise ToolCallError("call_tool: scripts cannot start other "
                                     "scripts (no recursion).")
             if self._allowed_tools and not any(
-                    fnmatch.fnmatch(name_s, p) for p in self._allowed_tools):
+                    fnmatchcase(name_s, p) for p in self._allowed_tools):
                 raise ToolCallError(
                     f"call_tool: '{name_s}' is outside this script tool's "
                     f"allowed_tools config.")
-            if any(fnmatch.fnmatch(name_s, p) for p in self._blocked_tools):
+            if any(fnmatchcase(name_s, p) for p in self._blocked_tools):
                 raise ToolCallError(
                     f"call_tool: '{name_s}' is blocked by this script tool's "
                     f"config.")
@@ -424,7 +424,7 @@ class ToolScriptServer(SchemaBasedToolServer):
             # the tool hooks, so no hook logs them or shows them to a person.
             injected: Dict[str, Any] = {}
             for _pattern, _extra in self._inject_params.items():
-                if fnmatch.fnmatch(name_s, _pattern):
+                if fnmatchcase(name_s, _pattern):
                     injected.update(_extra)
             self._validate_against_tool_schema(agent, name_s, {**tool_params, **injected}, session_id)
 

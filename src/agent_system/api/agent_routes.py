@@ -358,7 +358,7 @@ async def get_agent_allowed_tools_debug(request: Request, agent_name: str):
             )
 
             # Build schemas with filtering applied
-            tools_schema, tool_name_mapping, usable_tools, display_tools = await tool_builder.build_schemas(
+            tools_schema, tool_name_mapping, _ = await tool_builder.build_schemas(
                 available_tools=available,
                 allowed_patterns=allowed_patterns,
                 blocked_patterns=blocked_patterns

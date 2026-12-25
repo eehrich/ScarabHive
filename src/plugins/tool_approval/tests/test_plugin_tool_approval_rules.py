@@ -30,6 +30,16 @@ def test_a_tool_pattern_matches_what_the_allowlist_matches(pattern):
         assert rule.matches(name, server, {}) == tool_matches_patterns(name, server, [pattern]), (pattern, name)
 
 
+def test_a_rule_with_wrong_capitals_is_named_once(caplog, monkeypatch):
+    """It denies nothing, and the call it was written for runs."""
+    monkeypatch.setattr("agent_system.servers.agent.tool_schema_builder._REPORTED_SERVERS", set())
+    rules = parse_rules(["Terminal/*", "file_ops/*"], "deny")
+    for _ in range(2):
+        assert first_match(rules, "terminal_execute", "terminal", {}) is None
+    [warning] = [record.getMessage() for record in caplog.records]
+    assert "'Terminal/*'" in warning and "terminal/terminal_execute" in warning
+
+
 def test_the_parity_fixture_is_not_all_or_nothing():
     """Otherwise the parity above would hold for a matcher that answers one way."""
     outcomes = {parse_rule(p, "x").matches(n, s, {}) for p in PATTERNS for n, s in CALLS}

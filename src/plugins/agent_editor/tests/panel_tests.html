@@ -602,8 +602,8 @@
     type(control(HISTORY), '');
     // every number field names a real key: the model's default shows through
     const numbers = all('#tab-run input[type="number"]');
-    const real = numbers.length === 13 && numbers.every((one) => one.placeholder !== '')
-      && numbers.map((one) => one.min).join() === '1,1,0,0,2,2,2,2,1,0.01,0.1,0.1,1';  // what the runtime can use
+    const real = numbers.length === 12 && numbers.every((one) => one.placeholder !== '')
+      && numbers.map((one) => one.min).join() === '1,1,0,0,2,2,2,2,0.01,0.1,0.1,1';  // what the runtime can use
     const inherited = !isSet(HISTORY) && control(HISTORY).placeholder === '20' && control(LOOPS_ON).checked
       && control(THRESHOLD).placeholder === '0.5' && !control(ESCALATE).checked && !isSet(ESCALATE);
     const noChain = note().startsWith('No advanced chain');
@@ -684,16 +684,16 @@
     await until('two tools', () => count() === '2');
     const start = section('allowed').querySelector('[data-list-mode][value="own"]').checked && server('allowed', 'files').checked
       && !server('allowed', 'web').checked && !server('allowed', 'web').indeterminate;
-    // a wildcard alone does not let the server through: production grants nothing, and the panel says so
+    // a wildcard without a server names the tools of every server, as production has it
     const pattern = section('allowed').querySelector('[data-pattern-add]');
     type(pattern, '*search*');
     enter(pattern);
     await until('the wildcard counted', () => counted('*search*'));
     expand('allowed', 'web');
-    const wildcard = count() === '2' && counted('*search*').textContent.includes('matches nothing')
-      && !tool('allowed', 'web_search').checked && !tool('allowed', 'web_search').disabled && !server('allowed', 'web').indeterminate;
+    const wildcard = count() === '3' && !counted('*search*').textContent.includes('matches nothing')
+      && tool('allowed', 'web_search').checked && tool('allowed', 'web_search').disabled && server('allowed', 'web').indeterminate;
     section('allowed').querySelector('[data-pattern-remove="*search*"]').click();
-    await until('the wildcard gone', () => !counted('*search*'));
+    await until('the wildcard gone', () => !counted('*search*') && count() === '2');
     server('allowed', 'web').click();
     await until('four tools', () => count() === '4');
     const whole = server('allowed', 'web').checked && !server('allowed', 'web').indeterminate && tool('allowed', 'web_fetch').checked;
@@ -1651,7 +1651,8 @@
     const formLocked = async () => {
       doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: false } }));
       await sleep(100);
-      return text('#banners').includes('worker_child.since: a date') && text('#banners').includes('the form cannot carry');
+      return text('#banners').includes('worker_child.since: a date') && text('#banners').includes('the form cannot carry')
+        && badges('worker_child').includes('read-only');  // the list loads apart from the agent
     };
     await until('the form locked', formLocked);
     const carried = $('#tab-general fieldset').disabled && $('#save').disabled

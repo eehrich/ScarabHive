@@ -61,7 +61,7 @@ web_ui: {}      # optional, see skill panel-authoring
 - **Routing** (`tools/schema_mixin.py`): tool `{name}_x` → method `x`; tool exactly
   `{name}` → `execute`; otherwise the method of the same name. Sync and async both work.
 - **Always prefix `{{ name }}_`** — the model's tool name is the rendered
-  `function.name`, and two equal names collide silently. Only `[a-zA-Z0-9_-]`.
+  `function.name`, and of two equal names the model is offered the first (logged once). Only `[a-zA-Z0-9_-]`.
 - **Parameter names never start with `_` and are never `request_id` / `requestId`** —
   model-supplied values for those are dropped (the framework sets them).
 - Descriptions are the contract with the model: what, when, return value, write

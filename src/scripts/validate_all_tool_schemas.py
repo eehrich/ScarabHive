@@ -4,9 +4,8 @@ Tool Schema Validation Script
 
 Validates that all tool schemas in plugin schema.yaml files are in the correct format.
 This script checks:
-1. OpenAI format: {"type": "function", "function": {"name": "...", "description": "...", "parameters": {...}}}
-2. MCP format: {"name": "...", "description": "...", "inputSchema": {...}}
-3. Every tool routes to a method the plugin defines (warning otherwise)
+1. The form: {"type": "function", "function": {"name": "...", "description": "...", "parameters": {...}}}
+2. Every tool routes to a method the plugin defines (warning otherwise)
 
 Usage:
     python src/scripts/validate_all_tool_schemas.py
@@ -31,7 +30,7 @@ from agent_system.plugins.schema_loader import load_schema_from_dir
 # walk two roots while the other walked four: 9 plugin directories out of
 # reach, 2 of them carrying a schema.yaml this validator exists to check --
 # and "Plugins validated: 64" reads like a complete sweep either way.
-from scripts.validate_plugin import plugin_roots
+from scripts.validate_plugin import plugin_roots, tool_entry_problem
 
 # Setup logging
 logging.basicConfig(
@@ -101,7 +100,7 @@ class ToolSchemaValidator:
     def __init__(self):
         self.errors: list[str] = []
         self.warnings: list[str] = []
-        self.all_schemas: list[tuple[str, dict, str]] = []  # (plugin_name, tool_schema, format)
+        self.all_schemas: list[tuple[str, dict]] = []  # (plugin_name, tool_schema)
         self.two_state: list[str] = []  # schemas validated in both branch states
         self.one_state: list[str] = []  # ... and those where the second render failed
         self.methods_checked = 0  # tools whose handler method was looked up
@@ -199,14 +198,12 @@ class ToolSchemaValidator:
         # Validate each tool
         plugin_passed = True
         for idx, tool in enumerate(tools):
-            if not isinstance(tool, dict):
-                self.errors.append(f"{plugin_path.name}[{idx}]: Tool must be an object")
+            problem = tool_entry_problem(tool)
+            if problem:
+                self.errors.append(f"{plugin_path.name}[{idx}]: Tool {problem}")
                 plugin_passed = False
-                continue
-
-            validation_result = self._validate_tool_format(plugin_path.name, idx, tool)
-            if not validation_result:
-                plugin_passed = False
+            else:
+                self.all_schemas.append((plugin_path.name, tool))
 
         self._check_tool_methods(plugin_path, tools)
         return plugin_passed
@@ -285,66 +282,6 @@ class ToolSchemaValidator:
                     f"{plugin_path.name}: tool '{name}' routes to method "
                     f"'{method}()', which the plugin does not define")
 
-    def _validate_tool_format(self, plugin_name: str, idx: int, tool: dict) -> bool:
-        """
-        Validate a single tool schema format.
-
-        Returns:
-            True if tool format is valid, False otherwise
-        """
-        # Check for OpenAI format
-        has_openai_format = (
-            "type" in tool and
-            tool["type"] == "function" and
-            "function" in tool
-        )
-
-        # Check for MCP format
-        has_mcp_format = (
-            "name" in tool and
-            "inputSchema" in tool
-        )
-
-        # Check for partial OpenAI format (missing type field)
-        has_partial_openai = (
-            "function" in tool and
-            "type" not in tool
-        )
-
-        # Validate format
-        if has_openai_format:
-            # Valid OpenAI format
-            tool_name = tool.get("function", {}).get("name", "unknown")
-            self.all_schemas.append((plugin_name, tool, "OpenAI"))
-            logger.debug(f"{plugin_name}[{idx}]: '{tool_name}' - OpenAI format ✓")
-            return True
-
-        elif has_mcp_format:
-            # Valid MCP format
-            tool_name = tool.get("name", "unknown")
-            self.all_schemas.append((plugin_name, tool, "MCP"))
-            logger.debug(f"{plugin_name}[{idx}]: '{tool_name}' - MCP format ✓")
-            return True
-
-        elif has_partial_openai:
-            # Missing type field
-            tool_name = tool.get("function", {}).get("name", "unknown")
-            self.errors.append(
-                f"{plugin_name}[{idx}]: Tool '{tool_name}' is missing 'type' field "
-                f"(should be 'type': 'function')"
-            )
-            return False
-
-        else:
-            # Invalid format
-            self.errors.append(
-                f"{plugin_name}[{idx}]: Tool has invalid format. Must be either:\n"
-                f"  - OpenAI format: {{\"type\": \"function\", \"function\": {{\"name\": \"...\", ...}}}}\n"
-                f"  - MCP format: {{\"name\": \"...\", \"inputSchema\": {{...}}}}\n"
-                f"  Found keys: {list(tool.keys())}"
-            )
-            return False
-
     def report_results(self, plugins_validated: int) -> bool:
         """
         Print validation results.
@@ -381,13 +318,6 @@ class ToolSchemaValidator:
         # Print summary statistics
         print(f"Plugins validated: {plugins_validated}")
         print(f"Total tools found: {len(self.all_schemas)}")
-
-        # Count by format
-        openai_count = sum(1 for _, _, fmt in self.all_schemas if fmt == "OpenAI")
-        mcp_count = sum(1 for _, _, fmt in self.all_schemas if fmt == "MCP")
-
-        print(f"  - OpenAI format: {openai_count}")
-        print(f"  - MCP format: {mcp_count}")
 
         # Say how the count came about: a schema that takes plugin variables
         # was rendered twice, with them absent and present, and the tools of

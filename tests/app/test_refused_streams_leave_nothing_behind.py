@@ -13,6 +13,7 @@ Drives the real build_app over ASGI against a temp session store, auth off.
 """
 from __future__ import annotations
 
+import asyncio
 import tempfile
 from types import SimpleNamespace
 
@@ -132,6 +133,32 @@ async def test_a_body_that_is_no_object_is_a_bad_request(api, method, path):
 
     assert response.status_code == 400, response.text
     assert "JSON object" in response.text
+
+
+async def test_a_run_whose_events_are_not_read_to_the_end_is_closed_with_its_job(api, monkeypatch):
+    """Left open, the run kept its session's lock until the garbage collector came by."""
+    from agent_system.api import event_routes
+    from agent_system.services.background_job_manager import get_background_job_manager
+
+    at_the_close = []
+
+    async def run_events(*args, **kwargs):
+        try:
+            yield {"type": "status", "message": "at work"}
+        finally:
+            await asyncio.sleep(0)
+            at_the_close.append((await get_background_job_manager().get_job("left-open")).status.value)
+
+    def fails(*args):
+        raise RuntimeError("the title could not be carried over")
+
+    monkeypatch.setattr(api.app.state.agent, "run_events", run_events)
+    monkeypatch.setattr(event_routes, "carry_title", fails)
+    async with _client(api.app) as client:
+        response = await client.post("/events", json={"task": "go", "request_id": "left-open"}, timeout=60.0)
+
+    assert "the title could not be carried over" in response.text
+    assert at_the_close == ["running"]
 
 
 async def test_a_new_session_id_is_the_callers_from_the_start(api):

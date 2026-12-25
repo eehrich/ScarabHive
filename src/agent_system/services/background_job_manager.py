@@ -7,6 +7,7 @@ import itertools
 import logging
 import time
 from collections import deque
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, AsyncIterator, Callable, Iterator, Optional
@@ -297,8 +298,10 @@ class BackgroundJobManager:
 
         async def job_wrapper() -> None:
             try:
-                async for event in agent_runner():
-                    await publish(event)
+                # Closed with the job, wherever a cancel hits it: a run left open keeps its session
+                async with aclosing(agent_runner()) as events:
+                    async for event in events:
+                        await publish(event)
 
                 async with self._lock:
                     if own_job is not None:

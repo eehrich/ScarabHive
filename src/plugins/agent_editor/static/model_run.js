@@ -51,8 +51,8 @@ export function drawRun() {
   const number = (path, label, help, limits = {}) => field(path, label, input(path, { type: 'number', ...limits }), { help });
   const group = (key, title, paths, fields) => fold(`run:${key}`, title, html`<div class="ae-grid">${fields}</div>`,
     { set: paths.some((path) => hasPath(store.own, path)) });
-  const loops = ['enabled', 'history_size', 'exact_match_threshold', 'sequence_threshold', 'block_after_threshold',
-    'auto_unblock_after_steps'].map((key) => RUN('loop_detection', key));
+  const loops = ['enabled', 'history_size', 'exact_match_threshold', 'sequence_threshold', 'block_after_threshold']
+    .map((key) => RUN('loop_detection', key));
   render($('tab-run'), html`<fieldset class="ae-form" ${disabledIf(readOnly())}>
     <section class="ae-section" aria-labelledby="stepsTitle">
       <h3 class="pk-section-title" id="stepsTitle">Steps</h3>
@@ -75,8 +75,7 @@ export function drawRun() {
         ${number(loops[1], 'Calls remembered', 'Recent calls it compares; keep it above the thresholds.', { min: 2 })}
         ${number(loops[2], 'Warn after identical calls', 'Same tool, same arguments, in a row.', { min: 2 })}
         ${number(loops[3], 'Warn after repeated sequences', 'The same series of calls, over and over.', { min: 2 })}
-        ${number(loops[4], 'Drop after identical calls', 'Identical calls in a row before they are dropped; not below the warning.', { min: 2 })}
-        ${number(loops[5], 'Keep on the drop list (steps)', 'How long a tool stays on the drop list.', { min: 1 })}`)}
+        ${number(loops[4], 'Drop after identical calls', 'From this many identical calls in a row on, the call does not run; not below the warning.', { min: 2 })}`)}
       ${group('reasoningLoops', 'Reasoning loops', [RUN('reasoning_loop', 'enabled'), RUN('reasoning_loop', 'repetition_threshold')], html`
         ${field(RUN('reasoning_loop', 'enabled'), 'Reasoning loop detection',
           toggle(RUN('reasoning_loop', 'enabled'), 'Watch the model’s thinking for repetition', true),

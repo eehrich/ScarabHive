@@ -4,11 +4,9 @@ An agent with ``agent_config.reply_suggestion`` on is told (INSTRUCTION, at the 
 prompt) to close an answer that waits for the user with ``<suggested_reply>...</suggested_reply>``.
 The LLM call takes that tag off the answer before anything reads it -- the history, the session
 file, the hooks, every event -- and hands the reply on as ``reply_suggestion`` on the run's final
-event; the chat puts it into the empty input, where Tab takes it. No call of its own: a few output
-tokens of the call that answers anyway.
+event; the chat puts it into the empty input, where Tab takes it.
 
-Only a tag at the very end counts. An answer that only names the tag (the agent working on this
-very file) keeps it -- unless it ends on it.
+Only a tag at the very end counts: an answer that names the tag somewhere else keeps it.
 """
 from __future__ import annotations
 
@@ -43,7 +41,7 @@ _PARAMETER_STARTS = ('<parameter name="suggested_reply">', '<｜DSML｜parameter
 
 
 def enabled(agent_config: Any) -> bool:
-    """Whether the agent suggests replies (agent_config may be None, or absent on a test stand-in)."""
+    """Whether the agent suggests replies (*agent_config* may be None)."""
     return bool(getattr(agent_config, "reply_suggestion", False))
 
 

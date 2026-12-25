@@ -75,62 +75,18 @@ class TestSchemaBasedToolServerConstructor:
 class TestPluginDirectoryDiscovery:
     """Test plugin directory discovery logic."""
 
-    def test_get_plugin_directory_from_module_spec(self, system_config, server_config):
-        """Test directory discovery using module spec."""
-        class TestServer(SchemaBasedToolServer):
-            def get_tools(self):
-                return []
-        
-        # Create a server and patch importlib to return a known path
-        server = TestServer("test", system_config, server_config)
-        
-        with patch('importlib.util.find_spec') as mock_spec:
-            mock_spec.return_value = Mock(origin='/path/to/plugin/server.py')
-            
-            plugin_dir = server._get_plugin_directory()
-            assert plugin_dir == Path('/path/to/plugin')
+    def test_it_is_the_folder_of_the_module_that_defines_the_class(self, system_config, server_config, monkeypatch):
+        """Not that of a base class, nor one looked for below the working directory."""
+        from plugins.datetime.server import DateTimeServer
+        import plugins.datetime.server as plugin_module
 
-    def test_get_plugin_directory_fallback_pattern(self, system_config, server_config):
-        """Test fallback directory discovery from module name pattern."""
-        class TestPluginServer(SchemaBasedToolServer):
-            __module__ = 'plugins.test_plugin.server'
-            
-            def get_tools(self):
-                return []
-        
-        server = TestPluginServer("test", system_config, server_config)
-        
-        with patch('importlib.util.find_spec') as mock_spec:
-            mock_spec.return_value = None
-            
-            with patch('pathlib.Path.exists') as mock_exists:
-                def exists_side_effect(self):
-                    return 'src/plugins/test_plugin' in str(self)
-                mock_exists.side_effect = lambda: exists_side_effect(mock_exists)
-                
-                # This will raise RuntimeError in the actual implementation
-                # because we can't mock Path.exists properly here
-                with pytest.raises(RuntimeError, match="Cannot determine plugin directory"):
-                    server._get_plugin_directory()
+        class Derived(DateTimeServer):
+            pass
 
-    def test_get_plugin_directory_error_message(self, system_config, server_config):
-        """Test helpful error message when directory cannot be determined."""
-        class UnknownPluginServer(SchemaBasedToolServer):
-            __module__ = 'unknown.module.path'
-            
-            def get_tools(self):
-                return []
-        
-        server = UnknownPluginServer("test", system_config, server_config)
-        
-        with patch('importlib.util.find_spec') as mock_spec:
-            mock_spec.return_value = None
-            
-            with pytest.raises(RuntimeError) as exc_info:
-                server._get_plugin_directory()
-            
-            assert "Cannot determine plugin directory" in str(exc_info.value)
-            assert "UnknownPluginServer" in str(exc_info.value)
+        monkeypatch.chdir(Path(__file__).anchor)
+        plugin = DateTimeServer.__new__(DateTimeServer)
+        assert plugin._get_plugin_directory() == Path(plugin_module.__file__).parent
+        assert Derived.__new__(Derived)._get_plugin_directory() == Path(__file__).parent
 
 
 class TestTemplateVariables:

@@ -14,7 +14,7 @@ from agent_system.utils.params import as_bool
 from plugins.sub_agent_manager.manager import CallerMistake, SubAgentLimitReached
 
 from . import constants
-from .common import _background_job, _blocking_ending, _log_failure, _outcome_status, _ran_on, _register_request_user
+from .common import _background_job, _blocking_ending, _log_failure, _ran_on, _register_request_user
 
 if TYPE_CHECKING:
     from plugins.sub_agent_manager.manager import SubAgentManager
@@ -296,7 +296,7 @@ class SubAgentLifecycle:
                 parent_session_id=parent_session_id, instance_id=sub_session_id,
                 task=task, request_id=sub_request_id,
                 model_tier=model_tier, run=run, tool_bindings=tool_bindings,
-                pauses_for=parent_request_id, status=status,
+                pauses_for=parent_request_id, pauses=params.get("_pauses") is not False, status=status,
                 caller_token=params.get("_cancellation_token"),
             )
             refused = await self._answer_refused_run(run, manager, parent_session_id, sub_session_id, status,
@@ -318,21 +318,17 @@ class SubAgentLifecycle:
             self._let_go_of_history(agent, sub_session_id, opening, saved)
             logger.debug(f"Saved sub-agent session {sub_session_id} with messages")
 
+            outcome = run.get("outcome", "completed")
             await manager.update_sub_session_metadata(
                 parent_session_id=parent_session_id,
                 sub_session_id=sub_session_id,
                 last_used=datetime.now(UTC).isoformat(),
                 message_count=2,  # user + assistant for initial creation
-                status=_blocking_ending(result_text),
+                status=_blocking_ending(outcome),
             )
             settled = True
-            # paused: stopped for a message to the caller, the instance open for a continue (_consume_run)
-            outcome = "paused" if run.get("paused") else _outcome_status(result_text)
-
             if status:
-                # result_text carries the outcome ("Error: ..."/"Cancelled: ...").
-                # The end line reported "Created ..." either way, so an aborted
-                # run was the green line that stayed in the WebUI.
+                # an aborted run must not leave a green line behind
                 if outcome not in ("completed", "paused"):
                     await status.error(
                         f"Sub-agent {sub_session_id} ({agent_name}): "
@@ -615,7 +611,8 @@ class SubAgentLifecycle:
                 parent_session_id=parent_session_id, instance_id=instance_id,
                 task=message, request_id=sub_request_id,
                 model_tier=model_tier, run=run, tool_bindings=tool_bindings,
-                pauses_for=None if background else parent_request_id, status=status,
+                pauses_for=None if background else parent_request_id,
+                pauses=params.get("_pauses") is not False, status=status,
                 caller_token=params.get("_cancellation_token"),
             )
             refused = await self._answer_refused_run(run, manager, parent_session_id, instance_id, status)
@@ -642,20 +639,16 @@ class SubAgentLifecycle:
             messages = sub_session_data.get("messages", [])
             new_message_count = len(messages) + 2  # existing + user + assistant
 
+            outcome = run.get("outcome", "completed")
             await manager.update_sub_session_metadata(
                 parent_session_id=parent_session_id,
                 sub_session_id=instance_id,
                 last_used=datetime.now(UTC).isoformat(),
                 message_count=new_message_count,
-                status=_blocking_ending(result_text),
+                status=_blocking_ending(outcome),
             )
             settled = True
-            # paused: stopped for a message to the caller, the instance open for a continue (_consume_run)
-            outcome = "paused" if run.get("paused") else _outcome_status(result_text)
-
             if status:
-                # Same as the create path: an aborted continuation must
-                # not leave a green line behind.
                 if outcome not in ("completed", "paused"):
                     await status.error(
                         f"Sub-agent {instance_id} ({agent_type}): "

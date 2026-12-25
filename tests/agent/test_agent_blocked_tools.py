@@ -4,6 +4,7 @@ import json
 import pytest
 from unittest.mock import Mock, AsyncMock
 
+from agent_system.servers.agent.tool_schema_builder import ToolSchemaBuilder, tool_matches_patterns
 from agent_system.config.models import (
     AgentConfig,
     AgentSystemConfig,
@@ -14,7 +15,6 @@ from agent_system.config.models import (
     ToolServerConfig,
 )
 from agent_system.servers.agent.server import Agent
-from agent_system.servers.agent.tool_schema_builder import ToolSchemaBuilder
 from agent_system.tools.base import ToolServerRegistry
 from agent_system.tools.schema_based import SchemaBasedToolServer
 
@@ -24,168 +24,23 @@ class TestToolSchemaBuilderBlockedPatterns:
 
     def test_is_tool_blocked_exact_match(self):
         """Test exact match blocking."""
-        builder = ToolSchemaBuilder(
-            agent_name="test_agent",
-            tool_integration_manager=Mock(),
-            server_getter_func=Mock()
-        )
-        
-        # Exact match should block
-        assert builder._is_tool_blocked(
-            "doc_graph_batch_link",
-            "doc_graph",
-            ["doc_graph/doc_graph_batch_link"]
-        )
-        
-        # Non-match should not block
-        assert not builder._is_tool_blocked(
-            "doc_graph_validate",
-            "doc_graph",
-            ["doc_graph/doc_graph_batch_link"]
-        )
+        assert tool_matches_patterns("doc_graph_batch_link", "doc_graph", ["doc_graph/doc_graph_batch_link"])
+        assert not tool_matches_patterns("doc_graph_validate", "doc_graph", ["doc_graph/doc_graph_batch_link"])
 
     def test_is_tool_blocked_server_wildcard(self):
         """Test server/* wildcard blocking."""
-        builder = ToolSchemaBuilder(
-            agent_name="test_agent",
-            tool_integration_manager=Mock(),
-            server_getter_func=Mock()
-        )
-        
-        # Server/* should block all tools from that server
-        assert builder._is_tool_blocked(
-            "any_tool",
-            "blocked_server",
-            ["blocked_server/*"]
-        )
-        
-        # Other servers should not be blocked
-        assert not builder._is_tool_blocked(
-            "any_tool",
-            "other_server",
-            ["blocked_server/*"]
-        )
+        assert tool_matches_patterns("any_tool", "blocked_server", ["blocked_server/*"])
+        assert not tool_matches_patterns("any_tool", "other_server", ["blocked_server/*"])
 
     def test_is_tool_blocked_server_level(self):
         """Test server-level blocking (no slash)."""
-        builder = ToolSchemaBuilder(
-            agent_name="test_agent",
-            tool_integration_manager=Mock(),
-            server_getter_func=Mock()
-        )
-        
-        # Server name without slash should block all tools from that server
-        assert builder._is_tool_blocked(
-            "any_tool",
-            "blocked_server",
-            ["blocked_server"]
-        )
-        
-        # Other servers should not be blocked
-        assert not builder._is_tool_blocked(
-            "any_tool",
-            "other_server",
-            ["blocked_server"]
-        )
+        assert tool_matches_patterns("any_tool", "blocked_server", ["blocked_server"])
+        assert not tool_matches_patterns("any_tool", "other_server", ["blocked_server"])
 
     def test_is_tool_blocked_fnmatch_wildcard(self):
         """Test fnmatch wildcard blocking."""
-        builder = ToolSchemaBuilder(
-            agent_name="test_agent",
-            tool_integration_manager=Mock(),
-            server_getter_func=Mock()
-        )
-        
-        # Pattern with wildcard should match
-        assert builder._is_tool_blocked(
-            "batch_link_tool",
-            "writer",
-            ["*batch*"]
-        )
-        
-        # Non-matching should not block
-        assert not builder._is_tool_blocked(
-            "validate_tool",
-            "writer",
-            ["*batch*"]
-        )
-
-    def test_apply_blocked_patterns(self):
-        """Test _apply_blocked_patterns filters correctly."""
-        builder = ToolSchemaBuilder(
-            agent_name="test_agent",
-            tool_integration_manager=Mock(),
-            server_getter_func=Mock()
-        )
-        
-        tools_schema = [
-            {"type": "function", "function": {"name": "doc_graph_validate", "description": "Validate"}},
-            {"type": "function", "function": {"name": "doc_graph_batch_link", "description": "Batch link"}},
-            {"type": "function", "function": {"name": "web_scraper_scrape", "description": "Scrape"}},
-        ]
-        
-        tool_name_mapping = {
-            "doc_graph_validate": "doc_graph",
-            "doc_graph_batch_link": "doc_graph",
-            "web_scraper_scrape": "web_scraper",
-        }
-        
-        usable_tools = ["doc_graph", "doc_graph_validate", "doc_graph_batch_link", "web_scraper", "web_scraper_scrape"]
-        display_tools = ["doc_graph_validate", "doc_graph_batch_link", "web_scraper_scrape"]
-        
-        blocked_patterns = ["doc_graph/doc_graph_batch_link"]
-        
-        filtered_schema, filtered_mapping, filtered_usable, filtered_display = builder._apply_blocked_patterns(
-            tools_schema, tool_name_mapping, usable_tools, display_tools, blocked_patterns
-        )
-        
-        # doc_graph_batch_link should be removed
-        assert len(filtered_schema) == 2
-        assert "doc_graph_batch_link" not in filtered_mapping
-        assert "doc_graph_batch_link" not in filtered_usable
-        assert "doc_graph_batch_link" not in filtered_display
-        
-        # Other tools should remain
-        assert "doc_graph_validate" in filtered_mapping
-        assert "web_scraper_scrape" in filtered_mapping
-
-    def test_apply_blocked_patterns_server_wildcard(self):
-        """Test blocking all tools from a server with server/* pattern."""
-        builder = ToolSchemaBuilder(
-            agent_name="test_agent",
-            tool_integration_manager=Mock(),
-            server_getter_func=Mock()
-        )
-        
-        tools_schema = [
-            {"type": "function", "function": {"name": "doc_graph_validate", "description": "Validate"}},
-            {"type": "function", "function": {"name": "doc_graph_batch_link", "description": "Batch link"}},
-            {"type": "function", "function": {"name": "web_scraper_scrape", "description": "Scrape"}},
-        ]
-        
-        tool_name_mapping = {
-            "doc_graph_validate": "doc_graph",
-            "doc_graph_batch_link": "doc_graph",
-            "web_scraper_scrape": "web_scraper",
-        }
-        
-        usable_tools = ["doc_graph", "doc_graph_validate", "doc_graph_batch_link", "web_scraper", "web_scraper_scrape"]
-        display_tools = ["doc_graph_validate", "doc_graph_batch_link", "web_scraper_scrape"]
-        
-        # Block all doc_graph tools
-        blocked_patterns = ["doc_graph/*"]
-        
-        filtered_schema, filtered_mapping, filtered_usable, filtered_display = builder._apply_blocked_patterns(
-            tools_schema, tool_name_mapping, usable_tools, display_tools, blocked_patterns
-        )
-        
-        # All doc_graph tools should be removed
-        assert len(filtered_schema) == 1
-        assert "doc_graph_validate" not in filtered_mapping
-        assert "doc_graph_batch_link" not in filtered_mapping
-        
-        # web_scraper should remain
-        assert "web_scraper_scrape" in filtered_mapping
+        assert tool_matches_patterns("batch_link_tool", "writer", ["*batch*"])
+        assert not tool_matches_patterns("validate_tool", "writer", ["*batch*"])
 
 
 @pytest.mark.asyncio
@@ -225,7 +80,7 @@ async def test_build_schemas_with_blocked_patterns():
     
     # Build schemas with blocked patterns
     blocked_patterns = ["doc_graph/doc_graph_batch_link"]
-    tools_schema, tool_name_mapping, usable_tools, display_tools = await builder.build_schemas(
+    tools_schema, tool_name_mapping, usable_tools = await builder.build_schemas(
         available_tools=["doc_graph"],
         blocked_patterns=blocked_patterns
     )
@@ -235,6 +90,12 @@ async def test_build_schemas_with_blocked_patterns():
     assert "doc_graph_batch_link" not in tool_names
     assert "doc_graph_validate" in tool_names
     assert "doc_graph_create" in tool_names
+    assert usable_tools == ["doc_graph", "doc_graph_validate", "doc_graph_create"]
+
+    # A block on the whole server
+    tools_schema, tool_name_mapping, usable_tools = await builder.build_schemas(
+        available_tools=["doc_graph"], blocked_patterns=["doc_graph/*"])
+    assert (tools_schema, tool_name_mapping, usable_tools) == ([], {}, [])
 
 
 # ---------------------------------------------------------------------------

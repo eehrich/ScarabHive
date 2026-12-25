@@ -86,17 +86,21 @@ class TimeoutConfig(BaseModel):
 
 
 class LoopDetectionConfig(BaseModel):
-    """Configuration for tool call loop detection.
-    
-    Prevents agents from getting stuck in infinite loops calling
-    the same tool(s) repeatedly with identical arguments.
-    """
-    enabled: bool = True  # Enable/disable loop detection
-    history_size: int = 20  # Number of recent tool calls to track
-    exact_match_threshold: int = 3  # Warn after N identical calls
-    sequence_threshold: int = 2  # Warn after N repeated sequences
-    block_after_threshold: int = 5  # Block tool after N repetitions
-    auto_unblock_after_steps: int = 3  # Unblock tools after N steps
+    """An agent that repeats the same tool calls: a note first, then the repeated call is not run any more
+    (servers/agent/loop_detection.py). ``enabled: false`` switches it off; a threshold below 2 would stop the first
+    call of every tool."""
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    history_size: int = Field(default=20, ge=2)  # recent tool calls it compares; at least what the thresholds need
+    exact_match_threshold: int = Field(default=3, ge=2)  # identical calls in a row that bring a note
+    sequence_threshold: int = Field(default=2, ge=2)  # repetitions of a series of calls that bring one
+    block_after_threshold: int = Field(default=5, ge=2)  # identical calls in a row from which on they do not run
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_keys(cls, data: Any) -> Any:
+        return without_retired_keys(data, "agent_config.loop_detection", "auto_unblock_after_steps")
 
 
 class ReasoningLoopConfig(BaseModel):
@@ -227,7 +231,7 @@ class AgentConfig(BaseModel):
     auto_escalate_on_stuck: bool = False
     escalate_rounds: int = 2          # steps on the advanced model per trigger
     escalate_max_calls: int = 6       # advanced calls per run
-    escalate_error_streak: int = 2    # all-error steps in a row that trigger it
+    escalate_error_streak: int = Field(default=2, ge=1)  # all-error steps in a row that trigger it
     # How often in a row a text answer cut off at the output cap goes back with a note instead of out as the reply.
     # 0 delivers it: right where the text is the product. For an agent that works through tool calls, the cut is mostly
     # a lost call that wrote a large file.

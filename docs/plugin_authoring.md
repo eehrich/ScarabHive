@@ -1093,7 +1093,7 @@ PLUGIN_FACTORY = WebScrapingServer
 - Tool name `{{ name }}_fetch_url` (rendered `web_scraper_fetch_url`) → method `fetch_url`
 - Tool name exactly `{{ name }}` → method `execute` (for an `Agent` subclass: `Agent.call`, which runs a task)
 - Any other tool name → the method of the same name
-- Always prefix tool names with `{{ name }}_`: two instances with equal tool names collide silently
+- Always prefix tool names with `{{ name }}_`: of two tools with one name an agent is offered the first, and the log says so once
 
 **Architecture Note:**
 Both `SchemaBasedToolServer` and `SchemaBasedAgent` inherit from `SchemaBasedToolMixin`, which provides:
@@ -1516,7 +1516,7 @@ tools:
 ```python
 # SchemaBasedAgent (recommended for most cases)
 from agent_system.servers.agent.schema_based import SchemaBasedAgent
-from agent_system.servers.agent.result_utils import collect_final_result
+from agent_system.servers.agent.result_utils import collect_outcome
 
 
 class MyAgent(SchemaBasedAgent):
@@ -1546,16 +1546,14 @@ class MyAgent(SchemaBasedAgent):
         if refusal:
             return {"status": "error", **refusal}  # "error" and "error_type"
 
-        # Runs the agent loop (LLM + allowed tools) and returns the final result
-        result = await collect_final_result(
+        # Runs the agent loop (LLM + allowed tools) to its end
+        outcome = await collect_outcome(
             self, prompt,
             request_id=params.get("request_id") or params.get("_request_id"),
             session_id=session_id,
         )
-        if result.get("refused"):  # refused at its start: another call runs on the session
-            return {"status": "error", "error": (result.get("errors") or ["refused"])[-1],
-                    "error_type": result["refused"]}
-        return {"status": "success", "result": result}
+        # Failed, cancelled, or refused at its start (another call runs on the session)
+        return outcome.failure() or {"status": "success", "result": outcome.answer}
 
     # Tool "{name}_list_available_tools" -> method list_available_tools
     async def list_available_tools(self, params: dict) -> list[dict]:
@@ -1653,10 +1651,11 @@ An agent instance is a server entry (see the example under
   with the caller's sub-agent budget is refused (`"tool_session_unavailable"`). A
   session the person deleted (`DELETE /sessions/<id>`) is forgotten: the next call
   starts it afresh. An `execute_task` of your own gets that session, or the
-  refusal, from `await self.tool_session(params)` (see the example above); a run
-  refused at its start -- a second call while the first still runs on the session
-  -- comes back from `collect_final_result` with `refused` set to its error_type,
-  and is answered as an error with it, as `Agent.call` does.
+  refusal, from `await self.tool_session(params)` (see the example above). A run
+  that gave no answer is told by `collect_outcome(...).failure()`: `status`
+  `error` (with the `error_type` of a run refused at its start, as for a second
+  call while the first still runs on the session) or `cancelled`; None for a run
+  that answered. `Agent.call` answers the same way.
 - **`metadata.min_role`** — `guest`, `user` or `admin`: the lowest account role that
   may *run* the agent, on every path (HTTP, SAM, agent as a tool, stategraph, wakes,
   each of its `<name>_*` tools); absent = no gate. Give `admin` to every agent that

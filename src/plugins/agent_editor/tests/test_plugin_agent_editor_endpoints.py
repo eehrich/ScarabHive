@@ -51,7 +51,8 @@ class ToolServer:
 
 class LegacyToolServer:
     def get_tools(self):
-        return [{"name": "search_web", "description": "Searches", "inputSchema": {"type": "object"}}]
+        return [{"type": "function", "function": {
+            "name": "search_web", "description": "Searches", "parameters": {"type": "object"}}}]
 
 
 class SimpleState:
@@ -664,13 +665,12 @@ def test_without_a_runtime_there_is_no_live_state(db, tree):
 
 def test_tools_lists_what_tool_discovery_finds(db, tree, plugin_registry):
     state = started_app(tree)
-    # a hidden server of the app's registry is left out ...
+    # a hidden agent is left out, and a configured agent sits in both registries
     hidden = ToolServer("helper")
     hidden._tool_visible = False
     state.tool_registry.register("helper", hidden)
-    # ... unless the plugin registry has it: discovery takes those without looking at the flag
+    plugin_registry("helper", hidden)
     plugged = ToolServer("writer")
-    plugged._tool_visible = False
     state.tool_registry.register("writer", plugged)
     plugin_registry("writer", plugged)
     # a server only the plugin registry holds is found there
@@ -737,10 +737,9 @@ def test_effective_tools_follow_the_two_passes_of_the_agent(web):
     # alone, the wildcard lets its server through and grants the tools it matches, and only those
     alone = effective(web, allowed=["web/web_s*"])
     assert (alone["tools"], alone["counts"], alone["unmatched"]) == (["web/web_search"], {"web/web_s*": 1}, [])
-    # a pattern without its server passes none: the same wildcard on the bare tool name grants nothing
+    # a wildcard on the bare tool name reaches the tools of every server
     bare = effective(web, allowed=["web_s*"])
-    assert (bare["tools"], bare["per_tool"], bare["unmatched"]) == ([], {}, ["web_s*"])
-    # the whole list decides on the server: next to an entry that lets it through, the bare wildcard grants its tools
+    assert (bare["tools"], bare["counts"], bare["unmatched"]) == (["web/web_search"], {"web_s*": 1}, [])
     beside = effective(web, allowed=["web/web_fetch", "web_s*"])
     assert (beside["tools"], beside["counts"], beside["unmatched"]) == (
         ["web/web_fetch", "web/web_search"], {"web/web_fetch": 1, "web_s*": 1}, [])

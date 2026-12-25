@@ -18,20 +18,12 @@ from . import constants
 logger = logging.getLogger(__name__)
 
 
-def _outcome_status(result_text: str) -> str:
-    """Verdict for a finished run: 'completed' unless the text says otherwise."""
-    for prefix, status in constants._ABORT_STATUS:
-        if result_text.startswith(prefix):
-            return status
-    return "completed"
-
-
-def _blocking_ending(result_text: str) -> str:
+def _blocking_ending(outcome: str) -> str:
     """The status a blocking run leaves on its instance -- the background run's rule
-    (`_execute_async_job`): failed or cancelled for an answer that aborted; otherwise open again,
+    (`_execute_async_job`): failed or cancelled for a run that aborted; otherwise open again,
     which leaves one archived while it ran archived (the manager's rule, `_write_sub_agent`).
     Left "active" after an abort, the instance read as idle: done, the answer ready."""
-    return constants._ABORTED_AS.get(_outcome_status(result_text)) or "active"
+    return constants._ABORTED_AS.get(outcome, "active")
 
 
 def _ran_on(run: dict[str, Any]) -> dict[str, Any]:

@@ -1,8 +1,5 @@
-"""
-Prompt Rendering Strategies
-
-Implements strategy pattern for flexible prompt rendering with multiple sources.
-Extracted from servers/agent/server.py to reduce complexity (Issue #10).
+"""The system prompt of an agent: the sources it can come from, in their order (PromptRenderer), what a prompt
+template can ask for (build_context_values), and the skills appended to it.
 """
 
 from __future__ import annotations
@@ -30,9 +27,9 @@ class PromptContext:
     system_config: AgentSystemConfig
     available_tools: list[str]
     max_steps: int
-    current_step: int  # Current step number (1-indexed, updated per-step)
-    agent_instance: Any  # The actual agent instance for hook calls
-    session_template_vars: Optional[Dict[str, Any]] = None  # Session-scoped vars (override agent_config)
+    current_step: int  # from 1
+    agent_instance: Any
+    session_template_vars: Optional[Dict[str, Any]] = None  # they override agent_config's
     # Plugin types with an enabled instance, and the enabled external MCP
     # servers -- the installation, not this agent's allowlist (that is tools).
     plugins: list[str] = field(default_factory=list)
@@ -40,19 +37,16 @@ class PromptContext:
 
 
 def build_context_values(context: PromptContext) -> Dict[str, Any]:
-    """Jinja context shared by prompt strategies and skill bodies.
+    """What a prompt template can use. It can branch on what is there:
 
-    Module-level (not a method) because skills are rendered by PromptRenderer,
-    which is not a PromptStrategy — and this never needed ``self``.
-
-    A prompt can branch on what is there:
-      * ``tools`` -- what THIS agent may call: server names, tool names and
+      * ``tools`` -- what this agent may call: server names, tool names and
         ``server.tool`` for external MCP tools. ``has_tool(pattern)`` asks it
         with fnmatch patterns, because tool names carry the instance name
         (``has_tool('*_manage_sub_agent')``, ``has_tool('github.*')``).
       * ``plugins`` -- plugin types installed and switched on, whether this
         agent may use them or not (``'stategraph' in plugins``).
       * ``mcp_servers`` -- external MCP servers switched on.
+
     None of them may change between two steps: the system prompt is the
     cached prefix. So they come from configuration, never from a live state
     such as a connection.
@@ -71,7 +65,6 @@ def build_context_values(context: PromptContext) -> Dict[str, Any]:
         "current_step": context.current_step
     }
 
-    # Add datetime context if enabled
     if (hasattr(context.system_config, 'context') and
             context.system_config.context.auto_datetime):
         dt_ctx = get_datetime_context(
@@ -80,19 +73,15 @@ def build_context_values(context: PromptContext) -> Dict[str, Any]:
         )
         context_vals.update(dt_ctx)
 
-    # Add custom template variables from agent config
-    # These override built-in variables if there's a conflict
+    # Later ones win: the agent's own variables, then the session's
     if context.agent_config.template_vars:
         context_vals.update(context.agent_config.template_vars)
 
-    # Add session-scoped template variables (highest priority)
-    # These override BOTH built-in AND agent_config template_vars
-    # CRITICAL: This ensures session isolation - each session has its own vars
     if context.session_template_vars:
         context_vals.update(context.session_template_vars)
 
-    # ...except the fixed ones: they wired the agent's configuration (tool instances, directories), which a session
-    # does not change -- a session's value would have the prompt name tools the agent does not have.
+    # ... but not over the fixed ones: the agent's configuration (tool instances, directories) was built with them,
+    # and with a session's value the prompt would name tools the agent does not have.
     if getattr(context.agent_config, "fixed_vars", None):
         context_vals.update(context.agent_config.fixed_vars)
 
@@ -100,37 +89,30 @@ def build_context_values(context: PromptContext) -> Dict[str, Any]:
 
 
 class PromptStrategy(ABC):
-    """Abstract base for prompt rendering strategies."""
+    """One source a system prompt can come from."""
     
     @abstractmethod
     def can_handle(self, context: PromptContext) -> bool:
-        """Check if this strategy can handle the given context."""
+        """Whether the agent has this source."""
         pass
     
     @abstractmethod
     def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
-        """
-        Render prompts.
-        
-        Returns:
-            (system_prompt, tools_prompt_or_None)
-        """
+        """(the system prompt, None); an empty prompt leaves it to the next source."""
         pass
     
     def _get_context_values(self, context: PromptContext) -> Dict[str, Any]:
-        """Build common context values for template rendering."""
+        """``build_context_values``, for a strategy."""
         return build_context_values(context)
 
 
 class SubclassHookStrategy(PromptStrategy):
-    """Use subclass-provided custom system prompt via hook method."""
+    """The agent class makes its own: ``get_custom_system_prompt(context_values)``."""
     
     def can_handle(self, context: PromptContext) -> bool:
-        """Check if agent has custom prompt hook."""
         return hasattr(context.agent_instance, 'get_custom_system_prompt')
     
     def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
-        """Call the agent's custom prompt hook."""
         context_vals = self._get_context_values(context)
         
         try:
@@ -147,20 +129,21 @@ class SubclassHookStrategy(PromptStrategy):
                 context.agent_name, e
             )
         
-        # Hook failed, let another strategy handle it
         return "", None
 
 
+#: (agent, prompt) pairs already reported as not rendering: a prompt is rendered for every model call.
+_reported_broken_prompts: set[tuple[str, str]] = set()
+
+
 class RawPromptStrategy(PromptStrategy):
-    """Use in-memory raw system prompt string."""
+    """``agent_config.system_prompt``, a Jinja template."""
     
     def can_handle(self, context: PromptContext) -> bool:
-        """Check if agent has raw system_prompt configured."""
         system_prompt_raw = getattr(context.agent_config, 'system_prompt', None)
         return bool(system_prompt_raw)
     
     def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
-        """Render raw prompt as Jinja2 template."""
         system_prompt_raw = context.agent_config.system_prompt
         context_vals = self._get_context_values(context)
         
@@ -170,27 +153,26 @@ class RawPromptStrategy(PromptStrategy):
         )
         
         try:
-            rendered_system = compiled(PROMPT_ENV, system_prompt_raw).render(**context_vals)
-            return rendered_system, None
+            return compiled(PROMPT_ENV, system_prompt_raw).render(**context_vals), None
         except Exception as e:
-            logger.warning(
-                f"Failed to render system prompt template for {context.agent_name}: {e}",
-                exc_info=True
-            )
-            return "You are an assistant agent.", None
+            # As for a template file: with the default prompt instead, the agent would go on with all its tools and
+            # none of its rules.
+            key = (context.agent_name, system_prompt_raw)
+            if key not in _reported_broken_prompts:
+                _reported_broken_prompts.add(key)
+                logger.warning("Agent %s: its system_prompt does not render (%s); it is sent unrendered",
+                               context.agent_name, e)
+            return system_prompt_raw, None
 
 
 class TemplateFileStrategy(PromptStrategy):
-    """Render system prompt from a markdown template file (whole file = prompt,
-    Jinja2-rendered)."""
+    """``agent_config.system_template``: the whole file is the prompt, a Jinja template."""
 
     def can_handle(self, context: PromptContext) -> bool:
-        """Check if agent has system_template path configured."""
         system_template_path = getattr(context.agent_config, 'system_template', None)
         return bool(system_template_path)
 
     def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
-        """Render the markdown template file with context."""
         system_template_path = context.agent_config.system_template
         context_vals = self._get_context_values(context)
 
@@ -204,9 +186,6 @@ class TemplateFileStrategy(PromptStrategy):
         rendered = render_prompts(system_template_path, context_vals, auto_datetime=False)
         system_prompt = rendered.get("system_prompt", "")
         if not system_prompt.strip():
-            # A configured template that renders empty (empty file, or a body
-            # fully gated behind a false {% if %}) would otherwise fall through
-            # to the generic default prompt silently — surface it.
             logger.warning(
                 "Agent %s: system_template '%s' rendered to an empty prompt; "
                 "the agent will fall back to the default prompt.",
@@ -215,14 +194,12 @@ class TemplateFileStrategy(PromptStrategy):
 
 
 class DefaultPromptStrategy(PromptStrategy):
-    """Fallback to default system prompt."""
+    """The last source: one fixed sentence."""
     
     def can_handle(self, context: PromptContext) -> bool:
-        """Always can handle (fallback strategy)."""
         return True
     
     def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
-        """Return default prompt."""
         logger.debug(
             "Agent %s has no prompts config, using default system prompt",
             context.agent_name
@@ -236,21 +213,10 @@ _reported_missing_skills: set[tuple[str, str]] = set()
 
 
 class PromptRenderer:
-    """
-    Orchestrates prompt rendering using strategy pattern.
-
-    Order of precedence:
-      1. Subclass hook (get_custom_system_prompt)
-      2. In-memory raw prompt (agent_config.system_prompt)
-      3. Template file (agent_config.system_template)
-      4. Default fallback
-
-    Skills configured on the agent are appended to whichever prompt won — the
-    single place where all four strategies meet.
-    """
+    """The system prompt from the first source that gives one -- the class's own, ``system_prompt``,
+    ``system_template``, the default -- with the agent's skills appended."""
 
     def __init__(self):
-        """Initialize with ordered list of strategies."""
         self.strategies = [
             SubclassHookStrategy(),
             RawPromptStrategy(),
@@ -259,17 +225,11 @@ class PromptRenderer:
         ]
 
     def render(self, context: PromptContext) -> tuple[str, Optional[str]]:
-        """
-        Render prompts using first applicable strategy, then append skills.
-
-        Returns:
-            (system_prompt, tools_prompt_or_None)
-        """
+        """(the system prompt, None)."""
         system_prompt, tools_prompt = "You are an assistant agent.", None
         for strategy in self.strategies:
             if strategy.can_handle(context):
                 result = strategy.render(context)
-                # If strategy returns empty string, try next one
                 if result[0]:
                     system_prompt, tools_prompt = result
                     break
@@ -282,25 +242,16 @@ class PromptRenderer:
         return system_prompt, tools_prompt
 
     def _append_skills(self, system_prompt: str, context: PromptContext) -> str:
-        """Append ``always`` skill bodies plus an index of ``on_demand`` ones.
+        """The bodies of the ``always`` skills and an index of the ``on_demand`` ones, at the end of the prompt.
 
-        Appended at the END of the system prompt, in configured order: the
-        system prompt is the stable cache prefix, so a deterministic order keeps
-        it byte-identical between calls.
-
-        A run handed skills of its own (``run_events(skills=...)``) has them
-        after the configured ``always`` ones, as if they were configured so.
-
-        Skill bodies are taken verbatim (Agent Skills standard — see
-        ``skills/registry.py``). ``on_demand`` skills contribute only their
-        one-line description: without that index the agent would never know
-        they exist and would never fetch them.
+        In their configured order, the run's own (``run_events(skills=...)``) after them: the system prompt is the
+        cached prefix and has to be the same in every call. Of an ``on_demand`` skill the one-line description: the
+        agent fetches the body when it needs it, and has to know that it is there.
         """
         from agent_system.core.request_context import current_run_skills
 
         skills_cfg = getattr(context.agent_config, "skills", None)
         wanted = list(getattr(skills_cfg, "always", []) or []) if skills_cfg else []
-        # The run's own on top (run_events(skills=...)), after the configured ones: the same every call of the run.
         wanted += [name for name in current_run_skills.get() or () if name not in wanted]
         on_demand = list(getattr(skills_cfg, "on_demand", []) or []) if skills_cfg else []
         if not wanted and not on_demand:
@@ -308,9 +259,7 @@ class PromptRenderer:
 
         from agent_system.skills.registry import configured_skill_registry
 
-        # Roots come from config (skills.skill_dirs), falling back to the
-        # default; this runs on every LLM call, and only a change of the roots
-        # touches the filesystem.
+        # Cheap enough for every LLM call: only a change of the configured roots reads the disk.
         registry = configured_skill_registry(context.system_config)
         parts = [system_prompt.rstrip()] if system_prompt.strip() else []
 
@@ -328,13 +277,9 @@ class PromptRenderer:
                     )
                 continue
             try:
-                # Verbatim, never templated: the body is instructions, not a
-                # template. Rendering it would silently blank any literal
-                # {{ ... }} the author wrote, because unknown variables render
-                # empty. Shared prompt fragments belong in the prompt TEMPLATES
-                # via {% include %}, not in skills.
+                # As written, not as a template: a literal {{ ... }} in the instructions would render empty.
                 rendered = skill.body().strip()
-            except Exception as e:  # noqa: BLE001 - a broken skill must not kill the run
+            except Exception as e:  # a broken skill must not kill the run
                 logger.error(
                     "Agent %s: skill '%s' failed to render (%s) — skipped",
                     context.agent_name, name, e,
@@ -354,11 +299,7 @@ class PromptRenderer:
         return "\n\n".join(parts)
 
     def _on_demand_index(self, names, registry, context: PromptContext) -> str:
-        """One-line-per-skill index telling the agent what it can fetch.
-
-        Only the descriptions go into the prompt; bodies and bundled files are
-        pulled with the ``skills`` plugin's tools when a task needs them.
-        """
+        """A line per skill the agent can fetch with the tools of the ``skills`` plugin; "" when it has none."""
         lines = []
         for name in names:
             skill = registry.get(name)

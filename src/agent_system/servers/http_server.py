@@ -25,6 +25,7 @@ import uvicorn
 
 from ..plugins import capabilities
 from ..tools.base import ToolServer
+from .agent.components.tool_invocation import call_server
 
 AUTH_KEY_ENV = "HTTP_SERVER_AUTH_KEY"
 
@@ -101,14 +102,6 @@ def require_call_auth(auth_key: str | None):
     return _require
 
 
-async def dispatch(server: Any, tool: str, params: dict[str, Any]) -> Any:
-    """Call ``server`` the way the tool registry does: through call_with_status
-    (it hands the plugin its ``_status``) when it has one, else call()."""
-    if hasattr(server, "call_with_status"):
-        return await server.call_with_status(tool, params)
-    return await server.call(tool, params)
-
-
 def create_app(server: ToolServer, auth_key: str | None) -> FastAPI:
     """The FastAPI app for ``server``: /health open, /call guarded."""
     app = FastAPI(title=f"Tool server: {server.name}")
@@ -120,7 +113,7 @@ def create_app(server: ToolServer, auth_key: str | None) -> FastAPI:
     @app.post("/call", dependencies=[Depends(require_call_auth(auth_key))])
     async def call(req: CallRequest):
         try:
-            return await dispatch(server, req.tool, caller_params(req.params))
+            return await call_server(server, req.tool, caller_params(req.params))
         except Exception as e:
             return {"error": f"Call failed: {e}", "tool": req.tool, "params": req.params}
 

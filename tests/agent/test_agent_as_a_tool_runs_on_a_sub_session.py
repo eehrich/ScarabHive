@@ -16,20 +16,34 @@ under tmp_path.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
+import anyio
 import pytest
 
 from agent_system.config.models import AgentConfig, AgentSystemConfig, ToolServerConfig
+from agent_system.core.cancellation import get_cancellation_manager
 from agent_system.core.request_context import register_request_user, release_request_user_tree
+from agent_system.servers.agent import result_utils
 from agent_system.servers.agent.components.session_tracking import SessionTracker
 from agent_system.servers.agent.components.tool_execution import ToolExecutionManager
 from agent_system.servers.agent.server import Agent, tool_session_id
 from agent_system.services.session_manager import SessionManager
 from agent_system.services.session_service import EPHEMERAL_SESSION_PREFIX, SessionService
-from agent_system.tools.base import ToolServerRegistry
+from agent_system.tools.base import ToolServer, ToolServerRegistry
+from agent_system.tools.status import current_request_id
 from test_agent_finish_reason_transport import _llm_system
+
+
+class Shelf(ToolServer):
+    def get_tools(self):
+        return [{"type": "function", "function": {"name": "shelf_count", "description": "Count the books.",
+                                                  "parameters": {"type": "object", "properties": {}}}}]
+
+    async def call(self, tool, params):
+        return {"status": "success", "books": 3}
 
 
 @pytest.fixture
@@ -375,19 +389,19 @@ async def test_a_running_call_keeps_its_session_until_it_lets_go(world):
     under the running call, the call's final save found no metadata. It goes once the call lets go -- unless
     the caller's session is back by then."""
     helper = world.called()
-    below = tool_session_id("S", helper.name)
+    below = tool_session_id("S-kept", helper.name)
     callers_tracker = SessionTracker()
-    callers_tracker.agent_name = "caller"
+    callers_tracker.agent_name = "kept-caller"
     for parent_back in (False, True):
-        callers_tracker.set_session_metadata("S", {"user_id": "alice"})
-        helper._session_tracker.set_session_metadata(below, {"user_id": "alice", "parent_session_id": "S",
-                                                             "parent_agent": "caller"})
+        callers_tracker.set_session_metadata("S-kept", {"user_id": "alice"})
+        helper._session_tracker.set_session_metadata(below, {"user_id": "alice", "parent_session_id": "S-kept",
+                                                             "parent_agent": "kept-caller"})
         assert await helper._session_tracker.acquire_session_lock(below, "rq-running")
 
-        callers_tracker.discard_session("S")
+        callers_tracker.discard_session("S-kept")
         kept = helper._session_tracker.get_session_metadata(below)
         if parent_back:
-            callers_tracker.set_session_metadata("S", {"user_id": "alice"})
+            callers_tracker.set_session_metadata("S-kept", {"user_id": "alice"})
         await helper._session_tracker.release_session_lock(below, "rq-running")
 
         assert kept is not None, "the running call's session was taken from under it"
@@ -412,11 +426,93 @@ def test_only_the_callers_own_discard_takes_the_session_along(world):
     assert helper._session_tracker.get_session_metadata(below) is None
 
 
-async def test_a_custom_execute_task_is_refused_another_users_session_held_in_memory(world):
-    """The documented shape (plugin_authoring.md): ``tool_session`` and then ``collect_final_result``. The
-    session held for bob in this process: refused, not run -- a run refused there answered "success"."""
-    from agent_system.servers.agent.result_utils import collect_final_result
+@pytest.mark.parametrize("after_a_call", [False, True])
+@pytest.mark.parametrize("kind", ["agent", "basic_agent"])
+async def test_a_run_that_failed_is_an_error_to_the_caller(world, kind, after_a_call):
+    """Answered as a success with the error somewhere inside it, or as "Executed 1 tool(s) successfully", the calling
+    model builds on work that was never done."""
+    helper = world.called(kind, first_call=("no_such_tool", {}) if after_a_call else None)
+    answers = helper.llm.chat_tools_streaming
 
+    async def fails(messages, tools, **kwargs):
+        if after_a_call and not helper.made:
+            async for event in answers(messages, tools, **kwargs):
+                yield event
+            return
+        raise ValueError("the provider is down")
+        yield
+
+    helper.llm.chat_tools_streaming = fails
+    answer, _, _ = await world.call(helper, "S")
+    assert answer["status"] == "error" and "the provider is down" in answer["error"], answer
+    assert bool(helper.made) is after_a_call, "fixture: not the case it stands for"
+
+
+@pytest.mark.parametrize("kind", ["agent", "basic_agent"])
+async def test_a_run_that_was_cancelled_says_so_to_the_caller(world, kind):
+    helper = world.called(kind)
+    ran_under = []
+
+    async def stopped(messages, tools, cancellation_token=None, status_scope=None):
+        ran_under.append(current_request_id.get())
+        get_cancellation_manager().cancel_request(ran_under[-1])
+        yield {"type": "content_delta", "delta": "half an ans", "accumulated": "half an ans"}
+        raise asyncio.CancelledError  # what a client does whose token is cancelled
+
+    helper.llm.chat_tools_streaming = stopped
+    answer, _, _ = await world.call(helper, "S")
+    assert (answer["status"], answer.get("cancelled")) == ("cancelled", True), answer
+    assert "cancelled" in answer["error"], answer
+
+
+async def test_the_answer_of_a_run_is_its_summary(world):
+    """Not "Executed 1 tool(s) successfully", whatever the run said."""
+    world.registry.register("shelf", Shelf("shelf", AgentSystemConfig(), ToolServerConfig(type="shelf", enabled=True)))
+    helper = world.called(first_call=("shelf_count", {}), allowed=["shelf"])
+    answer, _, _ = await world.call(helper, "S", task="count them")
+    assert (answer["status"], answer["summary"]) == ("success", "noted: count them"), answer
+    assert [call["action"] for call in answer["result"]["calls"]] == ["shelf_count"], answer
+
+
+async def test_a_run_whose_reader_fails_is_closed_before_its_result_comes(world):
+    """Left to the garbage collector, it held its session's lock: the next run on the session was refused."""
+    helper = world.called()
+
+    def cannot_print(event):
+        if event["type"] == "final":
+            raise UnicodeError("the console has no such character")
+
+    result = await result_utils.collect_final_result(helper, "one", session_id="S-print", on_event=cannot_print)
+    held, _ = helper._session_tracker.check_session_locked("S-print")
+    assert result["errors"] == ["the console has no such character"], result
+    assert held is False
+
+
+async def test_a_run_inside_a_cancelled_scope_is_closed_to_its_end():
+    """A cancel scope (an MCP client's, a web request's) cancels again at every await, the ones of the closing run
+    too: it would end before its last save."""
+    done = []
+
+    async def run_events(task, **run_args):
+        try:
+            yield {"type": "status"}
+        finally:
+            await asyncio.sleep(0)
+            done.append("saved")
+
+    async def cancel(event):
+        scope.cancel()
+        await asyncio.sleep(0)
+
+    with anyio.CancelScope() as scope:
+        await result_utils.collect_outcome(SimpleNamespace(run_events=run_events), "task", session_id="s", on_event=cancel)
+        done.append("not cancelled")
+    assert done == ["saved"]
+
+
+async def test_a_custom_execute_task_is_refused_another_users_session_held_in_memory(world):
+    """The documented shape (plugin_authoring.md): ``tool_session`` and then ``collect_outcome``. The
+    session held for bob in this process: refused, not run -- a run refused there answered "success"."""
     helper = world.called()
     below = tool_session_id("T", helper.name)
     helper._session_tracker.set_session_metadata(below, {"user_id": "bob", "agent_name": helper.name})
@@ -425,9 +521,9 @@ async def test_a_custom_execute_task_is_refused_another_users_session_held_in_me
         session_id, refusal = await helper.tool_session(params)
         if refusal:
             return {"status": "error", **refusal}
-        result = await collect_final_result(helper, params["task"], request_id=params.get("_request_id"),
-                                             session_id=session_id)
-        return {"status": "success", "result": result}
+        outcome = await result_utils.collect_outcome(helper, params["task"], request_id=params.get("_request_id"),
+                                                     session_id=session_id)
+        return outcome.failure() or {"status": "success", "result": outcome.answer}
 
     register_request_user("rq-alice-custom_001", "alice")
     try:

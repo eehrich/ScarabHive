@@ -1,170 +1,184 @@
-"""
-Utility functions for agent execution and result collection.
-"""
+"""``Agent.run_events()`` read to its end, for a caller that waits for the run instead of showing it."""
+from __future__ import annotations
+
 import inspect
+import logging
 import uuid
-from typing import Any, Callable, Dict, Optional, Union
-from .server import Agent
+from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Optional, Union
+
+import anyio
+
 from ...core.session_ids import EPHEMERAL_SESSION_PREFIX
 from ...llm.models import ChatMessage, task_text
+from .refusals import refused_before_the_run
+
+if TYPE_CHECKING:
+    from .server import Agent
+
+logger = logging.getLogger(__name__)
 
 
-def extract_summary(result: Dict[str, Any]) -> str:
+@dataclass
+class RunOutcome:
+    """What a run did and how it ended, told by its events (``take`` each of them)."""
+
+    #: The tool calls: ``server``, ``action``, ``params``, and ``result`` for one that was answered.
+    calls: list[dict[str, Any]] = field(default_factory=list)
+    #: The messages of its errors, one that raised out of it included.
+    errors: list[Any] = field(default_factory=list)
+    #: The events it ended with, None for one that never came.
+    final: Optional[dict[str, Any]] = None
+    error: Optional[dict[str, Any]] = None
+    cancelled: Optional[dict[str, Any]] = None
+    #: cancellation.SHUTDOWN: the caller resumes the run, it did not end -- whichever event says so.
+    cancel_reason: Optional[str] = None
+
+    def take(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if event.get("cancel_reason"):
+            self.cancel_reason = event["cancel_reason"]
+        if kind == "tool_call":
+            self.calls.append({"server": event.get("server"), "action": event.get("action"),
+                               "params": event.get("params", {})})
+        elif kind == "tool_result":
+            called = (event.get("server"), event.get("action"))
+            for call in reversed(self.calls):
+                if (call["server"], call["action"]) == called and "result" not in call:
+                    call["result"] = event.get("result")
+                    break
+        elif kind == "final":
+            self.final = event
+        elif kind == "cancelled":
+            self.cancelled = event
+        elif kind == "error":
+            self.error = event
+            self.errors.append(event.get("message"))
+
+    @property
+    def answer(self) -> str:
+        """The text the run ended with, "" for one that gave none."""
+        return (self.final or {}).get("summary") or ""
+
+    def failure(self) -> Optional[dict[str, Any]]:
+        """The answer of a tool whose run gave none -- ``status`` error or cancelled, ``error``, and the
+        ``error_type`` the run named; None for a run that answered."""
+        if self.cancelled is not None:
+            return {"status": "cancelled", "cancelled": True,
+                    "error": f"Task cancelled at step {self.cancelled.get('step', '?')}"}
+        if self.final is not None:
+            return None
+        failed: dict[str, Any] = {"status": "error", "error": "the run ended without an answer"}
+        if self.errors:
+            failed["error"] = self.errors[-1] or "Unknown error"
+        if self.error and self.error.get("error_type"):
+            failed["error_type"] = self.error["error_type"]
+        return failed
+
+    def as_result(self, task: Union[str, ChatMessage]) -> dict[str, Any]:
+        """The result of ``collect_final_result``."""
+        result: dict[str, Any] = {"task": task_text(task), "calls": self.calls}
+        if self.cancel_reason:
+            result["cancel_reason"] = self.cancel_reason
+        if self.final is not None:
+            result["summary"] = self.final.get("summary")
+        if self.cancelled is not None:
+            result["cancelled"] = True
+        if self.errors:
+            result["errors"] = self.errors
+        if self.error and refused_before_the_run(self.error):  # it ran nothing: its caller saves nothing after it
+            result["refused"] = self.error["error_type"]
+        return result
+
+
+async def close_run(events: AsyncGenerator[Any, None]) -> None:
+    """Close a run's events, read to the end or not. Left to the garbage collector, an unfinished run keeps its
+    session's lock, and its last save and session-end hooks run in another task. Shielded: a cancel scope cancels
+    again at every await and would cut the close short."""
+    with anyio.CancelScope(shield=True):
+        await events.aclose()
+
+
+async def collect_outcome(
+    agent: Agent,
+    task: Union[str, ChatMessage],
+    *,
+    session_id: Optional[str] = None,
+    on_event: Optional[Callable[[dict[str, Any]], Any]] = None,
+    **run_args: Any,
+) -> RunOutcome:
+    """Run *task* on *agent* to the end of the run. Whatever ends it is in the outcome; only a cancel of the
+    collecting task raises.
+
+    ``session_id`` None is a stateless call: a throwaway session of its own, an empty history, and nothing stays
+    (sub-agents it starts excepted, see EPHEMERAL_SESSION_PREFIX). ``on_event`` is called with every event before it
+    is collected, and awaited when it returns an awaitable. ``run_args`` go to ``Agent.run_events``.
     """
-    Extract a summary from the agent result for easier consumption.
+    from ...tools.status import current_request_id
 
-    Args:
-        result: The agent execution result dict
+    throwaway = session_id is None
+    if session_id is None:
+        session_id = f"{EPHEMERAL_SESSION_PREFIX}{uuid.uuid4()}"
+    # Asked before the run sets the variable itself: inside another run a Ctrl-C belongs to that run's handler.
+    inside_a_run = bool(current_request_id.get())
+    outcome = RunOutcome()
+    try:
+        events = agent.run_events(task, session_id=session_id, **run_args)
+        try:
+            async for event in events:
+                if on_event is not None:
+                    shown = on_event(event)
+                    if inspect.isawaitable(shown):
+                        await shown
+                outcome.take(event)
+        finally:
+            await close_run(events)
+    except KeyboardInterrupt:
+        if inside_a_run:
+            raise
+        outcome.cancelled = {}
+    except Exception as error:
+        outcome.errors.append(str(error))
+    finally:
+        if throwaway:
+            _discard_session(agent, session_id)
+    return outcome
 
-    Returns:
-        A summary string describing the execution outcome
-    """
-    if isinstance(result, dict):
-        # Look for summary in result
-        if "summary" in result:
-            return str(result["summary"])
 
-        # If there are successful tool calls, summarize them
-        calls = result.get("calls", [])
-        if calls:
-            successful_calls = [c for c in calls if "error" not in str(c.get("result", ""))]
-            if successful_calls:
-                return f"Executed {len(successful_calls)} tool(s) successfully"
-
-        # Check for errors
-        errors = result.get("errors", [])
-        if errors:
-            return f"Failed with {len(errors)} error(s): {errors[0]}"
-
-        return "Task completed"
-
-    return str(result)[:200]  # Fallback to string representation
+def _discard_session(agent: Agent, session_id: str) -> None:
+    discard = getattr(getattr(agent, "_session_tracker", None), "discard_session", None)
+    if discard is None:
+        return
+    try:
+        discard(session_id)
+    except Exception:  # must not replace what the run ended with
+        logger.debug("Session %s was not discarded", session_id, exc_info=True)
 
 
 async def collect_final_result(
-    agent: Agent, 
-    task: Union[str, ChatMessage], 
+    agent: Agent,
+    task: Union[str, ChatMessage],
     request_id: Optional[str] = None,
     session_id: Optional[str] = None,
     llm_override: Optional[object] = None,
     llm_profile_info_override: Optional[str] = None,
-    on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+    on_event: Optional[Callable[[dict[str, Any]], Any]] = None,
     tool_bindings: Optional[dict] = None,
     llm_tiers: Optional[dict] = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
+    """``collect_outcome`` as a dict: ``task`` and ``calls``; ``summary`` when the run answered; ``errors``,
+    ``cancelled``, ``cancel_reason`` and ``refused`` (the ``error_type`` of a run refused before it started) where they
+    apply.
+
+    ``llm_tiers`` is what the session chose for its sub-agents' models; None, for a call inside a run, keeps that
+    run's.
     """
-    Collect final result from agent.run_events() into a structured result dict.
-    
-    This utility function allows consumers to get a final result from the streaming
-    run_events() method, maintaining the same result format as the old run() method.
-    
-    Args:
-        agent: The agent instance to execute
-        task: The task to execute (string or ChatMessage with multimodal content)
-        request_id: Optional request ID for correlation
-        session_id: Optional session ID for conversation history. Omit it for a
-            STATELESS call -- an ephemeral id is generated so the run starts
-            with an empty history and leaves nothing behind (sub-agents it
-            starts excepted, see EPHEMERAL_SESSION_PREFIX).
-        llm_override: Optional LLM client to use instead of agent's default
-        llm_profile_info_override: Optional profile info string for status display
-        on_event: Called with every event as it passes, before it is collected --
-            for a caller that shows the run while it collects it (POST /run's job,
-            agent-cli's stream). What it returns is awaited when it is awaitable:
-            agent-cli prints the answer through async output hooks as it arrives.
-        tool_bindings: The run's tool bindings (Agent.run_events). None: none.
-        llm_tiers: What the session chose for its sub-agents' models (Agent.run_events). None: a call inside a
-            run, which keeps that run's.
-
-    Returns:
-        Dict containing task, calls, summary, and optionally errors
-    """
-    # An omitted session_id used to reach the session tracker as the literal
-    # key None, so EVERY caller that did not pass one shared a single growing
-    # history on that agent instance. Per-item agents (one instance reused for
-    # hundreds of segments/scenes) therefore replayed every previous exchange
-    # on every call until the request blew past the model's context limit
-    # ("input token count exceeds the maximum number of tokens allowed
-    # 1048576" on the audio_text_comparator). "No session id" must mean "no
-    # shared history", so give each such call its own throwaway session.
-    ephemeral_session = session_id is None
-    if ephemeral_session:
-        session_id = f"{EPHEMERAL_SESSION_PREFIX}{uuid.uuid4()}"
-
-    # Extract task text for result logging
-    result = {"task": task_text(task), "calls": []}
-    # Inside another run (an agent-as-tool, a plugin calling an agent from its tool
-    # call), a Ctrl-C is not this call's: its user started the outer run, and only
-    # that run's handler knows it (agent-cli, chat). Asked now -- the nested run
-    # sets the variable itself.
-    from ...tools.status import current_request_id
-    inside_a_run = bool(current_request_id.get())
-    
-    try:
-        async for event in agent.run_events(task, request_id=request_id, session_id=session_id, llm_override=llm_override, llm_profile_info_override=llm_profile_info_override,
-                                          **({"tool_bindings": tool_bindings} if tool_bindings else {}),
-                                          **({} if llm_tiers is None else {"llm_tiers": llm_tiers})):
-            if on_event is not None:
-                shown = on_event(event)
-                if inspect.isawaitable(shown):
-                    await shown
-            event_type = event.get("type")
-            # cancellation.SHUTDOWN: the caller resumes the run, it did not end -- whichever event says so: a
-            # cancelled one, a machine's error (a stategraph agent), the crash of a run on its way out
-            if event.get("cancel_reason"):
-                result["cancel_reason"] = event["cancel_reason"]
-
-            # Collect MCP calls for the result
-            if event_type in ("tool_call", "mcp_call"):  # the old name until every deployed side is new (rename 17.09.2026)
-                # Initialize the call entry
-                call_entry = {
-                    "server": event.get("server"),
-                    "action": event.get("action"), 
-                    "params": event.get("params", {})
-                }
-                result["calls"].append(call_entry)
-            
-            elif event_type in ("tool_result", "mcp_result"):  # the old name until every deployed side is new (rename 17.09.2026)
-                # Find matching call and add result
-                server = event.get("server")
-                action = event.get("action")
-                for call in reversed(result["calls"]):
-                    if call.get("server") == server and call.get("action") == action and "result" not in call:
-                        call["result"] = event.get("result")
-                        break
-            
-            elif event_type == "final":
-                result["summary"] = event.get("summary")
-
-            elif event_type == "cancelled":
-                result["cancelled"] = True
-
-            elif event_type == "error":
-                result.setdefault("errors", []).append(event.get("message"))
-                from .server import refused_before_the_run
-
-                if refused_before_the_run(event):  # it ran nothing: its caller saves nothing after it
-                    result["refused"] = event["error_type"]
-    
-    except KeyboardInterrupt:
-        # A Ctrl-C of this run is its cancel; inside another run it is that run's.
-        if inside_a_run:
-            raise
-        result["cancelled"] = True
-    except Exception as e:
-        result.setdefault("errors", []).append(str(e))
-    # asyncio.CancelledError is neither: the task collecting the result is
-    # being cancelled, and that propagates to whoever cancelled it.
-    finally:
-        # A throwaway session must not outlive its single call, otherwise the
-        # tracker accumulates one entry per invocation.
-        if ephemeral_session:
-            tracker = getattr(agent, "_session_tracker", None)
-            discard = getattr(tracker, "discard_session", None)
-            if discard is not None:
-                try:
-                    discard(session_id)
-                except Exception:  # noqa: BLE001 - cleanup must never fail a run
-                    pass
-
-    return result
+    # Only when there are any: an agent whose run_events lacks the parameter is called without it.
+    more: dict[str, Any] = {"tool_bindings": tool_bindings} if tool_bindings else {}
+    if llm_tiers is not None:
+        more["llm_tiers"] = llm_tiers
+    outcome = await collect_outcome(
+        agent, task, session_id=session_id, on_event=on_event, request_id=request_id, llm_override=llm_override,
+        llm_profile_info_override=llm_profile_info_override, **more)
+    return outcome.as_result(task)

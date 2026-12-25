@@ -1,25 +1,11 @@
 """AgentCaller — code calls a sub-agent and gets text or a validated object back.
 
-The one primitive for code-orchestrated workflows: Python owns the control
-flow, an agent is a leaf call ``task -> structured result``. Lifted from a
-pipeline's sub-agent mixin, which had been forked into a second pipeline; this
-is the single copy both are meant to use.
+The one primitive for code-orchestrated workflows: Python owns the control flow, an agent is a leaf call
+``task -> structured result``. Transport is the ``sub_agent_manager`` plugin's tool ``<instance>_manage_sub_agent``
+(operations ``create`` / ``continue``), reached in-process via ``Agent.call_tool``.
 
-Transport is the ``sub_agent_manager`` plugin's tool
-``<instance>_manage_sub_agent`` (operations ``create`` / ``continue``),
-reached in-process via ``Agent.call_tool``.
-
-Contract with that tool worth knowing:
-- ``status`` in ``error`` / ``limit_reached`` / ``cancelled`` is a failure.
-- A sub-agent that never answered comes back as CONTENT, not as an error:
-  ``result_text = "Error: ..."`` / ``"Cancelled: ..."``, and the manager
-  labels that run ``status="completed"`` -- so the status check above waves
-  it through. We count those as transport failures so an unhealthy run is
-  visible, and REFUSE them at the transport seam: a failure is never a
-  result, for the text callers no less than for the JSON ones. ``call()``
-  retries the raised error, which is what a transient network fault wants;
-  the single-attempt text calls fail fast instead of persisting the
-  transport's complaint as content.
+A run that failed, was cancelled or stopped early is never an answer, for the text calls no less than for the JSON
+ones: the manager puts how it ended into ``outcome`` (its ``status`` only says that the run is over).
 """
 from __future__ import annotations
 
@@ -30,7 +16,8 @@ import logging
 import re
 import time
 from collections import Counter
-from typing import Any, Awaitable, Callable, MutableMapping, TypeVar
+from itertools import groupby
+from typing import Any, Awaitable, Callable, MutableMapping, NamedTuple, Optional, TypeVar
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -41,9 +28,14 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
+#: How a failed run's text begins ("Error: ..."), for a reader who has only the text.
 _FAILED_AS_CONTENT = ("Error: ", "Cancelled: ")
 _FAILURE_STATUSES = ("error", "limit_reached", "cancelled")
 _HTML_TAG_RE = re.compile(r"</?(?:p|br|pre|code|li|ul|ol|h[1-6])\b")
+
+
+class _NotRetried(RuntimeError):
+    """A refusal the next try would meet again, or a run somebody stopped."""
 
 
 class AgentCaller:
@@ -100,8 +92,6 @@ class AgentCaller:
         #: last, not to your call.
         self.last_instance_id: str | None = None
 
-    # -- single attempts ------------------------------------------------------
-
     async def call_text(
         self,
         agent_type: str,
@@ -121,12 +111,8 @@ class AgentCaller:
     async def _create(
         self, agent_type: str, task: str, *, use_advanced_model: bool, tool_bindings: dict | None = None,
     ) -> tuple[str, str | None]:
-        """One ``create``; returns ``(text, instance_id)``.
-
-        The instance id is returned rather than only stored, because several
-        ``call()``s may run concurrently on one caller (``asyncio.gather``) and
-        the schema feedback must go to the instance that produced the answer,
-        not to whichever create finished last.
+        """One ``create``: ``(text, instance_id)``. The id is returned, not only stored: of several calls at a time
+        each has to send its schema feedback to its own instance.
         """
         params: dict[str, Any] = {
             "operation": "create",
@@ -144,10 +130,8 @@ class AgentCaller:
         instance_id = result.get("instance_id") or None
         if instance_id:
             self.last_instance_id = instance_id
+        self._reject_transport_failure(agent_type, result)
         text = self._result_text(result, agent_type)
-        # Rejected here at the transport seam — not in call() — so that
-        # text-level users (call_text / a pipeline's wrappers) are covered too.
-        self._reject_transport_failure(agent_type, text)
         await self._note(f"✓ {agent_type} ({time.monotonic() - t0:.1f}s)")
         return text, instance_id
 
@@ -161,9 +145,7 @@ class AgentCaller:
     ) -> str:
         """Continue an existing sub-agent, one attempt, return its text.
 
-        The model is resolved per request: a follow-up does NOT inherit the
-        create call's ``use_advanced_model`` — set it again or the follow-up
-        silently runs on the default profile.
+        ``use_advanced_model`` holds for one request: a follow-up does not inherit it from the create call.
         """
         params: dict[str, Any] = {
             "operation": "continue",
@@ -175,11 +157,8 @@ class AgentCaller:
         if tool_bindings:
             params["_tool_bindings"] = tool_bindings
         result = await self._invoke(params, label=instance_id)
-        text = self._result_text(result, instance_id)
-        self._reject_transport_failure("follow_up", text)
-        return text
-
-    # -- structured calls with retry --------------------------------------------
+        self._reject_transport_failure("follow_up", result)
+        return self._result_text(result, instance_id)
 
     async def call(
         self,
@@ -197,45 +176,32 @@ class AgentCaller:
         validation failure is fed back once to the same instance before the
         attempt counts as failed.
         """
+        adapter = None if schema is None else TypeAdapter(schema)
         self.counters[agent_type] = self.counters.get(agent_type, 0) + 1
         self.counters["total"] = self.counters.get("total", 0) + 1
-        last_error: Exception | None = None
 
-        for attempt in range(1 + self.retries):
-            self.check_cancelled()
-            try:
-                return await self._call_once(
-                    agent_type, task, schema=schema, use_advanced_model=use_advanced_model,
-                    tool_bindings=tool_bindings,
-                )
-            except Exception as e:  # noqa: BLE001 — retry covers agent + parse errors
-                last_error = e
-                if attempt < self.retries:
-                    logger.warning(
-                        "Sub-agent %s failed (attempt %d/%d): %s — retrying",
-                        agent_type, attempt + 1, 1 + self.retries, e,
-                    )
-                else:
-                    logger.error(
-                        "Sub-agent %s failed after %d attempts: %s",
-                        agent_type, 1 + self.retries, e,
-                    )
+        async def once(advanced: bool) -> Any:
+            raw, instance_id = await self._create(
+                agent_type, task, use_advanced_model=advanced, tool_bindings=tool_bindings)
+            return await self._validated(raw, adapter, instance_id, advanced, tool_bindings)
 
-        if self.model_fallback and not use_advanced_model:
+        try:
+            return await self._with_retries(f"Sub-agent {agent_type}", lambda: once(use_advanced_model))
+        except _NotRetried:
+            raise
+        except Exception as failed:
+            if not self.model_fallback or use_advanced_model:
+                raise
             logger.warning(
                 "All %d attempts for %s failed — trying advanced-model fallback",
                 1 + self.retries, agent_type,
             )
             self.check_cancelled()
             try:
-                return await self._call_once(
-                    agent_type, task, schema=schema, use_advanced_model=True, tool_bindings=tool_bindings,
-                )
-            except Exception as e:  # noqa: BLE001
+                return await once(True)
+            except Exception as e:
                 logger.error("Advanced-model fallback for %s also failed: %s", agent_type, e)
-
-        assert last_error is not None
-        raise last_error
+                raise failed from None
 
     async def follow_up(
         self,
@@ -247,68 +213,56 @@ class AgentCaller:
         tool_bindings: dict | None = None,
     ) -> Any:
         """Continue a sub-agent and return its JSON result, with retries."""
-        last_error: Exception | None = None
-        for attempt in range(1 + self.retries):
-            self.check_cancelled()
-            try:
-                raw = await self.follow_up_text(
-                    instance_id, message, use_advanced_model=use_advanced_model, tool_bindings=tool_bindings,
-                )
-                return await self._validate(
-                    parse_json_value(raw), schema, instance_id, use_advanced_model, tool_bindings,
-                )
-            except Exception as e:  # noqa: BLE001
-                last_error = e
-                if attempt < self.retries:
-                    logger.warning(
-                        "Follow-up %s failed (attempt %d/%d): %s — retrying",
-                        instance_id, attempt + 1, 1 + self.retries, e,
-                    )
-                else:
-                    logger.error(
-                        "Follow-up %s failed after %d attempts: %s",
-                        instance_id, 1 + self.retries, e,
-                    )
-        assert last_error is not None
-        raise last_error
+        adapter = None if schema is None else TypeAdapter(schema)
+
+        async def once() -> Any:
+            raw = await self.follow_up_text(
+                instance_id, message, use_advanced_model=use_advanced_model, tool_bindings=tool_bindings)
+            return await self._validated(raw, adapter, instance_id, use_advanced_model, tool_bindings)
+
+        return await self._with_retries(f"Follow-up {instance_id}", once)
 
     def check_cancelled(self) -> None:
         """Raise ``asyncio.CancelledError`` if the run was cancelled."""
         if self.cancellation_token and self.cancellation_token.is_cancelled:
             raise asyncio.CancelledError("Run cancelled (user abort)")
 
-    # -- internals ----------------------------------------------------------------
+    async def _with_retries(self, what: str, once: Callable[[], Awaitable[Any]]) -> Any:
+        """The first result of *once* in ``1 + retries`` attempts, else its last error."""
+        attempts = 1 + self.retries
+        for attempt in range(1, attempts + 1):
+            self.check_cancelled()
+            try:
+                return await once()
+            except _NotRetried:
+                self.check_cancelled()  # stopped together with this run: the caller ends as cancelled
+                raise
+            except Exception as e:
+                if attempt == attempts:
+                    logger.error("%s failed after %d attempts: %s", what, attempts, e)
+                    raise
+                logger.warning("%s failed (attempt %d/%d): %s — retrying", what, attempt, attempts, e)
 
-    async def _call_once(
-        self, agent_type: str, task: str, *, schema: type[T] | None, use_advanced_model: bool,
-        tool_bindings: dict | None = None,
+    async def _validated(
+        self, raw: str, adapter: Optional[TypeAdapter], instance_id: str | None,
+        use_advanced_model: bool, tool_bindings: dict | None,
     ) -> Any:
-        raw, instance_id = await self._create(
-            agent_type, task, use_advanced_model=use_advanced_model, tool_bindings=tool_bindings,
-        )
-        return await self._validate(
-            parse_json_value(raw), schema, instance_id, use_advanced_model, tool_bindings,
-        )
-
-    async def _validate(
-        self, value: Any, schema: type[T] | None,
-        instance_id: str | None, use_advanced_model: bool, tool_bindings: dict | None = None,
-    ) -> Any:
-        if schema is None:
-            return _as_object(value)
-        adapter = TypeAdapter(schema)
+        """The object *raw* carries; one that does not fit goes back to its instance once, with the errors."""
+        if adapter is None:
+            return parse_json_object(raw)
         try:
-            return adapter.validate_python(value)
-        except ValidationError as first:
+            return adapter.validate_python(parse_json_value(raw))
+        except ValidationError as misfit:
             if not instance_id:
                 raise
+            errors = _error_lines(misfit)
             self.counters["schema_retries"] = self.counters.get("schema_retries", 0) + 1
             logger.warning(
                 "Result of %s does not match %s — feeding the errors back once: %s",
-                instance_id, getattr(schema, "__name__", schema), _short_errors(first),
+                instance_id, misfit.title, "; ".join(errors),
             )
             raw = await self.follow_up_text(
-                instance_id, _schema_feedback(first), use_advanced_model=use_advanced_model,
+                instance_id, _schema_feedback(errors), use_advanced_model=use_advanced_model,
                 tool_bindings=tool_bindings,
             )
             return adapter.validate_python(parse_json_value(raw))
@@ -319,13 +273,17 @@ class AgentCaller:
             "_user_id": self.user_id,
             "_request_id": self.request_id,
             "_agent": self.agent,
+            # A run that waits for an agent stops for a message to its caller, which is then free to read it.
+            # Code reads no messages: every run it starts would stop before its first step.
+            "_pauses": False,
         })
         result = await self.agent.call_tool(self.tool_name, params)
         if not isinstance(result, dict):
             raise RuntimeError(f"{self.tool_name} returned {type(result).__name__}, expected dict")
         status = result.get("status", "")
         if status in _FAILURE_STATUSES:
-            raise RuntimeError(result.get("error") or f"Sub-agent {label}: {status}")
+            refused = status != "error" or bool(result.get("error_type"))  # an error without a type: it broke
+            raise (_NotRetried if refused else RuntimeError)(result.get("error") or f"Sub-agent {label}: {status}")
         return result
 
     @staticmethod
@@ -335,36 +293,12 @@ class AgentCaller:
             raise RuntimeError(f"Sub-agent {label} returned an empty result")
         return text
 
-    def _reject_transport_failure(self, label: str, raw: str) -> None:
-        """A sub-agent's own failure, handed back AS its answer -- count it,
-        log it, and REFUSE it. It is never a result.
-
-        The refusal is what makes ``_result_text``'s contract hold for text
-        callers too. ``_invoke`` reads ``status`` and treats it as a verdict
-        (error/limit_reached/cancelled raise), but the manager wraps a failed
-        run as ``status="completed"`` with the failure in ``result`` -- so the
-        status check waves it through and the caller receives the transport's
-        complaint as content.
-
-        ⚠️ The counting happens BEFORE the refusal on purpose, and whoever
-        teaches ``_invoke`` to judge from a new field has to keep it that way.
-        ``_invoke`` raises before ``_create`` ever reaches this function, so a
-        verdict that moves up there takes the counter with it -- and that
-        counter is the only number telling a clean run from one that survived
-        thirty network faults (a pipeline reads it for its run report).
-
-        Measured, and the reason this raises instead of only counting: the
-        text callers persist what they get. A pipeline wrote such a text as a
-        record's summary AND into the state the next record reads, without a
-        retry (a single attempt). One 429 and "Error: Agent execution failed:
-        ..." is a published summary, which the next record then reads as its
-        predecessor.
-
-        Raising here also puts the JSON and the text path back on the same
-        contract: ``parse_json_value`` already refuses the same prefix, so
-        without this the two disagreed about the identical string.
-        """
-        if not raw.startswith(_FAILED_AS_CONTENT):
+    def _reject_transport_failure(self, label: str, result: dict[str, Any]) -> None:
+        """Refuse the text of a run that did not complete: it is the reason, and a text caller would store it as
+        the answer. Counted before the raise: the counter tells a clean run from one that survived many failures."""
+        text = str(result.get("result") or "")
+        outcome = result.get("outcome") or ("error" if text.startswith(_FAILED_AS_CONTENT) else "completed")
+        if outcome == "completed":
             return
         self.counters["transport_failures"] = self.counters.get("transport_failures", 0) + 1
         key = f"transport_failures:{label}"
@@ -372,106 +306,66 @@ class AgentCaller:
         logger.warning(
             "Sub-agent %s did NOT answer (transport/lifecycle, not a format "
             "problem): %r. Run total: %d.",
-            label, raw[:120], self.counters["transport_failures"],
+            label, text[:120], self.counters["transport_failures"],
         )
-        raise RuntimeError(f"Sub-agent {label} did not answer: {raw[:200].strip()}")
+        raise (RuntimeError if outcome == "error" else _NotRetried)(
+            f"Sub-agent {label} did not answer: {text[:200].strip()}")
 
     async def _note(self, line: str) -> None:
         if self._progress is not None:
             await self._progress(line)
 
 
-# -- JSON parsing -------------------------------------------------------------------
+#: Where an object or a list of objects opens -- not a `{x}` or `[2]` of the prose around it: a brace before a
+#: quote, a bare key, a comment or its end. A list of strings counts at the beginning of a line.
+_JSON_OPENS = re.compile(r"""(?:\[\s*){0,8}\{\s*(?:["'“”}/#]|\w+\s*:)|^(?:\[\s*){1,8}["']""", re.MULTILINE)
+#: A raw line break inside a string is taken as it stands.
+_DECODER = json.JSONDecoder(strict=False)
+_WORD = re.compile(r"[^\W\d_]{2}")
+#: ``Scene 2:``, ``### Scene 2``, ``2.``
+_NUMBERED = re.compile(r"\W*(?:[^\W\d]+\W+)?(\d+)")
+_ID_KEY = re.compile(r"(?:^|_)(?:id|nr|number|index)$|Id$")
+
 
 def parse_json_value(text: str) -> Any:
-    """Parse the JSON value (object or array) out of a sub-agent's text.
+    """The JSON object or array in a sub-agent's text; several of them on their own are a list.
 
-    Order: the sub-agent's own failure → fences stripped → strict
-    ``json.loads`` → HTML-escaped guard → first ``{…}`` span → a dict of ``repair_json``
-    → a value that begins a line → a list of ``repair_json``. Raises ``ValueError`` when nothing yields a dict or list.
+    Raises ``ValueError`` when there is none, and for a text that is the sub-agent's failure.
     """
-    # FIRST, before any parsing: the sub-agent's own failure, handed back AS
-    # its answer. Callers that come through ``AgentCaller`` no longer reach
-    # this -- ``_reject_transport_failure`` refuses the same prefix one layer
-    # earlier, at the transport seam. It stays because this function is
-    # public and parses whatever it is handed; the two refusing the identical
-    # string is what keeps them from drifting apart again, which is exactly
-    # what happened when only one of them did.
-    #
-    # This has to run before the brace-span and ``repair_json``, not after
-    # them -- measured, because the first version of this guard sat at the end
-    # and never fired for the common case:
-    #
-    #   Error: Agent execution failed: Error code: 429 - {'error': {...}}
-    #     -> repair_json returns {'error': {...}}
-    #     -> the caller's parsed.get("issues", []) yields []
-    #     -> "0 findings", no exception, no retry: a failed review reads as a
-    #        clean result.
-    #
-    # Any brace in a provider's error body is enough. Parsing it would be
-    # parsing the transport's complaint as the agent's answer, so nothing
-    # carrying this prefix is offered to the parser at all -- callers that can
-    # still salvage the text get it unchanged from their own except-branch
-    # (a pipeline's own JSON parse -> markdown replacement table).
+    values = _json_values(text)
+    return values[0] if len(values) == 1 else values
+
+
+def parse_json_object(text: str) -> dict[str, Any]:
+    """The one JSON object a sub-agent was asked for: of several the last, of an array its first."""
+    values = _json_values(text)
+    return _last([value for value in values if isinstance(value, dict)]) or _as_object(values[-1])
+
+
+def _json_values(text: str) -> list[Any]:
+    """The objects and lists that stand in *text*, in their order; ``ValueError`` when there is none."""
+    # A failure is no answer, also where the provider's error body in it would parse.
     if text.startswith(_FAILED_AS_CONTENT):
         raise ValueError(f"Sub-agent did not answer: {text[:200].strip()}")
-
     text = strip_markdown_fences(text)
     try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-
-    # HTML guard. An answer rendered to HTML (the Markdown->HTML output hook did
-    # that until it was removed on 2026-09-30) reads
-    # ``<p>{<br> "a": 1</p>`` or ``<pre><code>{&quot;a&quot;: 1}``. That is
-    # NOT a parse error: repair_json happily returns a dict whose keys are
-    # ``quot;a&quot;`` or whose entries are cut at every <br> — no exception,
-    # a clean-looking empty result. Measured (2026-08-05): twelve
-    # findings silently lost, the result passed the gate. The guard stays for JSON that
-    # still arrives that way (a model writing HTML itself), and says so. It sits
-    # AFTER the fast path (valid JSON carrying <p> in a text field is never
-    # touched) and BEFORE repair_json (the step that makes the damage silent).
-    if "&quot;" in text or _HTML_TAG_RE.search(text):
-        unescaped = html.unescape(re.sub(r"<[^>]+>", " ", text)).strip()
-        healed: Any = None
-        try:
-            healed = json.loads(unescaped)
-        except json.JSONDecodeError:
-            a, b = unescaped.find("{"), unescaped.rfind("}")
-            if a >= 0 and b > a:
-                try:
-                    healed = json.loads(unescaped[a:b + 1])
-                except json.JSONDecodeError:
-                    pass
-        if isinstance(healed, (dict, list)):
-            logger.warning(
-                "JSON arrived HTML-encoded — unescaped and parsed.",
-            )
-            return healed
-
-    a, b = text.find("{"), text.rfind("}")
-    if a >= 0 and b > a:
-        try:
-            candidate = json.loads(text[a:b + 1])
-            if isinstance(candidate, dict):
-                return candidate
-        except json.JSONDecodeError:
-            pass
-
-    repaired = repair_json(text, return_objects=True)
-    # A repaired LIST counts only when it carries at least one object.
-    # repair_json happily extracts `[2]` out of prose like "see items [1]
-    # and [2] in the text" — accepting that as a result means no retry, no
-    # error, and a consumer that sees "0 findings" (a review, 2026-08-19).
-    # A dict-free array as the WHOLE answer still passes via the strict
-    # fast path above.
-    if isinstance(repaired, dict) and repaired:
-        return repaired
-    if value := _value_on_its_own_line(text):
-        return value
-    if isinstance(repaired, list) and any(isinstance(v, dict) for v in repaired):
-        return repaired
+        whole = _DECODER.decode(text)
+    except (ValueError, RecursionError):
+        whole = None
+    if isinstance(whole, (dict, list)):
+        return [whole]
+    values = _values_in(text)
+    if not values and ("&quot;" in text or _HTML_TAG_RE.search(text)):
+        # JSON written as HTML. A repair of it as it stands loses fields without an error.
+        plain = html.unescape(re.sub(r"<[^>]+>", " ", text))
+        values = _values_in(plain)
+        if values:
+            logger.warning("JSON arrived HTML-encoded — unescaped and parsed.")
+        elif not _JSON_OPENS.search(text):
+            text = plain
+    values = values or _values_in(text, repair=True) or _repaired(text)
+    if values:
+        return values
 
     head = text[:300].replace("\n", "\\n")
     tail = text[-150:].replace("\n", "\\n") if len(text) > 450 else ""
@@ -482,25 +376,95 @@ def parse_json_value(text: str) -> Any:
     raise ValueError(f"Could not parse JSON from sub-agent output ({len(text)} chars)")
 
 
-#: A JSON value of more than numbers that begins in the first column.
-_VALUE_ON_A_LINE = re.compile(r'^(?=\{\s*"|\[\s*[\[{"])', re.MULTILINE)
+class _Found(NamedTuple):
+    """A value of a text."""
+
+    value: Any
+    before: str  # the text between the value before it and this one
+    in_sentence: bool  # words stand before it on its line, or before the first of the values it directly follows
 
 
-def _value_on_its_own_line(text: str) -> Any:
-    """The JSON value that begins a line, for prose whose brackets (``{x}``, ``[note]``) misled the steps before; else None.
+def _values_in(text: str, *, repair: bool = False) -> list[Any]:
+    """The values that open in *text*, each read to its own end, as far as they are the answer.
 
-    Only the first such line: behind a broken one it would be one item of a list that ``repair_json`` reads whole.
+    One that does not decode has no end to go on from: with *repair* it is repaired together with the rest of the
+    text, without it there is no result at all.
     """
-    start = _VALUE_ON_A_LINE.search(text)
-    try:
-        return json.JSONDecoder().raw_decode(text, start.start())[0] if start else None
-    except (ValueError, RecursionError):
-        return None
+    found: list[_Found] = []
+    end, in_sentence = 0, False
+    while opened := _JSON_OPENS.search(text, end):
+        before = text[end:opened.start()]
+        if not found or _WORD.search(before):
+            in_sentence = bool(_WORD.search(before.rpartition("\n")[2]))
+        try:
+            value, end = _DECODER.raw_decode(text, opened.start())
+        except (ValueError, RecursionError) as problem:
+            if not repair:
+                return []
+            found += [_Found(value, "" if at else before, in_sentence)
+                      for at, value in enumerate(_repaired(text[opened.start():], str(problem)))]
+            break
+        found.append(_Found(value, before, in_sentence))
+    return _the_answer([one for one in found if one.value] or found[:1])
 
 
-def parse_json_object(text: str) -> dict[str, Any]:
-    """``parse_json_value`` narrowed to a dict (first dict of a list, else error)."""
-    return _as_object(parse_json_value(text))
+def _the_answer(found: list[_Found]) -> list[Any]:
+    """The values that count. Items all do: numbered ones, and any that no word stands between. Otherwise a value on
+    a line of its own counts before one mentioned in a sentence, and of two objects with the same fields the later
+    (a draft, then the answer)."""
+    numbers = [_number_before(one) for one in found]
+    if None not in numbers and len(set(numbers)) == len(found):
+        return [one.value for one in found]
+    own_line = [one for one in found if not one.in_sentence]
+    counting = [one for one in found if not one.in_sentence or any(_empties(own.value, one.value) for own in own_line)]
+    values = [value for value, _ in groupby(one.value for one in counting or found)]
+    if (len(values) == 2 and all(isinstance(value, dict) for value in values) and values[0].keys() == values[1].keys()
+            and any(_WORD.search(one.before) for one in found[1:])
+            and not any(_ID_KEY.search(key) and values[0][key] != values[1][key] for key in values[0])):
+        values = [_last(values)]
+    if len(values) < len(found):
+        logger.warning("Sub-agent gave %d JSON values, %d counted: the others are a draft, an example or said twice",
+                       len(found), len(values))
+    return values
+
+
+def _number_before(one: _Found) -> str | None:
+    """The number a value is given on the line before it, or on its own."""
+    lines = [line for line in one.before.splitlines() if re.search(r"\w", line) and not line.startswith("```")]
+    number = _NUMBERED.match(lines[-1]) if lines else None
+    return number[1] if number else None
+
+
+def _last(objects: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The last of *objects*, or the one before it that it only empties: ``{"issues": []}`` after the issues shows
+    what an answer without any would be."""
+    return next((one for one in reversed(objects[:-1]) if _empties(objects[-1], one)), objects[-1]) if objects else None
+
+
+def _empties(later: Any, earlier: Any) -> bool:
+    """Whether no list in *later* has an item, but one of *earlier* does, in a field that *later* leaves empty."""
+    return (isinstance(later, dict) and isinstance(earlier, dict) and not _has_items(later)
+            and any(_has_items(earlier.get(key)) for key, value in later.items() if not value or isinstance(value, dict)))
+
+
+def _has_items(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(map(_has_items, value.values()))
+    return isinstance(value, list) and bool(value)
+
+
+def _repaired(text: str, problem: str = "no JSON value opens in it") -> list[Any]:
+    """What json-repair reads out of *text*, said in the log: a cut-off value lacks its end after it. It returns one
+    value, or a list of several; what it made of prose has no object in it and is left out."""
+    repaired = repair_json(text)
+    several = isinstance(repaired, list) and (
+        text.startswith("{") or any(isinstance(value, list) for value in repaired[:1]))
+    values = [value for value in (repaired if several else [repaired])
+              if isinstance(value, dict) and value
+              or isinstance(value, list) and any(isinstance(item, dict) for item in value)]
+    if values:
+        logger.warning("JSON of a sub-agent is damaged (%s) — repaired", problem)
+    return values
 
 
 def _as_object(value: Any) -> dict[str, Any]:
@@ -516,18 +480,14 @@ def _as_object(value: Any) -> dict[str, Any]:
     raise ValueError(f"Expected a JSON object, got {type(value).__name__}")
 
 
-def _short_errors(err: ValidationError, limit: int = 8) -> str:
-    parts = []
-    for e in err.errors()[:limit]:
-        loc = ".".join(str(p) for p in e["loc"]) or "<root>"
-        parts.append(f"{loc}: {e['msg']}")
-    return "; ".join(parts)
+def _error_lines(err: ValidationError, limit: int = 8) -> list[str]:
+    return [f"{'.'.join(str(p) for p in e['loc']) or '<root>'}: {e['msg']}" for e in err.errors()[:limit]]
 
 
-def _schema_feedback(err: ValidationError) -> str:
+def _schema_feedback(errors: list[str]) -> str:
     return (
         "Your answer does not match the expected JSON format:\n"
-        + "\n".join(f"- {line}" for line in _short_errors(err).split("; "))
+        + "\n".join(f"- {line}" for line in errors)
         + "\n\nReturn ONLY the corrected, COMPLETE JSON answer — same "
         "structure, no explanation, no Markdown fences."
     )

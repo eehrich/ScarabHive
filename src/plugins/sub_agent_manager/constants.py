@@ -2,19 +2,8 @@
 
 from __future__ import annotations
 
-#: An aborted run comes back as TEXT ("Error: ..."/"Cancelled: ..."), while
-#: `status` said "completed" regardless -- so a failed reviewer read like a
-#: clean result, and every consumer had to re-derive the truth from the prefix.
-#: The outcome now travels in its OWN field, next to the lifecycle status.
-#:
-#: Deliberately not in `status` itself, though that is where it belongs: the
-#: caller (agent_caller._invoke) raises the moment `status` names a failure,
-#: and it raises BEFORE the transport-failure counter runs -- the counter that
-#: tells a run which survived thirty network errors from a clean one. Moving
-#: the verdict into `status` would silently switch that guard off. Counting
-#: comes before judging; until the caller counts first, the verdict lives here
-#: and `status` keeps meaning "the run is over".
-_ABORT_STATUS = (("Error:", "error"), ("Cancelled:", "cancelled"))
+#: A run that is over answers with ``status`` "completed" and says how it ended in ``outcome``: completed, paused,
+#: error or cancelled. ``status`` names a failure only where nothing ran.
 
 #: An aborted outcome as the job status it gives and the status it stores on the instance --
 #: the same word in both, and in the background and the blocking way alike.

@@ -34,7 +34,7 @@ class _LLM:
 
     def __init__(self, *, same_args=False, same_args_from=None, tools_on_final=False,
                  text_on_final="summary of what I have", text_steps=False, empty_from_call=None,
-                 blank_calls=(), server_error_on=None, cancel_on=None, append_on_final=None):
+                 blank_calls=(), server_error_on=None, cancel_on=None, append_on_final=None, signed=False):
         self.seen = []
         self.agent = None  # set by _run
         self._same_args = same_args
@@ -47,6 +47,7 @@ class _LLM:
         self._server_error_on = server_error_on
         self._cancel_on = cancel_on
         self._append_on_final = append_on_final
+        self._signed = signed
 
     def supports_streaming(self):
         return True
@@ -74,6 +75,8 @@ class _LLM:
             args = "{}" if same else '{"n": %d}' % n
             answer = {"role": "assistant", "content": self._text_on_final if final else None,
                       "tool_calls": [_tool_call(n, args)]}
+        if self._signed:
+            answer["reasoning_details"] = [{"type": "reasoning.encrypted", "data": f"sealed {n}"}]
         yield {"type": "final", "assistant": answer}
 
     async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None):
@@ -181,8 +184,7 @@ async def _run(llm, *, max_steps=5, hooks=(), fallback=None, session="final_call
         agent.agent_config.max_steps = max_steps
         # Pinned: a default change must not stop a blocking test from blocking.
         agent._loop_detection_config = {"history_size": 20, "exact_match_threshold": 3,
-                                        "sequence_threshold": 2, "block_after_threshold": 5,
-                                        "auto_unblock_after_steps": 3}
+                                        "sequence_threshold": 2, "block_after_threshold": 5}
         agent.llm = llm
         llm.agent = agent
         if fallback is not None:
@@ -450,9 +452,8 @@ async def test_an_empty_final_call_persists_no_continue_nudge():
 
 @pytest.mark.asyncio
 async def test_tool_calls_blocked_on_the_final_call_leave_nothing_unanswered():
-    """The same call every time: loop detection blocks it on the last step and
-    on the final call. The validator repairs the step's orphan on the next
-    request; after the final call there is none, so the loop must."""
+    """The same call every time: loop detection drops it on the last step and on the final call, after which no
+    request follows that a validator could repair."""
     llm = _LLM(same_args=True, tools_on_final=True, text_on_final=None)
     hook = _RecordsPreLLM(validate=True)
     events, executed, stored = await _run(llm, hooks=[(HookType.PRE_LLM_CALL, "test.final_call.validates", hook)])
@@ -462,7 +463,8 @@ async def test_tool_calls_blocked_on_the_final_call_leave_nothing_unanswered():
     assert not _orphans(stored), f"unanswered tool calls in the session: {_orphans(stored)}"
     assert all(m.content or m.tool_calls for m in stored if m.role == "assistant"), "an empty assistant message"
     tail = _LAST_LIVE[[m.injected_by for m in _LAST_LIVE].index(MAX_STEPS_REQUEST):]
-    assert [m.injected_by for m in tail] == [MAX_STEPS_REQUEST], f"the loop added after the final call: {tail}"
+    assert [m.injected_by for m in tail if m.injected_by] == [MAX_STEPS_REQUEST], (
+        f"the loop added after the final call: {tail}")
 
 
 @pytest.mark.asyncio
@@ -487,6 +489,17 @@ async def test_text_with_only_blocked_tool_calls_on_the_final_call_is_the_answer
     assert _outcome(events) == (["here is my answer"], [])
     assert stored[-1].role == "assistant" and stored[-1].content == "here is my answer", stored[-1]
     assert not stored[-1].tool_calls, stored[-1].tool_calls
+
+
+@pytest.mark.asyncio
+async def test_sealed_reasoning_is_given_up_for_the_answer_that_lost_its_calls_only():
+    """A provider refuses the reasoning of a turn whose tool call is gone. The turns before it stay as they were sent."""
+    _, _, stored = await _run(_LLM(same_args=True, tools_on_final=True, text_on_final="here is my answer", signed=True))
+
+    answers = [m for m in stored if m.role == "assistant"]
+    assert answers[-1].content == "here is my answer" and not answers[-1].tool_calls, f"fixture: {answers[-1]}"
+    assert [bool(m.rd_orphaned) for m in answers] == [False] * 5 + [True]
+    assert all(m.reasoning_details for m in answers), [m.reasoning_details for m in answers]
 
 
 @pytest.mark.asyncio

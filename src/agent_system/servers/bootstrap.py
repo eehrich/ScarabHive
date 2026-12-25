@@ -1,10 +1,4 @@
-"""Server bootstrap for plugin system.
-
-Thin facade over ``agent_system.runtime``: discovering, declaring and building
-the configured servers lives there now, in one place instead of in every
-entry point. This function keeps its signature and its behaviour -- callers
-(tests, plugins' own tools, InitializationService) do not need to know.
-"""
+"""Starts the configured tool servers in one call, for callers that keep no Runtime (runtime.py)."""
 from __future__ import annotations
 
 import logging
@@ -17,9 +11,6 @@ logger = logging.getLogger(__name__)
 
 
 def bootstrap_servers(config: AgentSystemConfig, registry: ToolServerRegistry) -> None:
-    """Discover and register all configured tool servers into *registry*.
-
-    Everything enabled is built here (eager), as before.
-    """
+    """Build every enabled tool server and register it in *registry*."""
     configure_process_singletons(config)
     Runtime(config, registry=registry).start()

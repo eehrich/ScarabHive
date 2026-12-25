@@ -15,6 +15,7 @@ walker that builds and a walker that does not are indistinguishable.
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -183,7 +184,7 @@ class TestOnlyALazyDeclarationMayAnswer:
         )
 
         # a set: the walk's ORDER is registration order, not a contract
-        assert set(service._get_registry_tools()) == {"probe_lazy", "probe_plain"}
+        assert set(service.visible_servers()) == {"probe_lazy", "probe_plain"}
 
 
 class TestToolVisibilityDoesNotBuild:
@@ -256,6 +257,42 @@ class TestToolVisibilityDoesNotBuild:
 
         assert service._is_tool_visible("hidden") is False
         assert service._is_tool_visible("plain") is True, "no flag at all means visible"
+
+
+@pytest.mark.parametrize("allowed", [["*"], ["*_execute_task"], [f"{name}/*" for name in VISIBILITIES]])
+async def test_an_agent_is_offered_the_tool_visible_agents_only(monkeypatch, allowed):
+    """Every configured agent is in the plugin registry as well, and what came from there was not asked: an agent with
+    ``visibility: ui`` or ``private`` was a tool of every agent whose patterns reach it."""
+    from agent_system.tools.integration import ToolServerIntegration
+
+    def agent(visibility, **agent_config):
+        return ToolServerConfig(type="basic_agent", enabled=True,
+                                agent_config=AgentConfig(llm_profile="normal", **agent_config),
+                                metadata=AgentMetadata(visibility=visibility))
+
+    config = AgentSystemConfig(
+        llm_system=LLMSystemConfig(
+            models={"m": LLMModelConfig(provider="openai", model="m", api_key="fake")},
+            profiles={"normal": LLMProfile(model_ref="m")},
+            default_profile="normal",
+        ),
+        plugins=PluginsConfig(plugin_dirs=[str(REPO / "src" / "plugins")], servers={
+            "probe_caller": agent("private", tools=ToolConfig(allowed=allowed)),
+            **{name: agent(visibility) for name, visibility in VISIBILITIES.items()},
+        }),
+    )
+    monkeypatch.setattr(Runtime, "last_started", Runtime.last_started)  # start() sets it: given back afterwards
+    caller = Runtime(config).start().registry.get("probe_caller")
+    integration = ToolServerIntegration(config=config)
+    integration.initialized = integration.servers_bootstrapped = True
+    caller._tool_integration_manager.tool_integration = integration
+    monkeypatch.setattr(caller._tool_integration_manager, "setup_tool_integration", AsyncMock())
+    assert set(VISIBILITIES) <= set(integration.plugin_registry.list_servers()), "fixture: not the real wiring"
+
+    offered = {schema["function"]["name"] for schema in await caller.build_llm_tool_schemas()}
+
+    ours = {f"{name}_execute_task" for name in [*VISIBILITIES, "probe_caller"]}
+    assert offered & ours == {"probe_tool_execute_task", "probe_both_execute_task"}
 
 
 class TestTheRoleGateIsPartOfTheView:

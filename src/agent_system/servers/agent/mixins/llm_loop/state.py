@@ -214,6 +214,8 @@ class StepState:
     hook_metadata: Dict[str, Any] = field(default_factory=dict)
     content_format: str = "text"
     pending_intervention_msg: Optional[ChatMessage] = None
+    #: The answers of the calls loop detection dropped, by their position in the assistant message.
+    dropped_calls: Dict[int, ChatMessage] = field(default_factory=dict)
     tool_messages: list = field(default_factory=list)
 
     def ended(self) -> bool:

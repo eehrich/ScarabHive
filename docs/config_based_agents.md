@@ -149,7 +149,8 @@ enabled.
 Further knobs -- `loop_detection`, `reasoning_loop`, `auto_escalate_on_stuck`,
 `escalate_rounds`, `escalate_max_calls`, `escalate_error_streak`,
 `output_cap_notes` -- are documented on `AgentConfig` in
-`src/agent_system/config/models/agent.py`.
+`src/agent_system/config/models/agent.py`; the first two also under
+[Stuck Runs](_arch_agent_architecture.md#stuck-runs).
 
 ## LLM profiles
 
@@ -345,11 +346,10 @@ their HTML comments (they reach the model) and cannot `{% include %}`.
 
 **When something is wrong:** a missing template file fails the first render
 (agents built lazily are checked at start); a template that renders empty logs
-a warning and the default prompt is used; a Jinja error in a template file
-sends the unrendered text with a warning; in an inline `system_prompt` -- an
-`{% include %}` among them -- it replaces the whole prompt with the built-in
-default ("You are an assistant agent."), with a warning; an undefined variable
-renders as an empty string, without a warning.
+a warning and the default prompt is used; a Jinja error sends the unrendered
+text with a warning, for a template file and for an inline `system_prompt` (an
+`{% include %}` in one is such an error); an undefined variable renders as an
+empty string, without a warning.
 
 The bodies of `skills.always` and the index of `skills.on_demand` are appended
 after whichever prompt won.
@@ -566,6 +566,9 @@ tools:
   its own entry. A tool name carries its instance as prefix --
   `file_ops/read_file` matches nothing, `file_ops/file_ops_read_file` does.
 - `"*"` allows everything; a bare `server` (no slash) means all its tools.
+- `*`, `?` and `[...]` work on both sides of the slash (`*_ops/*_read_file`);
+  without a slash the pattern is matched against the tool names of every server
+  (`*_read_file`). Upper and lower case count.
 - Tools of external MCP servers use the dot form `server.*`; `server/*` does
   not match them.
 - An empty `allowed` means **no tools**. `blocked` is applied after `allowed`.

@@ -13,7 +13,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from agent_system.config.models import AgentConfig, AgentSystemConfig, ToolServerConfig
+from agent_system.core.agent_caller import AgentCaller
 from agent_system.servers.agent.components.session_tracking import SessionTracker
+from agent_system.servers.agent.components.session_tree import written_above
 from agent_system.services.session_manager import SessionManager
 from agent_system.services.session_service import SessionService
 from agent_system.tools.base import ToolServerRegistry
@@ -40,6 +42,11 @@ async def setup(tmp_path):
         if kwargs["request_id"].rsplit("_", 2)[-2] == "async":
             await release.wait()             # a background job at work until the test lets it end
         answer = answers.pop(0) if answers else "done"
+        if kwargs.get("pauses_for") and written_above(kwargs["pauses_for"]):   # as the step loop asks
+            answer = PAUSED
+        if isinstance(answer, dict) and "type" in answer:
+            yield answer
+            return
         # a paused run's final says so (Agent.run_events(pauses_for=...)); a plain string is an answer of the model
         yield {"type": "final", **(answer if isinstance(answer, dict) else {"summary": answer})}
 
@@ -87,6 +94,45 @@ async def test_a_blocking_run_is_handed_its_callers_call_and_a_background_job_is
         await asyncio.sleep(0.01)
     assert "pauses_for" not in runs[2]       # nobody waits on it: the person writing must not stop it
     release.set()
+
+
+async def test_a_run_started_by_code_answers_although_the_person_wrote(setup):
+    """The message waits for the caller's next step, and code that calls agents has none: each run it started stopped
+    before its first step, and each retry of it again."""
+    server, _, runs, _, _ = setup
+
+    host = Mock(call_tool=lambda tool, params: server.manage_sub_agent(params))
+    kept = await _written_to("main")
+    caller = AgentCaller(host, sam_instance="sam", session_id=PARENT, user_id=USER, request_id=CALL, retries=0)
+    assert await caller.call_text("worker", "build") == "done"
+    assert await caller.follow_up_text(caller.last_instance_id, "more") == "done"
+    assert ["pauses_for" in run for run in runs] == [False, False]
+    del kept
+
+
+@pytest.mark.parametrize("said, outcome, stored_status", [
+    ("Error: 429 is what the log says, twice.", "completed", "active"),
+    ("Cancelled: three of the orders.", "completed", "active"),
+    ({"type": "error", "message": "no model answered"}, "error", "failed"),
+    ({"type": "cancelled"}, "cancelled", "cancelled"),
+])
+@pytest.mark.parametrize("how", ["create", "continue", "background"])
+async def test_the_outcome_is_the_runs_not_its_first_word(setup, how, said, outcome, stored_status):
+    server, sessions, _, answers, release = setup
+    release.set()
+    if how == "continue":
+        first = await call(server, operation="create", agent_type="worker", task="read the log")
+        answers.append(said)
+        ended = await call(server, operation="continue", instance_id=first["instance_id"], message="go on")
+    else:
+        answers.append(said)
+        ended = await call(server, operation="create", agent_type="worker", task="read the log",
+                           blocking=how != "background")
+        if how == "background":
+            ended = await call(server, operation="wait", instance_id=ended["instance_id"])
+    assert ended["outcome"] == outcome, ended
+    stored = (await sessions.load_session(USER, PARENT))["metadata"]["sub_agents"][ended["instance_id"]]
+    assert stored["status"] == stored_status, stored
 
 
 async def test_a_paused_run_comes_back_paused_with_its_instance_open(setup):
