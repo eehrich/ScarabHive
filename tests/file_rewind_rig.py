@@ -166,7 +166,8 @@ class Rig:
 
     async def turn(self, question: str, *rounds: List[Dict[str, Any]], agent: Optional[Agent] = None,
                    session_id: str = SESSION, user: str = USER, request_id: Optional[str] = None,
-                   before_round: Optional[Dict[int, Any]] = None) -> ScriptedModel:
+                   before_round: Optional[Dict[int, Any]] = None,
+                   tool_bindings: Optional[Dict[str, Any]] = None) -> ScriptedModel:
         """One turn of the conversation: the question, the model's rounds of calls, its answer."""
         agent = agent or self.agent()
         tracker = agent._session_tracker
@@ -177,7 +178,8 @@ class Rig:
         agent.llm = model
         request_id = request_id or f"run{next(_ids)}"
         self.request_ids.append(request_id)
-        async for _ in agent.run_events(question, request_id=request_id, session_id=session_id):
+        async for _ in agent.run_events(question, request_id=request_id, session_id=session_id,
+                                        tool_bindings=tool_bindings):
             pass
         return model
 

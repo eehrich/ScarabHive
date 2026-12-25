@@ -254,6 +254,8 @@ def _walk(root: Path, look: _Look, limit: int, clock: Clock, private: Private) -
     count = 0
 
     def unreadable(error: OSError) -> None:
+        if not os.path.lexists(root) and root.parent.is_dir():
+            return              # not made yet: it holds nothing. (Its drive gone, nothing is known of it.)
         look.unknown.add(key_of(error.filename or root))
 
     for base, dirs, files in os.walk(root, onerror=unreadable, followlinks=False):
@@ -537,6 +539,8 @@ class Snapshot:
 
     def saw(self, path: Path, state: State) -> bool:
         """Whether the look before the call found ``path`` as ``state``: what differs now changed since."""
+        if not inside(path, self.directories):
+            return False            # git was asked about the directories alone: not listed says nothing here
         try:
             return state.same(self._before(path, Budget(self.limits))[0])
         except (OSError, subprocess.SubprocessError, TooBig):

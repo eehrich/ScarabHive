@@ -94,7 +94,7 @@ class ChangeNotices(FileOpsBase):
             head, previous = turn
             try:
                 held = self.held_root()
-            except ValueError:     # held to a folder it cannot use: told of no other -- and nothing booked as told
+            except ValueError:     # held to no folder it can use: told of no other -- and nothing booked as told
                 return unchanged
             engine = self._notice_engine()
             if engine is None:

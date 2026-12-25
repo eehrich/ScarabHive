@@ -43,9 +43,9 @@ from .targets import (
     is_untracked,
     plan_for,
     recorded_types,
+    roots_of_the_run,
     runs_in_background,
     server_instance,
-    server_roots,
     server_type,
     still_going,
     tool_of,
@@ -178,16 +178,17 @@ class Recording(RunTracking):
             logger.exception("file_checkpoints: recording what %s left failed", context.tool_call)
         return _pass(context)
 
-    def _snapshot_roots(self, agent: Any) -> List[Tuple[str, Path]]:
-        """(server, directory) of every file tool server the agent may write with -- the directories a
-        rewind may write to, so the only ones worth looking at."""
+    def _snapshot_roots(self, agent: Any) -> Tuple[List[Tuple[str, Path]], List[str]]:
+        """(server, directory) of every file tool server this run may write with -- the directories a
+        rewind may write to, so the only ones worth looking at -- and the servers that refuse this run."""
         registry = getattr(agent, "registry", None)
         tools = getattr(getattr(agent, "agent_config", None), "tools", None)
         allowed = list(getattr(tools, "allowed", None) or [])
         if registry is None or not allowed:
-            return []
+            return [], []
         kinds = set(recorded_types())
         pairs: List[Tuple[str, Path]] = []
+        refusing: List[str] = []
         for name in registry.list():
             if not server_matches_patterns(name, allowed):
                 continue
@@ -196,14 +197,17 @@ class Recording(RunTracking):
                 continue
             if getattr(instance, "read_only", False) or getattr(getattr(instance, "sandbox", None), "read_only", False):
                 continue
-            pairs.extend((name, root) for root in server_roots(instance))
-        return pairs
+            try:
+                pairs.extend((name, root) for root in roots_of_the_run(instance))
+            except ValueError:
+                refusing.append(name)
+        return pairs, refusing
 
     async def _look_before(self, context: HookContext, ref: RunRef, agent: Any, tool: str) -> Tuple[bool, str]:
         """Look at the agent's directories before a call that writes without naming its paths.
         (looked, why not): not looked and no reason -- the agent has no directory to look at."""
         try:
-            roots = self._snapshot_roots(agent)
+            roots, refusing = self._snapshot_roots(agent)
             if not roots:
                 return False, ""
             user_dir = self.root / ".snapshots" / safe_user(ref.user_id)
@@ -211,6 +215,7 @@ class Recording(RunTracking):
             if caches is None:
                 caches = self._caches[ref.user_id] = Caches(user_dir / "loose")
             snap = Snapshot(roots, self.snapshot_limits, user_dir / "calls" / uuid.uuid4().hex, caches, self.root)
+            snap.unseen_before.update(f"the folders of {name}, which refuses this run" for name in refusing)
         except Exception:  # noqa: BLE001 - the call runs counted
             logger.exception("file_checkpoints: finding the directories to look at before %s failed", tool)
             return False, "the look before it failed"

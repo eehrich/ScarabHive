@@ -250,7 +250,8 @@ tools:
 # Parameters every tool above takes only from a run's tool bindings: in no tool schema, so the model never sets
 # one (tool_bindings.py). A run started with `tool_bindings: {"<instance>/*": {root: <folder>}}` -- a state
 # machine's project, a caller's -- has each call held to that folder: paths, listings and searches. It must lie
-# inside allowed_directories; relative paths count as without it, and a refusal names it.
+# inside allowed_directories; relative paths count as without it, and a refusal names it. A run without it has all
+# of allowed_directories -- or, on an instance with `require_root: true`, every call refused.
 bound_only:
   root:
     type: string
@@ -264,6 +265,12 @@ config:
   # Read-only mode: the write tools (manage, replace_string_in_file) are not
   # rendered, and the server refuses them if one is called anyway.
   read_only: false
+
+  # true: only a run held to a folder (bound_only: root, above) is answered,
+  # every other call is refused. For an instance whose folders belong to
+  # several runs at once. An empty text (an unset ${VAR}) counts as true; a
+  # key with nothing behind it is as not written.
+  require_root: false
 
   # Writes into a .git folder or a repository folder without that name
   # (bare, or with a commondir), and deleting, moving or renaming one, are

@@ -84,18 +84,18 @@ async def registered():
     await _unregister()
 
 
-def _file_ops(name: str, *roots: Path):
-    config = ToolServerConfig(type="file_ops", enabled=True)
+def _file_ops(name: str, *roots: Path, **settings: Any):
+    config = ToolServerConfig(type="file_ops", enabled=True, **settings)
     config.allowed_directories = [str(root) for root in roots]
     config.search = {"enable_indexing": False, "enable_semantic_search": False, "index_on_startup": False}
     return FILE_OPS(name=name, system_config=AgentSystemConfig(), server_config=config)
 
 
-def _agent(*roots: Path, hook: Optional[dict[str, Any]] = None, name: str = "coder_probe") -> Agent:
+def _agent(*roots: Path, hook: Optional[dict[str, Any]] = None, name: str = "coder_probe", **settings: Any) -> Agent:
     """A real Agent whose file tools reach ``roots`` (none: no file tools at all).
 
     ``hook`` is the agent's override of the hook; None leaves it out, so the
-    schema default decides.
+    schema default decides. ``settings`` are the file tools'.
     """
     llm_system = LLMSystemConfig(
         models={"gpt-4": LLMModelConfig(provider="openai", model="gpt-4", api_key="fake-key")},
@@ -103,7 +103,7 @@ def _agent(*roots: Path, hook: Optional[dict[str, Any]] = None, name: str = "cod
     registry = ToolServerRegistry()
     allowed = []
     if roots:
-        registry.register("proj_fs", _file_ops("proj_fs", *roots))
+        registry.register("proj_fs", _file_ops("proj_fs", *roots, **settings))
         allowed = ["proj_fs/*"]
     agent_config = AgentConfig(max_steps=5, llm_profile="normal", tools=ToolConfig(allowed=allowed))
     if hook is not None:
@@ -676,6 +676,26 @@ async def test_a_run_held_to_a_folder_reads_that_folders_file(registered, projec
     [held] = await notes(str(project / "app"))
     assert "the held project" in held and "the whole sandbox" not in held
     assert await notes(str(project.parent)) == [], "a run held to a folder it cannot use read the configured root's"
+
+
+async def test_a_run_held_to_none_reads_no_file_where_its_tools_require_a_folder(registered, project, caplog):
+    """file_ops's require_root: the sandbox holds the folders of other runs, so its AGENTS.md is not this run's --
+    neither found by itself nor named by the hook's own root."""
+    (project / "AGENTS.md").write_text("the whole sandbox\n", encoding="utf-8")
+    (project / "app").mkdir()
+    (project / "app" / "AGENTS.md").write_text("the held project\n", encoding="utf-8")
+
+    async def notes(hook: dict[str, Any], session: str, bindings: Optional[dict[str, Any]] = None) -> list[str]:
+        agent, model = _agent(project, hook=hook, require_root=True), _Model()
+        agent.llm = model
+        [event async for event in agent.run_events("task", session_id=session, tool_bindings=bindings)]
+        return model.notes(0)
+
+    assert await notes({"enabled": True}, "none") == []
+    assert await notes({"enabled": True, "root": str(project)}, "none-named") == []
+    assert "held to no folder" in caplog.text
+    [held] = await notes({"enabled": True}, "held", {"proj_fs/*": {"root": str(project / "app")}})
+    assert "the held project" in held and "the whole sandbox" not in held
 
 
 async def test_a_nested_root_is_part_of_the_project_around_it(registered, project):

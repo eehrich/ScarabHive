@@ -160,7 +160,7 @@ class ProjectInstructionsPlugin(SchemaBasedPluginHook):
         there, whatever the configured root says: that folder's file is the one read."""
         try:
             held = held_tool_roots(context)
-        except ValueError as refused:   # held to a folder its tools cannot use: no other folder's file
+        except ValueError as refused:   # held to no folder its tools can use: no other folder's file
             self._report(agent_name, f"its file tools are {refused} -- no project instructions")
             return None
         if len(held) > 1:
@@ -235,7 +235,7 @@ def file_tool_roots(context: HookContext) -> list[Path]:
 def held_tool_roots(context: HookContext) -> list[Path]:
     """The folders this run's tool bindings hold the file tools of this call to (``held_root()`` -- file_ops's
     bound ``root``), each once; none for a run without. ValueError (``held_root``'s) for a run held to a folder
-    its tools cannot use."""
+    its tools cannot use, or to none where they require one."""
     held: list[Path] = []
     for server in file_tool_servers(context):
         held_root = getattr(server, "held_root", None)

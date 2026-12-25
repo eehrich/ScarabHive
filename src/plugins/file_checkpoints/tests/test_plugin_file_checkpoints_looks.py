@@ -10,7 +10,8 @@ What is pinned:
 * over the limits nothing is read before the look gives up, the time is asked for at every
   file, and a look that ran out of it leaves the next one less to do;
 * a call whose work goes on after it returned is counted, and so is a rename that changes
-  no more than the case of a name.
+  no more than the case of a name;
+* in a run held to one folder only that folder is recorded, by a look and by a call it refuses.
 """
 from __future__ import annotations
 
@@ -44,6 +45,7 @@ from file_checkpoints_shell import (
     shell_of,
 )
 from file_rewind_rig import Rig, call, create, delete, move, rename
+from file_rewind_rig import replace as put
 from plugins.file_checkpoints import fs, limits, snapshot, work_tree
 from plugins.file_checkpoints.targets import UNTRACKED
 from plugins.file_ops import operations
@@ -502,6 +504,128 @@ class TestACaseOnlyRename:
 
         assert os.listdir(rig.work) == ["Notes.txt"], "fixture: not renamed"
         assert counted(await listing(rig)) == ["shell_execute (partly not recorded: the case of a name)"]
+
+
+class TestARunHeldToOneFolder:
+    """file_ops's bound ``root``: the sandbox beside the folder is other runs'."""
+
+    @staticmethod
+    def _two_folders(rig: Rig, in_git: bool = False) -> dict:
+        """mine and theirs, each with a file; the binding to mine."""
+        for name in ("mine", "theirs"):
+            (rig.work / name).mkdir()
+            (rig.work / name / f"{name}.txt").write_text(f"{name} before")
+        _start(rig.work, in_git)
+        return {"tool_bindings": {"fs/*": {"root": str(rig.work / "mine")}}}
+
+    @staticmethod
+    def _two_runs_work(rig: Rig) -> None:
+        for name in ("mine", "theirs"):
+            (rig.work / name / f"{name}.txt").write_text(f"{name} after")
+
+    @in_and_outside_git
+    async def test_what_another_run_changes_meanwhile_is_not_undone_with_it(self, rig, in_git):
+        held = self._two_folders(rig, in_git)
+
+        await run(rig, lambda: self._two_runs_work(rig), **held)
+        assert changed(await listing(rig)) == {"mine.txt": "modified"}
+        report = await rewind(rig)
+
+        assert report["status"] == REWOUND, report["text"]
+        assert (rig.work / "mine" / "mine.txt").read_text() == "mine before"
+        assert (rig.work / "theirs" / "theirs.txt").read_text() == "theirs after"
+
+    @in_and_outside_git
+    @pytest.mark.parametrize("bound", [True, False], ids=["held", "held to none"])
+    @pytest.mark.parametrize("what", ["delete", "create", "edit"])
+    async def test_nor_is_it_with_a_call_the_folder_refuses(self, rig, monkeypatch, in_git, bound, what):
+        """All calls of a step are planned before the first runs: the other run writes while the command goes on."""
+        held, theirs = self._two_folders(rig, in_git), rig.work / "theirs" / "theirs.txt"
+        monkeypatch.setattr(rig.fs, "require_root", not bound)
+        refused = {"delete": delete(theirs.parent, recursive=True), "create": create(theirs, "x", overwrite=True),
+                   "edit": put(theirs, "before", "x")}[what]
+        shell = shell_of(rig)
+        shell.commands.append(lambda: self._two_runs_work(rig))
+
+        model = await rig.turn("both", [refused, call(shell._tool)], agent=agent_of(rig), **(held if bound else {}))
+        assert model.results[0]["error_type"] == "SecurityError", "fixture: the call was let through"
+        assert "theirs.txt" not in changed(await listing(rig))
+        await rewind(rig)
+
+        assert theirs.read_text() == "theirs after"
+
+    @in_and_outside_git
+    async def test_a_folder_a_command_makes_again_is_recorded(self, rig, in_git):
+        held, mine = self._two_folders(rig, in_git), rig.work / "mine"
+
+        def again() -> None:
+            mine.mkdir()
+            (mine / "mine.txt").write_text("mine again")
+            (mine / "new.txt").write_text("new")
+
+        await run(rig, lambda: shutil.rmtree(mine), question="away", **held)
+        await run(rig, again, question="and back", **held)
+        entries = await listing(rig)
+        assert changed(entries[-1:]) == {"mine.txt": "created", "new.txt": "created"} and counted(entries) == []
+        report = await rewind(rig)
+
+        assert report["status"] == REWOUND, report["text"]
+        assert not (mine / "mine.txt").exists() and not (mine / "new.txt").exists()
+        report = await rewind(rig, checkpoint=entries[0]["number"])
+        assert (mine / "mine.txt").read_text() == "mine before", report["text"]
+
+    async def test_a_folder_whose_place_is_gone_is_not_taken_for_an_empty_one(self, tmp_path):
+        """A drive that comes back brings its files: recorded as made by the call, a rewind would delete them."""
+        gone, not_made = snapshot._Look(tmp_path / "drive" / "folder"), snapshot._Look(tmp_path / "folder")
+        for look in (gone, not_made):
+            clock = limits.Clock(10)
+            assert list(snapshot._walk(look.root, look, 10, clock, snapshot.Private(None))) == []
+        assert not snapshot._walked(gone, gone.root / "a.txt") and snapshot._walked(not_made, not_made.root / "a.txt")
+
+    async def test_a_server_that_refuses_the_run_is_named_beside_one_that_does_not(self, rig, tmp_path, monkeypatch):
+        monkeypatch.setattr(rig.fs, "require_root", True)
+        (tmp_path / "own").mkdir()
+        rig.registry.register("own", rig._file_server("own", [tmp_path / "own"]))
+        rig.agent("with_shell", allowed=["fs/*", "own/*", "shell/*"])
+
+        def command() -> None:
+            (tmp_path / "own" / "a.txt").write_text("a")
+            (rig.work / "b.txt").write_text("b")
+
+        await run(rig, command)
+
+        entries = await listing(rig)
+        assert changed(entries) == {"a.txt": "created"}
+        assert counted(entries) == ["shell_execute (partly not recorded: the folders of fs, which refuses this run)"]
+
+    @needs_git
+    async def test_a_look_at_one_folder_says_nothing_of_a_file_beside_it(self, rig, tmp_path):
+        """Git was asked about the folder alone: a tracked file beside it is not one that was missing."""
+        self._two_folders(rig, in_git=True)
+        theirs = rig.work / "theirs" / "theirs.txt"
+
+        def saw(root: Path) -> tuple:
+            look = snapshot.Snapshot([("fs", root)], rig.plugin.snapshot_limits, tmp_path / f"look_{root.name}",
+                                     snapshot.Caches(tmp_path / "loose"), rig.store)
+            look.take()
+            try:
+                return look.saw(theirs, fs.State(fs.ABSENT)), look.saw(theirs, fs.fingerprint(theirs))
+            finally:
+                look.release()
+
+        assert saw(rig.work) == (False, True), "fixture: a look at all of it knows the file"
+        assert saw(rig.work / "mine") == (False, False)
+
+    async def test_held_to_none_where_the_server_requires_a_folder_the_call_is_counted(self, rig, monkeypatch):
+        monkeypatch.setattr(rig.fs, "require_root", True)
+        (rig.work / "theirs").mkdir()
+
+        await run(rig, lambda: (rig.work / "theirs" / "theirs.txt").write_text("theirs"))
+
+        entries = await listing(rig)
+        assert changed(entries) == {} and counted(entries) == ["shell_execute"]
+        await rewind(rig)
+        assert (rig.work / "theirs" / "theirs.txt").read_text() == "theirs"
 
 
 @pytest.mark.parametrize("kind", sorted(UNTRACKED))

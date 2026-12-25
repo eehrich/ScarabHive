@@ -180,6 +180,26 @@ one that does not exist, holds the run to nothing: every call is refused.
 The project's @{tt}AGENTS.md@{utt} (project_instructions) is read from the
 held folder as well.
 
+A run without the binding works in all of the instance's folders. Where they
+belong to several runs at once, each bound to its own, a binding that was
+forgotten or lost would open the folders of all of them. Such an instance gets
+@{tt}require_root: true@{utt}:
+
+@{code yaml}
+run_files:
+  type: file_ops
+  enabled: true
+  require_root: true
+  allowed_directories:
+    - data/workspace/runs/
+@{body}
+
+It answers only calls that are held to a folder. Every other call -- reading,
+searching and listing too -- is refused with a @{tt}SecurityError@{utt} that
+says so, no @{tt}AGENTS.md@{utt} is read for the run and no changed files are
+named to it. The setting goes together with @{tt}read_only@{utt}. Whether the
+folder is the right one for the run stays with the one who sets the binding.
+
 @{h2}What an agent cannot do inside
 
 @{bullet}Delete, move or rename an allowed folder itself, or a folder that
@@ -789,6 +809,7 @@ with all of that.
 Key | Default | Meaning
 allowed_directories | none: nothing allowed | the folders; see "Where an agent can read and write"
 read_only | false | true: no write tools
+require_root | false | true: only calls of a run held to a folder are answered; see "Where an agent can read and write"
 git_writable | false | true: writes into .git folders and repository folders without that name are allowed
 max_unpaginated_file_size_kb | 100 | read_file returns a file up to this size whole
 default_line_limit | 500 | lines read_file returns of a larger file without limit

@@ -116,8 +116,6 @@ def server_roots(instance: Any, reachable: bool = False) -> Tuple[Path, ...]:
     configured as "bücher" for a folder stored as "Bücher" (case, NFC/NFD) put
     every path of that server outside it. ``reachable``: those it may write but
     does not search as well -- to judge a path by, not to walk."""
-    from .fs import spelled_on_disk
-
     roots: Any = ()
     for attribute in (*(("reachable_roots",) if reachable else ()), "file_access_roots", "allowed_roots"):
         value = getattr(instance, attribute, None)
@@ -128,6 +126,27 @@ def server_roots(instance: Any, reachable: bool = False) -> Tuple[Path, ...]:
             break
     else:
         roots = getattr(getattr(instance, "sandbox", None), "roots", ()) or ()
+    return _spelled(roots)
+
+
+def _validator_of_the_run(instance: Any, tool: str) -> Any:
+    """file_ops's sandbox for a call of ``tool`` in the run under way: only the folder its tool bindings hold it
+    to. Beside that lie the files of other runs; recorded as this run's, a rewind would undo their work.
+    ValueError where the call is refused."""
+    of_the_run = getattr(instance, "validator_of_the_run", None)
+    return of_the_run(tool) if callable(of_the_run) else getattr(instance, "validator", None)
+
+
+def roots_of_the_run(instance: Any) -> Tuple[Path, ...]:
+    """``server_roots``, for the run under way (_validator_of_the_run)."""
+    if not callable(getattr(instance, "validator_of_the_run", None)):
+        return server_roots(instance)
+    return _spelled(_validator_of_the_run(instance, "manage").allowed_dirs)
+
+
+def _spelled(roots: Iterable[Any]) -> Tuple[Path, ...]:
+    from .fs import spelled_on_disk
+
     listings: dict = {}
     return tuple(spelled_on_disk(Path(root).resolve(), listings) for root in roots)
 
@@ -153,7 +172,9 @@ def _refuse_private(*paths: Path) -> None:
 def _file_ops_plan(instance: Any, tool: str, arguments: Mapping[str, Any]) -> Optional[Plan]:
     if getattr(instance, "read_only", False):
         return None
-    validator = getattr(instance, "validator", None)
+    if tool not in ("replace_string_in_file", "manage"):
+        return None
+    validator = _validator_of_the_run(instance, tool)
     if validator is None:
         return None
     # write=True as the tool's own checks: a read reads past an imagined root (/workspace/...), a change
@@ -163,8 +184,6 @@ def _file_ops_plan(instance: Any, tool: str, arguments: Mapping[str, Any]) -> Op
         if not isinstance(path, str) or not path:
             return None
         return Plan([Target(validator.validate_path(path, must_exist=True, write=True))])
-    if tool != "manage":
-        return None
     operation = arguments.get("operation")
     path = arguments.get("path")
     if not isinstance(path, str) or not path:

@@ -477,6 +477,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads the held folder's AGENTS.md. The coder's knowledge instance also reaches `data/okf/coder_projects/`, one
   bundle per project, excluded from the shared `okf` server. `Agent.call_tool` is held to the bindings too. The
   changed-files notice names paths as a tool call reads them (from the base), not relative to an allowed folder.
+- file_ops: `require_root: true` on an instance refuses every call that is not held to a folder by the run's tool
+  bindings, reading and searching included. For an instance whose folders belong to several runs at once, where a
+  lost binding opened the folders of all of them.
+- file_checkpoints: in a run that file_ops holds to one folder, only that folder of the instance is recorded. A shell
+  command, and a file tool's refused call beside one, took in the whole sandbox: what another run changed there
+  meanwhile was recorded as this run's, and a rewind undid it. A refused delete could push out real checkpoints.
 - Agents: `agent_config.fixed_vars` -- the variables a configuration is written with. Every `{{ name }}` of them in
   the agent_config (values and keys: allowlist, hook overrides, a tool preload's tool) is filled in when the agent
   is resolved -- in every layer of its chain, before inheritance merges them -- so an agent derived with `type:`

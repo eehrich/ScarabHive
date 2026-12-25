@@ -43,8 +43,8 @@ def age(root: Path, seconds: float = 600) -> None:
         os.utime(path, (past, past))
 
 
-def make(roots, store: Path, name: str = "idx", **search) -> FileOpsServer:
-    config = ToolServerConfig(type="file_ops", enabled=True)
+def make(roots, store: Path, name: str = "idx", require_root: bool = False, **search) -> FileOpsServer:
+    config = ToolServerConfig(type="file_ops", enabled=True, require_root=require_root)
     config.allowed_directories = [str(root) for root in (roots if isinstance(roots, (list, tuple)) else [roots])]
     config.search = {"enable_semantic_search": True, "enable_indexing": True, "index_on_startup": False,
                      "chroma_db_path": str(store), **search}

@@ -155,21 +155,22 @@ async def test_a_cancelled_edit_is_over_before_the_file_is_free_again(manage, ro
     """Raised at once, the cancel would free the file while the thread goes on, and its write land on the next one's."""
     file = root / "notes.md"
     file.write_text("old")
-    real, in_place = os.replace, threading.Event()
+    real, began, in_place = os.replace, threading.Event(), threading.Event()
 
     def slow(source, target):
+        began.set()
         time.sleep(0.2)
         real(source, target)
         in_place.set()
 
     monkeypatch.setattr(os, "replace", slow)
     task = asyncio.create_task(manage.edit(file, "old", "one"))
-    await asyncio.sleep(0.1)
+    assert await asyncio.to_thread(began.wait, 20), "nothing was written -- this measures nothing"
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert in_place.is_set(), "the cancel came before the write began -- this measures nothing"
+    assert in_place.is_set(), "the cancel was raised while the write went on"
     assert tree(root) == ["notes.md"]
     now = file.read_text()
     assert (await manage.edit(file, now, "two"))["status"] == "success" and file.read_text() == "two"

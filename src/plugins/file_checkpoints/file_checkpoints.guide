@@ -228,7 +228,9 @@ recorded, as does a symlink the system refuses to make (Windows without the
 right to).
 @{b}The path the tool writes.@{ub} Paths come from the server's own sandbox
 (file_ops' validator, media_ops' sandbox). A path the sandbox refuses is not
-recorded -- the tool refuses it too. A read-only instance records nothing.
+recorded -- the tool refuses it too. In a run held to one folder (file_ops's
+@{tt}root@{utt}) that folder is the sandbox. A read-only instance records
+nothing.
 @{b}One file, one record.@{ub} On a case-insensitive file system
 @{tt}Foo.txt@{utt} and @{tt}foo.txt@{utt} are one file: paths are recorded
 under the spelling the directory stores, and a file comes back under the
@@ -245,6 +247,10 @@ Around such a call the directories of the agent's file tools (the
 non-read-only file_ops and media_ops servers its allowlist admits -- the
 only directories a rewind may write) are looked at twice, and each file that
 differs is recorded as if a file tool had changed it, under the tool's name.
+Of a file_ops server the run's tool bindings hold to one folder only that
+folder is looked at: beside it lie the files of other runs. A server that
+refuses every call of the run (@{tt}require_root@{utt} without a binding) is
+looked at nowhere: the call is counted, or named as partly not recorded.
 
 @{bullet}
 @{b}In a git work tree@{ub} only what git does not hold is copied
@@ -342,7 +348,8 @@ Throwaway sessions (@{tt}ephemeral-...@{utt}: openai_api without
 Runs without a user or without a session id a chat could name.
 What a machine activity, a slash command or a web button writes -- these
 pass no file hook. What a shell command writes outside the directories of
-the agent's file tools, or into files the work tree ignores.
+the agent's file tools -- in a run held to one folder, outside that folder --,
+or into files the work tree ignores.
 What a tool writes into its plugin's own store (json_store, memory, todo),
 and what runs on another machine (ssh_control execute).
 Anything of a session the person deleted: a sub-agent of it that goes on in
@@ -398,7 +405,10 @@ prompt cache.
 @{bullet}
 A shell command's changes are found by comparing two looks: whatever else
 changes the same directories while it runs -- a call beside it in the same
-step, another session, the person -- is recorded as the command's too. A
+step, another session, the person -- is recorded as the command's too. In a
+run held to one folder that is the folder alone -- unless the agent has a
+second file tool that is not held and reaches the others (media_ops knows no
+such binding). A
 file written twice within the file system's clock tick and to the same size
 is found only because files that recent are read again.
 Of a directory the work tree ignores, and of @{tt}node_modules@{utt} or
