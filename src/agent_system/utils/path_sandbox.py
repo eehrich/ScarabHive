@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import ntpath
 import os
 import re
 import shutil
@@ -595,13 +596,18 @@ def remote_outside(path: str, base: Path, roots: Iterable[Path]) -> bool:
     # \??\ is the NT object namespace: no drive to pathlib, yet \??\UNC\host\share reaches the host too
     if path.replace("/", "\\").startswith("\\??\\"):
         return True
-    if not PureWindowsPath(path).drive.startswith("\\\\"):
+    drive = PureWindowsPath(path).drive
+    if not drive.startswith("\\\\"):
         return False
-    target = os.path.normcase(os.path.abspath(os.path.join(base, path)))
+    target = ntpath.normcase(ntpath.abspath(ntpath.join(str(base), path)))
     for root in roots:
-        folder = os.path.normcase(str(root))
+        # A UNC/device path can only lie inside a root on the same UNC share/device -- never inside a local
+        # drive or POSIX "/" (posixpath.commonpath(["//host/share/x", "/"]) == "/").
+        if PureWindowsPath(str(root)).drive.lower() != drive.lower():
+            continue
+        folder = ntpath.normcase(ntpath.normpath(str(root)))
         try:
-            if os.path.commonpath([target, folder]) == folder:
+            if ntpath.commonpath([target, folder]) == folder:
                 return False
         except ValueError:  # another drive or host
             continue

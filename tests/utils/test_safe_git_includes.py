@@ -104,6 +104,16 @@ def test_an_ignore_file_on_another_machine_is_switched_off(value, refused):
     assert bool(found) is refused
 
 
+def test_remote_outside_refuses_unc_under_posix_root():
+    """On Linux base.anchor is '/' -- posixpath.commonpath(['//host/share/x', '/']) == '/',
+    which must not treat a UNC path as lying inside the local POSIX root."""
+    from agent_system.utils.path_sandbox import remote_outside
+
+    assert remote_outside(REMOTE, Path("/tmp/repo/.git"), [Path("/")]) is True
+    assert remote_outside("//host/share/repo/sub.cfg", Path("/tmp"), [Path("//host/share/repo")]) is False
+    assert remote_outside("//other/share/repo/sub.cfg", Path("/tmp"), [Path("//host/share/repo")]) is True
+
+
 def test_the_settings_are_read_as_git_reads_them(tmp_path):
     text = ('[core]\n\tbare = false # no \\\n[Remote "Or\\"igin"]\n\tURL = "a  b" c  ; note\n\tprune\n'
             '\tfetch = x\\\ny\\tz\n[a.B]\nk=1\n[user] name = \\"q\\"\n')

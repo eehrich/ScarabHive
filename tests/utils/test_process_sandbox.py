@@ -1115,8 +1115,9 @@ class TestAMaskCannotBeSlippedOff:
             pytest.skip("this account may not create symlinks")
 
     def test_a_credential_file_linked_within_config_is_not_mounted_over_twice(self, install, tmp_path):
-        """local.env -> prod.env: the tmpfs over config/ hides both. A mount over the second found no place, bwrap
-        refused every command, and under auto they ran unconfined (measured). A target that comes back is hidden."""
+        """local.env -> prod.env: the tmpfs over config/ hides prod.env once with /dev/null (so git sees no deletion).
+        A second mount from the linked-target pass found no place on the read-only tmpfs and broke bwrap (measured).
+        A non-credential target that comes back (keys.txt) is still hidden with /dev/null."""
         root, _ = install
         config = root / "config"
         (config / "prod.env").write_text("KEY=x")
@@ -1124,7 +1125,10 @@ class TestAMaskCannotBeSlippedOff:
         self._link(config / "local.env", config / "prod.env")
         self._link(config / "other.env", config / "keys.txt")
         argv = self._argv(tmp_path / "ws")
-        assert str(config / "prod.env") not in argv
+        prod = str(config / "prod.env")
+        assert argv.count(prod) == 1
+        at = argv.index(prod)
+        assert argv[at - 2:at] == ["--ro-bind", "/dev/null"]
         last = len(argv) - 1 - argv[::-1].index(str(config / "keys.txt"))
         assert argv[last - 2:last] == ["--ro-bind", "/dev/null"]
 
