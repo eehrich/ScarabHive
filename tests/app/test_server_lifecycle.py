@@ -208,3 +208,51 @@ def test_only_an_admin_reaches_the_routes(app):
     assert client.post("/admin/server/stop").status_code in (401, 403)
     assert client.post("/admin/server/restart").status_code in (401, 403)
     assert app.state.asked == []
+
+
+# ── post-shutdown exit deadline ───────────────────────────────────────────
+
+def test_post_shutdown_deadline_reaps_children_and_exits(monkeypatch, caplog):
+    import threading
+
+    from agent_system.utils import proctree
+
+    ended_calls = []
+    left = threading.Event()
+    monkeypatch.setattr(
+        proctree, "end_remaining_children",
+        lambda wait_s=3.0, on_found=None: ["pid=42424 name=python cmd='python slow_test.py'"],
+    )
+    monkeypatch.setattr(lifecycle, "_leave", lambda outright: (ended_calls.append(outright), left.set()))
+    try:
+        with caplog.at_level("WARNING", logger=lifecycle.logger.name):
+            lifecycle.arm_exit_deadline(deadline_s=0.05)
+            assert left.wait(timeout=3.0), "exit deadline watchdog did not fire"
+    finally:
+        lifecycle.disarm_exit_deadline()
+
+    assert ended_calls == [True]
+    assert "pid=42424 name=python cmd='python slow_test.py'" in caplog.text
+
+
+def test_disarm_exit_deadline_cancels_watchdog(monkeypatch):
+    import time
+
+    ended_calls = []
+    monkeypatch.setattr(lifecycle, "_leave", lambda outright: ended_calls.append(outright))
+    lifecycle.arm_exit_deadline(deadline_s=0.1)
+    lifecycle.disarm_exit_deadline()
+    time.sleep(0.2)
+    assert ended_calls == []
+
+
+def test_posix_restart_reaps_lingering_children_before_exec(monkeypatch):
+    events = []
+    monkeypatch.setattr(lifecycle, "_pending", "restart")
+    monkeypatch.setattr(lifecycle.os, "name", "posix")
+    monkeypatch.setattr(lifecycle, "_end_lingering_children", lambda wait_s=2.0: events.append("reap") or [])
+    monkeypatch.setattr(lifecycle.os, "execv", lambda path, argv: events.append("execv"))
+    monkeypatch.setattr(sys, "orig_argv", ["python", "-m", "agent_system.app"])
+    with pytest.raises(SystemExit):
+        lifecycle.finish()
+    assert events == ["reap", "execv"]

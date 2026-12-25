@@ -99,6 +99,43 @@ atexit.register(_remove_temp_dirs)
 _TEST_SESSION_DIR = _make_temp_dir("agent_test_sessions_")
 os.environ["AGENT_SESSION_STORAGE_PATH"] = str(_TEST_SESSION_DIR)
 
+# Capture the installation's real data and config folders BEFORE clearing env vars so both
+# in-process and subprocess guards can refuse any test that tries to operate against them.
+_PROJECT_ROOT = Path(__file__).resolve().parent
+_REAL_CONFIG_DIR = (_PROJECT_ROOT / "config").resolve()
+
+
+def _discover_real_data_dirs() -> frozenset[Path]:
+    found: set[Path] = {(_PROJECT_ROOT / "data").resolve()}
+    env_dir = os.environ.get("AGENT_DATA_DIR", "").strip()
+    if env_dir:
+        p = Path(os.path.expanduser(env_dir))
+        found.add((p if p.is_absolute() else _PROJECT_ROOT / p).resolve())
+    try:
+        import yaml
+
+        # Read paths.data_dir directly from config.yaml/local.yaml without calling
+        # load_settings/master_data_dir (which would load secrets files into os.environ).
+        for name in ("config.yaml", "local.yaml"):
+            cfg_file = _REAL_CONFIG_DIR / name
+            if not cfg_file.is_file():
+                continue
+            raw = yaml.safe_load(cfg_file.read_text(encoding="utf-8"))
+            paths_sec = raw.get("paths") if isinstance(raw, dict) else None
+            val = paths_sec.get("data_dir") if isinstance(paths_sec, dict) else None
+            if isinstance(val, str) and val.strip():
+                expanded = os.path.expandvars(os.path.expanduser(val.strip()))
+                if "${" not in expanded:
+                    p = Path(expanded)
+                    found.add((p if p.is_absolute() else _PROJECT_ROOT / p).resolve())
+    except Exception:
+        pass
+    return frozenset(found)
+
+
+_REAL_DATA_DIRS = _discover_real_data_dirs()
+os.environ["AGENT_TEST_FORBID_DATA_DIRS"] = os.pathsep.join(str(p) for p in sorted(_REAL_DATA_DIRS))
+
 # The data directory is configurable (agent_system/paths.py). Tests run on the
 # relative default whatever the developer's shell or config/config.yaml says:
 # a test that isolates its writes by chdir into a temporary directory is only
@@ -264,6 +301,74 @@ def _remove_test_logs():
 atexit.register(_remove_test_logs)
 
 
+def _is_inside(path: Path, roots: frozenset[Path] | tuple[Path, ...]) -> bool:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    return any(resolved == root or root in resolved.parents for root in roots)
+
+
+def _subprocess_app_kind(cmd: object) -> str | None:
+    """Return 'server' or 'cli' if *cmd* launches the whole program, else None."""
+    if not isinstance(cmd, (list, tuple)) or not cmd:
+        return None
+    parts = [os.fsdecode(part) for part in cmd]
+    if any(p in ("-h", "--help", "--version") for p in parts):
+        return None
+    # Inline python -c scripts are test probes, not full program launches (even if their argv mentions module names).
+    if "-c" in parts[:4]:
+        return None
+    head = Path(parts[0]).name.lower().removesuffix(".exe")
+    if head in ("agent-api",):
+        return "server"
+    if head in ("agent-cli", "agent-run"):
+        return "cli"
+    for idx, tok in enumerate(parts[:-1]):
+        if tok == "-m":
+            mod = parts[idx + 1]
+            if mod == "agent_system.app":
+                return "server"
+            if mod in ("agent_system.agent_cli", "agent_system.agent_run"):
+                return "cli"
+            break
+    return None
+
+
+def _check_subprocess_isolation(cmd: object, env: dict | None, cwd: object) -> None:
+    """Refuse spawning the whole app or CLI from a test against the real data/ or config/ folders."""
+    kind = _subprocess_app_kind(cmd)
+    if kind is None:
+        return
+    effective_env = os.environ if env is None else env
+    base = Path(os.fsdecode(cwd)).resolve() if cwd else Path.cwd().resolve()
+    data_val = (effective_env.get("AGENT_DATA_DIR") or "").strip()
+    if not data_val:
+        raise RuntimeError(
+            f"Refusing to start {kind} subprocess without AGENT_DATA_DIR set to an isolated temp folder "
+            f"(real data folders are protected during tests).")
+    data_path_resolved = Path(os.path.expanduser(data_val))
+    if not data_path_resolved.is_absolute():
+        data_path_resolved = base / data_path_resolved
+    if _is_inside(data_path_resolved, _REAL_DATA_DIRS):
+        raise RuntimeError(
+            f"Refusing to start {kind} subprocess against real data directory {data_path_resolved.resolve()}; "
+            f"use an isolated temporary AGENT_DATA_DIR.")
+    if kind == "server":
+        cfg_val = (effective_env.get("AGENT_CONFIG_PATH") or "").strip()
+        if not cfg_val:
+            raise RuntimeError(
+                "Refusing to start server subprocess without AGENT_CONFIG_PATH set to an isolated test config "
+                "(real config/ is protected during tests).")
+        cfg_path = Path(os.path.expanduser(cfg_val))
+        if not cfg_path.is_absolute():
+            cfg_path = base / cfg_path
+        if _is_inside(cfg_path, (_REAL_CONFIG_DIR,)):
+            raise RuntimeError(
+                f"Refusing to start server subprocess against real config directory {cfg_path.resolve()}; "
+                f"write a minimal test config in tmp_path and pass it via AGENT_CONFIG_PATH.")
+
+
 # Ensure any subprocess.Popen calls that open text streams default to UTF-8
 # to avoid UnicodeDecodeError in the subprocess reader threads on Windows
 # where the locale encoding can be cp1252. We wrap Popen early so it affects
@@ -271,12 +376,15 @@ atexit.register(_remove_test_logs)
 _original_popen = subprocess.Popen
 
 class _PopenForceUtf8:
-    """Wrapper around subprocess.Popen that forces UTF-8 encoding in text mode.
-    
+    """Wrapper around subprocess.Popen that forces UTF-8 encoding in text mode
+    and refuses launching the full app/CLI against the real data/ or config/ directories.
+
     This is a class wrapper instead of a function to preserve __class_getitem__
     support for type annotations like subprocess.Popen[bytes] used by mcp library.
     """
     def __new__(cls, *args, **kwargs):
+        cmd = args[0] if args else kwargs.get("args")
+        _check_subprocess_isolation(cmd, kwargs.get("env"), kwargs.get("cwd"))
         # If text mode is requested but no encoding provided, force UTF-8 with replace
         if kwargs.get("text") and "encoding" not in kwargs:
             kwargs["encoding"] = "utf-8"
@@ -381,6 +489,24 @@ except Exception as _seam_error:
         f"run is stopped instead."
     ) from _seam_error
 
+
+
+def pytest_configure(config):
+    from agent_system.utils.sandbox_core import tmpdir_below_dev
+
+    bad = tmpdir_below_dev()
+    if bad:
+        sys.stderr.write(f"[conftest] WARNING: TMPDIR ({bad}) is below /dev, the sandbox cannot work there\n")
+        sys.stderr.flush()
+
+
+def pytest_report_header(config):
+    from agent_system.utils.sandbox_core import tmpdir_below_dev
+
+    bad = tmpdir_below_dev()
+    if bad:
+        return [f"WARNING: TMPDIR ({bad}) is below /dev, the sandbox cannot work there"]
+    return []
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -1135,18 +1261,23 @@ def no_launch_dir_carried_between_tests():
     """Every test starts in the "never entered" state paths.py starts in, where it stood.
 
     `enter_project` remembers where the process began and moves it into the project; an entry point run in process
-    (a CLI main(), an eval run's child) writes that global for the REST of the session. Every later test that stands
-    in its own tmp_path then resolves "." -- a file tool's allowed directory, a user path -- against the directory
-    the first run began in: the shipped file_ops instances "reached" none of a later test's files.
+    (a CLI main(), an eval run's child) writes that global and AGENT_CONFIG_PATH for the REST of the session. Every
+    later test that stands in its own tmp_path then resolves "." against the directory the first run began in, or
+    reads a deleted temp config via AGENT_CONFIG_PATH.
     """
     from agent_system import paths
 
     before, here = paths._launch_dir, os.getcwd()
+    before_cfg = os.environ.get("AGENT_CONFIG_PATH")
     paths._launch_dir = None
     try:
         yield
     finally:
         paths._launch_dir = before
+        if before_cfg is None:
+            os.environ.pop("AGENT_CONFIG_PATH", None)
+        else:
+            os.environ["AGENT_CONFIG_PATH"] = before_cfg
         os.chdir(here)
 
 

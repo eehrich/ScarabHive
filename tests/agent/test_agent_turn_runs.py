@@ -460,7 +460,7 @@ async def test_a_turn_no_person_started_that_is_told_all_the_same_asks_for_its_p
 
 async def _a_panel_task_that_ended_with_its_process():
     """The panel's task that started the machine, ended by the sweep of a later process."""
-    panel = RunReporter("panel-gone", "requirements_project", who="alice", source="aspice_process", task="phase")
+    panel = RunReporter("panel-gone", "requirements_project", who="alice", source="sample_plugin", task="phase")
     await panel.started()
     await panel.failed(run_events.INTERRUPTED)
 

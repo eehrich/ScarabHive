@@ -423,6 +423,29 @@ class _UnblockedConsole:
 
 
 _unblocked = False
+_console_queue: Optional[_ConsoleQueue] = None
+
+
+def flush_logs(wait: float = 0.5) -> None:
+    """Flush logging handlers, the unblocked console queue (if active), and std streams before a forced exit."""
+    loggers = [logging.getLogger(), *(lg for lg in list(logging.Logger.manager.loggerDict.values())
+                                      if isinstance(lg, logging.Logger))]
+    for handler in {h for lg in loggers for h in lg.handlers}:
+        try:
+            handler.flush()
+        except Exception:
+            pass
+    if _console_queue is not None:
+        try:
+            _console_queue.settle(wait=wait)
+        except Exception:
+            pass
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                pass
 
 
 def unblock_console() -> None:
@@ -431,10 +454,11 @@ def unblock_console() -> None:
     Uncaught exceptions, a thread's too, and warnings go through logging from then on: the log file has them even where
     the console drops them. Works once per process; call it after setup_logging.
     """
-    global _unblocked
+    global _unblocked, _console_queue
     if _unblocked or sys.stdout is None or sys.stderr is None:
         return
     pending = _ConsoleQueue()
+    _console_queue = pending
     out, err = _UnblockedConsole(sys.stdout, pending), _UnblockedConsole(sys.stderr, pending)
     streams = {id(sys.stdout): out, id(sys.__stdout__): out, id(sys.stderr): err, id(sys.__stderr__): err}
     loggers = [logging.getLogger(), *(lg for lg in list(logging.Logger.manager.loggerDict.values())

@@ -405,3 +405,31 @@ async def test_a_claude_code_run_whose_gateway_names_nothing_gets_no_note(repo, 
     """No names found (the gateway's runner missing, the lookup failed): the task goes as it is."""
     done, _ = await call(make_server(repo, workdirs=with_gateway(repo)), "run_task", task="WRITE b.txt one", pin=PIN)
     assert log()["task"] == "WRITE b.txt one" and done["state"] == "done", done
+
+
+def test_parse_gateway_config_public_api_and_legacy_alias():
+    """Public parse_gateway_config validates gateway settings and preserves the legacy _gateway alias."""
+    from plugins.coding_cli.gateways import _gateway, parse_gateway_config
+
+    assert _gateway is parse_gateway_config
+    assert parse_gateway_config(None) == (None, "")
+
+    parsed, err = parse_gateway_config(GATEWAY)
+    assert err == "" and parsed is not None
+    assert parsed["tools"] == ["probe_*"]
+    assert parsed["pin"] == {"probe_*": ["scope_id"]}
+    assert parsed["allowed"] == {"probe_edit": {"op": ["get"]}}
+    assert parsed["instance"] == "mcp_gateway"
+
+    parsed_caller, err = parse_gateway_config({"caller": True, "with_web": True})
+    assert err == "" and parsed_caller is not None
+    assert parsed_caller["caller"] is True and parsed_caller["with_web"] is True
+
+    _, err = parse_gateway_config({"caller": True, "read_only": True})
+    assert "read_only" in err
+
+    _, err = parse_gateway_config({"tools": ["probe_*"], "confined": True})
+    assert "pin" in err
+
+    _, err = parse_gateway_config({"tools": ["probe_*"], "unknown_key": 1})
+    assert "unknown" in err

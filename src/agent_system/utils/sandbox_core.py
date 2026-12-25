@@ -83,6 +83,40 @@ def _refuse_sandbox_owned(root: object, error: type[Exception] = SandboxUnavaila
             f"or private /tmp; list the folders inside it instead (a folder below /tmp is fine).")
 
 
+_tmpdir_warned: set[str] = set()
+
+
+def tmpdir_below_dev() -> str | None:
+    """Return the offending temp path when ``TMPDIR`` (or the POSIX default temp directory) lies under ``/dev``
+    (for example ``/dev/shm``), where the process sandbox cannot mount roots or workspaces; else ``None``."""
+    import tempfile
+
+    candidates: list[str] = []
+    env_tmp = os.environ.get("TMPDIR")
+    if env_tmp:
+        candidates.append(env_tmp)
+    if os.name != "nt":
+        candidates.append(tempfile.gettempdir())
+    for raw in candidates:
+        posix = _posix(raw)
+        if posix == "/dev" or posix.startswith("/dev/"):
+            return raw
+    return None
+
+
+def warn_tmpdir_if_below_dev() -> str | None:
+    """Log once when ``TMPDIR`` lies below ``/dev`` so the sandbox failure is obvious at startup."""
+    bad = tmpdir_below_dev()
+    if not bad:
+        return None
+    message = (f"TMPDIR ({bad}) is below /dev, the sandbox cannot work there; "
+               f"set TMPDIR outside /dev (for example /tmp)")
+    if bad not in _tmpdir_warned:
+        _tmpdir_warned.add(bad)
+        logger.warning(message)
+    return message
+
+
 def _private_places() -> tuple[Path, tuple[Path, ...], tuple[Path, ...]]:
     """The installation's private places (``path_sandbox.private_places``), read at each wrap -- they are
     configurable: the secrets directory (its ``*.env`` files are the private ones), the private files -- the user

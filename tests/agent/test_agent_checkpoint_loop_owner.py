@@ -122,7 +122,7 @@ async def test_a_panels_task_is_kept_as_it_begins_too(tmp_path):
 
     run_events.use_run_events(RunEventStore(tmp_path / "run_events.db"), RunEventBus())
     turn_runs.report_turns()
-    reporter = RunReporter("P", "panel_agent", who="anonymous", title="A panel's task", source="aspice_process",
+    reporter = RunReporter("P", "panel_agent", who="anonymous", title="A panel's task", source="sample_plugin",
                            task="requirements")
     await reporter.started()
     try:

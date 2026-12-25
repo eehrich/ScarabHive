@@ -196,12 +196,19 @@ class LLMSelectionMixin:
         return self._clients.get(self.system_config, fallback_profile,
                                  agent_params_for_profile(self.agent_config, fallback_profile))
 
-    def _fallback_client(self: Agent, profile: str) -> Optional[LLMClient]:
-        """The client of a fallback profile, built on first use and kept. A profile that did not build stays None
-        until the config changes or a reload runs (self._clients)."""
+    def fallback_client(self: Agent, profile: str) -> Optional[LLMClient]:
+        """Return the cached LLM client for a fallback *profile*, building it on first use.
+
+        Public API for plugins and internal step loops. A profile that fails to build returns
+        ``None`` until configuration changes or a reload clears ``self._clients``.
+        """
         client = self._fallback_clients.get(profile)
         if client is None:
             client = self._create_fallback_llm(profile)
             if client is not None:
                 self._fallback_clients[profile] = client
         return client
+
+    def _fallback_client(self: Agent, profile: str) -> Optional[LLMClient]:
+        """Deprecated private alias kept until plugins migrate to :meth:`fallback_client`."""
+        return self.fallback_client(profile)

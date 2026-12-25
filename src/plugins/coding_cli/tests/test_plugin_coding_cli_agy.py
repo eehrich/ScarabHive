@@ -787,3 +787,26 @@ async def test_agy_gets_an_image_under_the_name_of_what_it_is(repo, log):
     [(path, data)] = log()["media"].items()
     assert path.endswith("01_shot.png") and bytes.fromhex(data).startswith(b"\x89PNG")
     assert "[image not passed on: its content is no image a model can view (shot.bmp)]" in log()["task"]
+
+
+def test_agy_sign_in_helpers(tmp_path):
+    home = tmp_path / "agy_home" / "alice"
+    cmd = cli_agy.sign_in_command(home, ["/usr/local/bin/agy"])
+    assert "HOME=" in cmd and str(home.resolve()) in cmd and "/usr/local/bin/agy" in cmd
+    assert cli_agy.sign_in_command(home).endswith(" agy")
+    assert cli_agy.is_unauthenticated("Error: authentication required")
+    assert cli_agy.is_unauthenticated("Not logged in. Please sign in.")
+    assert cli_agy.is_unauthenticated("Unauthenticated: no credentials found")
+    assert not cli_agy.is_unauthenticated("the model request failed with an unspecified error")
+    note = cli_agy.sign_in_note(home, ["agy"])
+    assert cli_agy.sign_in_command(home, ["agy"]) in note
+
+
+@pytest.mark.parametrize("trigger", ["UNAUTH_STDERR", "UNAUTH_STDOUT"])
+async def test_an_agy_run_without_sign_in_fails_with_exact_sign_in_command(repo, data_root, trigger):  # noqa: F811
+    server = make_agy(repo)
+    result, _ = await call(server, "run_task", task=trigger)
+    expected_home = data_root / "agy_home" / "admin"
+    expected_cmd = cli_agy.sign_in_command(expected_home, server.command)
+    assert result["state"] == "failed", result
+    assert expected_cmd in (result.get("note") or ""), result

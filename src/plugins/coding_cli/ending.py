@@ -295,14 +295,27 @@ class RunEnding:
             if limit:
                 record["limit"] = limit
                 notes.append(f"stopped by the subscription: {cli_quota.limit_text(limit)}")
+            try:
+                err = self._file(run_id, "err").read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                err = ""
             if not result:
-                try:
-                    err = self._file(run_id, "err").read_text(encoding="utf-8", errors="replace").strip()
-                except OSError:
-                    err = ""
                 notes.append(f"{_label(record)} ended without a result" + (", its stderr is in details" if err else ""))
                 if err:
                     details.append(err[-CAP_STDERR:])
+            if record.get("cli") == "antigravity":
+                result_text = str((result or {}).get("result") or (result or {}).get("error") or "")
+                stream_text = ""
+                if not result:
+                    try:
+                        stream_text = self._file(run_id, "jsonl").read_text(encoding="utf-8", errors="replace")[-CAP_STDERR:]
+                    except OSError:
+                        stream_text = ""
+                if (cli_agy.is_unauthenticated(err)
+                        or cli_agy.is_unauthenticated(result_text)
+                        or cli_agy.is_unauthenticated(stream_text)):
+                    home = self._agy_home(str(record.get("user_id") or ""))
+                    notes.append(cli_agy.sign_in_note(home, self.command))
 
     def _take_result(self, record: dict, run_id: str, result: dict, notes: list) -> None:
         """The CLI's result into the record: its text (to the bound), counts, denials, structured output."""

@@ -25,8 +25,8 @@ import psutil
 from agent_system import process_limits
 from agent_system.core.session_presence import alive
 
-__all__ = ["SPAWN_OPTIONS", "ProcessTree", "ThreadCall", "contain", "end_tree", "in_thread", "kill_tree", "popen",
-           "process_start", "run_bounded", "uninterrupted"]
+__all__ = ["SPAWN_OPTIONS", "ProcessTree", "ThreadCall", "contain", "end_remaining_children", "end_tree",
+           "in_thread", "kill_tree", "mark_outliving", "popen", "process_start", "run_bounded", "uninterrupted"]
 
 #: For every start of a ProcessTree. POSIX: a session of its own makes the process's pid the group of all it starts. It
 #: also takes it off the terminal this process runs in: no Ctrl+C from there reaches it, and it cannot read there.
@@ -90,6 +90,100 @@ class ProcessTree:
 
 #: By pid, the trees of the processes this one started, for as long as somebody keeps their Popen.
 _trees: dict[int, ProcessTree] = {}
+#: Processes explicitly started to outlive this server (pid -> create_time); skipped by shutdown reaping.
+_outliving_lock = threading.Lock()
+_outliving: dict[int, float] = {}
+
+
+def mark_outliving(pid: int) -> None:
+    """Record *pid* as intentionally outliving this process so shutdown reaping leaves it and its subtree alone."""
+    started = process_start(pid)
+    if not started:
+        return
+    with _outliving_lock:
+        for old_pid, old_started in list(_outliving.items()):
+            if not alive(old_pid, old_started):
+                _outliving.pop(old_pid, None)
+        _outliving[pid] = started
+
+
+def _is_outliving(pid: int) -> bool:
+    with _outliving_lock:
+        started = _outliving.get(pid)
+    return bool(started and alive(pid, started))
+
+
+def _describe_process(proc: psutil.Process) -> str:
+    """Short redacted description of *proc* for shutdown logs."""
+    from agent_system.utils.redact import redact_secrets
+
+    name = "?"
+    cmdline = ""
+    with contextlib.suppress(psutil.Error):
+        name = proc.name() or "?"
+    with contextlib.suppress(psutil.Error):
+        parts = proc.cmdline()
+        if parts:
+            cmdline = redact_secrets(" ".join(parts))[:200]
+    return f"pid={proc.pid} name={name}" + (f" cmd={cmdline!r}" if cmdline else "")
+
+
+def end_remaining_children(wait_s: float = 3.0,
+                           on_found: Optional[Callable[[list[str]], None]] = None) -> list[str]:
+    """Terminate all child processes of this process except those registered via ``mark_outliving``.
+
+    Returns redacted descriptions of the processes that were ended so shutdown logging can name them.
+    If *on_found* is given and lingering children exist, it is called with their descriptions BEFORE
+    killing them so the log is written even if terminating a child lets Python exit immediately.
+    """
+    try:
+        direct = psutil.Process(os.getpid()).children(recursive=False)
+    except psutil.Error:
+        direct = []
+
+    to_kill: list[psutil.Process] = []
+    seen_pids: set[int] = set()
+    for child in direct:
+        if _is_outliving(child.pid):
+            continue
+        with contextlib.suppress(psutil.Error):
+            if child.status() == psutil.STATUS_ZOMBIE:
+                continue
+        subtree = [child]
+        with contextlib.suppress(psutil.Error):
+            subtree.extend(child.children(recursive=True))
+        for proc in subtree:
+            if proc.pid not in seen_pids:
+                seen_pids.add(proc.pid)
+                to_kill.append(proc)
+
+    descriptions = [_describe_process(proc) for proc in to_kill]
+    if descriptions and on_found is not None:
+        with contextlib.suppress(Exception):
+            on_found(descriptions)
+
+    # Kill any contained non-outliving ProcessTree first (reaches orphaned grandchildren in Windows jobs
+    # or POSIX process groups even if the direct child already exited).
+    for pid, tree in list(_trees.items()):
+        if not _is_outliving(pid):
+            with contextlib.suppress(OSError, psutil.Error):
+                tree.kill()
+
+    my_pgrp = os.getpgrp() if hasattr(os, "getpgrp") else None
+    for proc in to_kill:
+        if my_pgrp is not None and hasattr(os, "getpgid"):
+            with contextlib.suppress(OSError):
+                pgrp = os.getpgid(proc.pid)
+                if pgrp == proc.pid and pgrp != my_pgrp:
+                    os.killpg(pgrp, signal.SIGKILL)
+        with contextlib.suppress(psutil.Error):
+            proc.kill()
+
+    if to_kill and wait_s > 0:
+        with contextlib.suppress(psutil.Error):
+            psutil.wait_procs(to_kill, timeout=wait_s)
+
+    return descriptions
 
 
 def _drop_tree(pid: int, tree: ProcessTree) -> None:

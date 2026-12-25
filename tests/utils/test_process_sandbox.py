@@ -1944,3 +1944,25 @@ class TestTheEnvironmentStaysInside:
     def test_unconfined_the_command_gets_exactly_what_it_was_given(self, own):
         assert ProcessSandbox().confine(CMD, env=self._given(own)).env == self._given(own)
         assert ProcessSandbox().confine(CMD).env == dict(os.environ)
+
+
+def test_tmpdir_below_dev_detection_and_warning(monkeypatch, caplog):
+    """TMPDIR under /dev (such as /dev/shm) is detected and logged clearly once at startup."""
+    monkeypatch.setattr(sandbox_core, "_tmpdir_warned", set())
+    monkeypatch.setenv("TMPDIR", "/dev/shm")
+    assert sandbox_core.tmpdir_below_dev() == "/dev/shm"
+
+    with caplog.at_level("WARNING", logger=sandbox_core.logger.name):
+        msg = sandbox_core.warn_tmpdir_if_below_dev()
+        assert msg is not None and "below /dev" in msg and "sandbox cannot work there" in msg
+        assert sandbox_core.warn_tmpdir_if_below_dev() is not None  # returns message, logs once
+
+    assert caplog.text.count("below /dev") == 1
+
+    monkeypatch.setenv("TMPDIR", "/dev")
+    assert sandbox_core.tmpdir_below_dev() == "/dev"
+
+    monkeypatch.setenv("TMPDIR", "/tmp/safe-tmp")
+    assert sandbox_core.tmpdir_below_dev() is None
+    monkeypatch.setattr(sandbox_core, "_tmpdir_warned", set())
+    assert sandbox_core.warn_tmpdir_if_below_dev() is None

@@ -181,3 +181,112 @@ def test_off_the_main_thread_nothing_is_installed(sigint_handler):
     worker.start()
     worker.join(10)
     assert undone == [True] and signal.getsignal(signal.SIGINT) is before
+
+
+# -- post-shutdown exit deadline with a lingering worker child -------------------------------------------------
+
+LINGERING_SERVER = textwrap.dedent('''
+    import asyncio, concurrent.futures, contextlib, logging, signal, subprocess, sys, threading, time
+    from pathlib import Path
+    import uvicorn
+    from fastapi import FastAPI
+    from agent_system.services import lifecycle
+
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout)
+    port, child_pid_file = int(sys.argv[1]), Path(sys.argv[2])
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="stuck-plugin-worker")
+    child_started = threading.Event()
+
+    def stuck_plugin_work():
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        child_pid_file.write_text(str(proc.pid), encoding="utf-8")
+        child_started.set()
+        proc.wait()
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        pool.submit(stuck_plugin_work)
+        child_started.wait(15)
+        yield
+        lifecycle.arm_exit_deadline(deadline_s=1.0)
+
+    app = FastAPI(lifespan=lifespan)
+
+    @app.get("/health")
+    def health():
+        return {"ok": True}
+
+    @app.post("/__stop")
+    def stop():
+        threading.Timer(0.1, signal.raise_signal, (signal.SIGINT,)).start()
+        return {}
+
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info"))
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    print("STOPPED", flush=True)
+''')
+
+
+def test_post_shutdown_deadline_ends_lingering_worker_child_and_exits(tmp_path):
+    """A plugin worker thread still running a child command must not keep the server alive after shutdown."""
+    import psutil
+
+    port = _free_port()
+    output = tmp_path / "lingering_server.log"
+    child_pid_file = tmp_path / "child.pid"
+    printed = lambda: output.read_text(encoding="utf-8", errors="replace")  # noqa: E731
+    with open(output, "wb") as sink:
+        server = subprocess.Popen(
+            [sys.executable, "-c", LINGERING_SERVER, str(port), str(child_pid_file)],
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+        )
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            assert server.poll() is None, printed()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/health")
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                if resp.status == 200 and child_pid_file.exists():
+                    break
+            except OSError:
+                assert time.monotonic() < deadline, f"server did not start:\n{printed()}"
+                time.sleep(0.2)
+
+        child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+        assert psutil.pid_exists(child_pid), "fixture: child process is not running"
+
+        stop = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        stop.request("POST", "/__stop")
+        assert stop.getresponse().status == 200
+        stop.close()
+
+        began = time.monotonic()
+        server.wait(timeout=15)
+        elapsed = time.monotonic() - began
+
+        log_text = printed()
+        assert "STOPPED" in log_text, log_text
+        assert elapsed < 12.0, f"server lingered for {elapsed:.1f}s:\n{log_text}"
+        assert f"pid={child_pid}" in log_text, log_text
+        # Wait briefly for OS reaping after termination
+        kill_deadline = time.monotonic() + 5.0
+        while time.monotonic() < kill_deadline:
+            try:
+                if psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE:
+                    break
+            except psutil.NoSuchProcess:
+                break
+            time.sleep(0.05)
+        assert not psutil.pid_exists(child_pid) or psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
+    finally:
+        if server.poll() is None:
+            server.kill()
+            server.wait(timeout=10)

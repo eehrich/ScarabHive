@@ -51,7 +51,7 @@ from .constants import (
 )
 from .ending import RunEnding
 from .files import _READ_ENDED, _identity, _scratch_repo
-from .gateways import _gateway, _turn_token, _usable_mcp
+from .gateways import _turn_token, _usable_mcp, parse_gateway_config
 from .lifecycle import RunLifecycle
 from .records import RunRecords
 from .request import RunRequest
@@ -353,7 +353,7 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         names = entry.get("mcp_servers") or []
         # `mcp_servers: remote_mcp` is one server, not ten letters.
         names = [str(n) for n in ([names] if isinstance(names, str) else names)]
-        gateway, problem = _gateway(entry.get("gateway"))
+        gateway, problem = parse_gateway_config(entry.get("gateway"))
         if problem or cli_claude.GATEWAY_SERVER in names:
             logger.warning("coding_cli: workdir %r skipped -- %s", wname,
                            problem or f"mcp_servers names {cli_claude.GATEWAY_SERVER!r}, the gateway's server")

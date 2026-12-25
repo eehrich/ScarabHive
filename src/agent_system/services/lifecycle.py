@@ -33,12 +33,15 @@ logger = logging.getLogger(__name__)
 ACTIONS = ("stop", "restart")
 #: Seconds the server gets to end by itself before it is hurried, and once more before it is ended outright.
 GRACE_SECONDS = 10.0
+#: Seconds after app shutdown finishes before remaining child processes are ended and the process exits outright.
+EXIT_DEADLINE_SECONDS = 10.0
 #: Seconds between the answer to the request and the signal: the answer has to reach the browser first.
 ANSWER_SECONDS = 0.5
 
 _lock = threading.Lock()
 _pending: str | None = None
 _managed = False
+_exit_cancel: threading.Event | None = None
 
 
 class AlreadyPending(RuntimeError):
@@ -85,12 +88,76 @@ def _begin() -> None:
     threading.Thread(target=_insist, name="lifecycle-insist", daemon=True).start()
 
 
+def _end_lingering_children(context: str) -> list[str]:
+    """Terminate remaining non-outliving child processes and log their names."""
+    from agent_system.utils import proctree
+    from agent_system.utils.logging import flush_logs
+
+    logged = False
+
+    def _report(found: list[str]) -> None:
+        nonlocal logged
+        logged = True
+        logger.warning("%s: ended %d remaining child process(es): %s", context, len(found), "; ".join(found))
+        flush_logs(wait=0.2)
+
+    ended = proctree.end_remaining_children(on_found=_report)
+    if ended and not logged:
+        _report(ended)
+    return ended
+
+
+def arm_exit_deadline(deadline_s: float | None = None) -> None:
+    """Start a daemon deadline after shutdown completes: if worker threads or child processes keep Python
+    from exiting (shutdown_default_executor / threading._shutdown), end remaining children, log them, and exit."""
+    global _exit_cancel
+    timeout = EXIT_DEADLINE_SECONDS if deadline_s is None else float(deadline_s)
+    with _lock:
+        if _exit_cancel is not None:
+            _exit_cancel.set()
+        cancel = threading.Event()
+        _exit_cancel = cancel
+    threading.Thread(target=_exit_after_shutdown, args=(cancel, timeout),
+                     name="lifecycle-exit-deadline", daemon=True).start()
+
+
+def disarm_exit_deadline() -> None:
+    """Cancel any armed post-shutdown exit deadline (for tests or a fresh lifespan in the same process)."""
+    global _exit_cancel
+    with _lock:
+        if _exit_cancel is not None:
+            _exit_cancel.set()
+            _exit_cancel = None
+
+
+def _exit_after_shutdown(cancel: threading.Event, deadline_s: float) -> None:
+    if cancel.wait(deadline_s):
+        return
+    ended = _end_lingering_children(f"Server still alive {deadline_s:.1f} s after shutdown")
+    # Killing child processes often unblocks worker threads immediately so Python can exit cleanly.
+    if ended and cancel.wait(min(2.0, max(0.2, deadline_s))):
+        return
+    if cancel.is_set():
+        return
+    more = _end_lingering_children("Server exit deadline reached")
+    threads = [t.name for t in threading.enumerate()
+               if t is not threading.current_thread() and t.is_alive()]
+    logger.error("Server did not exit after shutdown (remaining threads: %s%s); ending the process",
+                 ", ".join(threads) or "none",
+                 f"; ended children: {'; '.join(more)}" if more else "")
+    _leave(outright=True)
+
+
 def _insist() -> None:
     """The server did not end within the grace: hurry it, then end it."""
     time.sleep(GRACE_SECONDS)
-    logger.warning("The server has not stopped after %.0f s: hurrying it", GRACE_SECONDS)
-    signal.raise_signal(signal.SIGINT)  # uvicorn's second: no more waiting for open connections
+    with _lock:
+        armed = _exit_cancel is not None
+    if not armed:
+        logger.warning("The server has not stopped after %.0f s: hurrying it", GRACE_SECONDS)
+        signal.raise_signal(signal.SIGINT)  # uvicorn's second: no more waiting for open connections
     time.sleep(GRACE_SECONDS)
+    _end_lingering_children(f"The server has not stopped after {2 * GRACE_SECONDS:.0f} s")
     logger.error("The server has not stopped after %.0f s: ending the process", 2 * GRACE_SECONDS)
     _leave(outright=True)
 
@@ -103,11 +170,11 @@ def finish() -> None:
 
 
 def _leave(outright: bool) -> None:
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.flush()
-        except (OSError, ValueError):
-            pass
+    from agent_system.utils.logging import flush_logs
+
+    if outright or (_pending == "restart" and os.name != "nt"):
+        _end_lingering_children("Before process exit")
+    flush_logs()
     if _pending == "restart" and os.name != "nt":
         os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])  # noqa: S606
     code = RESTART_EXIT_CODE if _pending == "restart" else 0

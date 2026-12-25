@@ -1074,3 +1074,34 @@ async def test_a_failure_without_a_status_is_not_called_a_server_error_0(system_
 
     assert "Failure without a status from m-base" in caplog.text
     assert "Server error 0" not in caplog.text
+
+
+def test_agent_fallback_client_public_api_and_legacy_alias(system_config_with_profiles, agent_config_with_fallbacks):
+    """Public fallback_client builds and caches a profile's client; legacy _fallback_client delegates to it."""
+    server_config = ToolServerConfig(
+        type="agent",
+        enabled=True,
+        agent_config=agent_config_with_fallbacks,
+    )
+    agent = Agent(
+        "test_agent",
+        system_config_with_profiles,
+        server_config,
+        ToolServerRegistry(),
+        llm=MagicMock(),
+    )
+
+    built = MagicMock(name="fallback_openai")
+    with patch.object(agent, "_create_fallback_llm", return_value=built) as mock_create:
+        first = agent.fallback_client("openai")
+        second = agent.fallback_client("openai")
+        legacy = agent._fallback_client("openai")
+
+        assert first is built
+        assert second is built
+        assert legacy is built
+        mock_create.assert_called_once_with("openai")
+
+    with patch.object(agent, "_create_fallback_llm", return_value=None) as mock_fail:
+        assert agent.fallback_client("missing") is None
+        mock_fail.assert_called_once_with("missing")

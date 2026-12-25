@@ -44,3 +44,40 @@ def test_a_load_inside_a_test_does_not_configure_it(leaked_configuration, tmp_pa
     load_settings(str(config_dir / "config.yaml"))
 
     assert paths.configured_data_dir() is None
+
+
+def test_configured_data_dir_refuses_real_data_directory(monkeypatch):
+    """During tests, AGENT_TEST_FORBID_DATA_DIRS refuses pointing AGENT_DATA_DIR at the real data/ folder."""
+    real_data = paths.PROJECT_ROOT / "data"
+    for target in (real_data, real_data / "nested"):
+        monkeypatch.setenv(paths.DATA_DIR_ENV, str(target))
+        with pytest.raises(RuntimeError, match="Refusing to use real data directory"):
+            paths.configured_data_dir()
+
+
+def test_subprocess_guard_refuses_full_program_without_isolated_data_and_config(tmp_path):
+    """conftest.py refuses spawning agent_system.app or agent_cli against the real data/ or config/ folders."""
+    import subprocess
+    import sys
+
+    real_data = str(paths.PROJECT_ROOT / "data")
+    real_cfg = str(paths.PROJECT_ROOT / "config" / "config.yaml")
+    iso_data = str(tmp_path / "data")
+
+    with pytest.raises(RuntimeError, match="AGENT_DATA_DIR"):
+        subprocess.Popen([sys.executable, "-m", "agent_system.app"], env={})
+
+    with pytest.raises(RuntimeError, match="real data directory"):
+        subprocess.Popen([sys.executable, "-m", "agent_system.app"], env={"AGENT_DATA_DIR": real_data})
+
+    with pytest.raises(RuntimeError, match="AGENT_CONFIG_PATH"):
+        subprocess.Popen([sys.executable, "-m", "agent_system.app"], env={"AGENT_DATA_DIR": iso_data})
+
+    with pytest.raises(RuntimeError, match="real config directory"):
+        subprocess.Popen(
+            [sys.executable, "-m", "agent_system.app"],
+            env={"AGENT_DATA_DIR": iso_data, "AGENT_CONFIG_PATH": real_cfg},
+        )
+
+    with pytest.raises(RuntimeError, match="AGENT_DATA_DIR"):
+        subprocess.Popen([sys.executable, "-m", "agent_system.agent_cli"], env={})

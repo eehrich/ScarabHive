@@ -25,7 +25,7 @@ class StepLLMMixin:
     """The step's LLM and its fallbacks (see the module docstring).
 
     Relies on Agent.__init__ for ``name``, ``agent_config`` and ``_step_llms``, and on
-    llm_selection.py for the clients (``_get_escalation_llm``, ``_fallback_client``).
+    llm_selection.py for the clients (``_get_escalation_llm``, ``fallback_client``).
 
     A switch leaves the history's reasoning where it is. Each client sends only
     what its own model wrote (``reasoning_model`` on the chat route and native
@@ -101,7 +101,7 @@ class StepLLMMixin:
         if not model_health.available(llm, run.request_id):
             blocked = getattr(llm, "model", "?")
             for index, profile in enumerate(profiles):
-                client = self._fallback_client(profile)
+                client = self.fallback_client(profile)
                 # takes_format first: asking model_health makes this
                 # request the prober of an LLM it would then not call.
                 if (client is not None and run.takes_format(client)
@@ -189,7 +189,7 @@ class StepLLMMixin:
             if index in st.fallback_taken:
                 continue
             if client is None:
-                client = self._fallback_client(label)
+                client = self.fallback_client(label)
             if client is None or client is st.current_llm or not run.takes_format(client):
                 st.fallback_taken.add(index)
                 continue

@@ -88,6 +88,8 @@ def enter_project() -> Path:
 # resolved against the working directory (tests that chdir into a temporary directory rely on it).
 
 DATA_DIR_ENV = "AGENT_DATA_DIR"
+#: Set by the test suite (conftest.py): os.pathsep-separated real data directories that test runs refuse to use.
+FORBID_DATA_DIRS_ENV = "AGENT_TEST_FORBID_DATA_DIRS"
 
 _UNREAD = object()
 #: ``paths.data_dir`` of the configuration this process runs with: set by the first load_settings, or read from the
@@ -95,6 +97,23 @@ _UNREAD = object()
 _config_data_dir: object = _UNREAD
 #: Whether a load_settings has recorded the setting. Only the first one does.
 _settled = False
+
+
+def _refuse_forbidden_data_dir(path: Path) -> Path:
+    """In tests (FORBID_DATA_DIRS_ENV set by conftest.py), refuse any configured data directory inside a real one."""
+    raw = os.environ.get(FORBID_DATA_DIRS_ENV, "").strip()
+    if not raw:
+        return path
+    resolved = path.resolve()
+    for item in raw.split(os.pathsep):
+        if not item.strip():
+            continue
+        forbidden = Path(item).resolve()
+        if resolved == forbidden or forbidden in resolved.parents:
+            raise RuntimeError(
+                f"Refusing to use real data directory {resolved} during tests; "
+                f"set {DATA_DIR_ENV} to an isolated temporary directory.")
+    return path
 
 
 def set_config_data_dir(value: str | None) -> None:
@@ -122,7 +141,8 @@ def configured_data_dir() -> Path | None:
     if not value:
         return None
     path = Path(os.path.expanduser(str(value)))
-    return path if path.is_absolute() else PROJECT_ROOT / path
+    resolved = path if path.is_absolute() else PROJECT_ROOT / path
+    return _refuse_forbidden_data_dir(resolved)
 
 
 def data_path(*parts: str) -> Path:

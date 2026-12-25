@@ -387,6 +387,11 @@ async def _shut_down(app: FastAPI, stop_runs: asyncio.Task, background: list[asy
 @asynccontextmanager
 async def _lifespan(app: FastAPI, config):
     """Start what needs the running loop, serve, and take it down again."""
+    from .services import lifecycle
+    from .utils import sandbox_core
+
+    lifecycle.disarm_exit_deadline()
+    sandbox_core.warn_tmpdir_if_below_dev()
     app_state.app_start_time = time.time()
     # This start's id, before any request is answered: a caller that watches a run tells by it that the process
     # answering is not the one that took the run (the pid stays the same across a restart that execs itself).
@@ -458,6 +463,8 @@ async def _lifespan(app: FastAPI, config):
             for t in closing_woken:
                 t.cancel()
             await asyncio.wait(closing_woken, timeout=2.0)
+        if yield_failed and app_state.shutdown_event.is_set():
+            lifecycle.arm_exit_deadline()
     signalled = app_state.shutdown_event.is_set()  # by announce_stop: the process is going down
     try:
         await _shut_down(app, stop_runs, background, closing_woken)
@@ -468,6 +475,8 @@ async def _lifespan(app: FastAPI, config):
         # not start a fresh run.
         if not signalled:
             get_cancellation_manager().cancel_new(None)
+        else:
+            lifecycle.arm_exit_deadline()
 
 
 def _wire_registry(config) -> tuple[ToolServerRegistry, Any]:

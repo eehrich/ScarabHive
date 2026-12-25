@@ -121,7 +121,9 @@ const answers = {
   network: () => Promise.reject(new TypeError('Failed to fetch')),
   crash: async () => ({ ok: false, status: 500, statusText: 'Internal Server Error', json: async () => { throw new SyntaxError('not JSON'); } }),
   used: async () => ({ ok: false, status: 410, statusText: 'Gone', json: async () => ({ detail: 'the link was used' }) }),
-  sent: async () => ({ ok: true, status: 200, statusText: 'OK', json: async () => ({}) }),
+  sent: async () => ({ ok: true, status: 200, statusText: 'OK', json: async () => ({ sent: 'approve', queued: false }) }),
+  late: async () => ({ ok: true, status: 200, statusText: 'OK', json: async () => ({ sent: 'approve', queued: true }) }),
+  not_accepted: async () => ({ ok: true, status: 200, statusText: 'OK', json: async () => ({ sent: 'approve', accepted: false }) }),
 };
 const shown = {};
 for (const [name, answer] of Object.entries(answers)) {
@@ -149,6 +151,9 @@ def test_the_callback_page_says_why_a_send_failed_and_lets_it_be_tried_again(tmp
     assert shown["crash"] == {"said": "Not sent: 500 Internal Server Error", "disabled": False}
     assert shown["used"] == {"said": "Not sent: the link was used", "disabled": False}
     assert shown["sent"] == {"said": "Sent.", "disabled": True}
+    late_msg = "Too late: the run was no longer waiting for this answer, so it had no effect."
+    assert shown["late"] == {"said": late_msg, "disabled": True}
+    assert shown["not_accepted"] == {"said": late_msg, "disabled": True}
 
 
 # ------------------------------------------------------------------ UI-5: the refresh ticks from the start

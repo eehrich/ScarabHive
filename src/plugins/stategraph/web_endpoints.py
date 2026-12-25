@@ -232,7 +232,16 @@ document.getElementById('send').onclick = async (e) => {{ e.target.disabled = tr
   try {{
     const answer = await fetch(location.href, {{ method: 'POST', headers: {{ 'content-type': 'application/json' }}, body: '{{}}' }});
     if (answer.status === 202) {{ said.textContent = 'Handed to the run, which has not said yet what came of it. The link is used.'; return; }}
-    if (answer.ok) {{ said.textContent = 'Sent.'; return; }}
+    if (answer.ok) {{
+      let body = {{}};
+      try {{ body = await answer.json(); }} catch (_) {{}}
+      if (body && (body.queued || body.accepted === false)) {{
+        said.textContent = 'Too late: the run was no longer waiting for this answer, so it had no effect.';
+        return;
+      }}
+      said.textContent = 'Sent.';
+      return;
+    }}
     let why = answer.status + ' ' + answer.statusText;  // a proxy's or a crash's page is no JSON
     try {{ const detail = (await answer.json()).detail; why = typeof detail === 'string' ? detail : JSON.stringify(detail) || why; }} catch (_) {{}}
     said.textContent = 'Not sent: ' + why;

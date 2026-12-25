@@ -84,8 +84,9 @@ def popen_outliving(*args, creationflags: int = 0, memory_limited: bool = True, 
             process = subprocess.Popen(*args, creationflags=creationflags | _CREATE_BREAKAWAY_FROM_JOB, **kwargs)
         except PermissionError:
             process = subprocess.Popen(*args, creationflags=creationflags, **kwargs)
+    from agent_system.utils import proctree  # not at the top: the launcher stays small
+    proctree.mark_outliving(process.pid)
     if memory_limited:
-        from agent_system.utils import proctree  # not at the top: the launcher stays small
         proctree.contain(process)
     return process
 

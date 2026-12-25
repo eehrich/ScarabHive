@@ -1015,6 +1015,59 @@ async def test_a_callback_whose_event_was_handed_over_without_an_answer_answers_
     assert (sent.status_code, sent.json()) == (202, {"sent": "approve", "queued": None, "outcome": "unknown"}), sent.text
 
 
+async def test_a_late_callback_reports_queued_and_the_page_handles_it(hive, tmp_path):
+    """When a run has already moved past its wait, a late callback is queued rather than taken and the page says so."""
+    server, client = hive
+    (tmp_path / "machines" / "two_links.yaml").write_text("""\
+stategraph: 1
+id: two_links
+events:
+  approve: {}
+  reject: {}
+  finish: {}
+context: {approve_url: null, reject_url: null}
+initial: make_approve
+states:
+  make_approve:
+    do: {callback: approve, expires: 1h}
+    transitions: [{target: make_reject, effect: 'ctx.approve_url = out["url"]'}]
+  make_reject:
+    do: {callback: reject, expires: 1h}
+    transitions: [{target: decide, effect: 'ctx.reject_url = out["url"]'}]
+  decide:
+    transitions:
+      - {trigger: approve, target: after}
+      - {trigger: reject, target: after}
+  after:
+    transitions:
+      - {trigger: finish, target: done}
+  done: {type: final, output: ok}
+""", encoding="utf-8")
+    started = await server.service.start_run("two_links", params={})
+    run_id = started["run_id"]
+    await until(lambda: server.run_store.get_run(run_id)["status"] == "waiting", what="the decision wait")
+    approve_path = server.run_manager.live[run_id].root.ctx["approve_url"].removeprefix("https://hive.test")
+    reject_path = server.run_manager.live[run_id].root.ctx["reject_url"].removeprefix("https://hive.test")
+
+    page = await client.get(reject_path)
+    assert page.status_code == 200
+    assert "body.queued" in page.text and "Too late:" in page.text and "no effect" in page.text
+
+    first = await client.post(approve_path, json={})
+    assert (first.status_code, first.json()) == (200, {"sent": "approve", "queued": False}), first.text
+    await until(lambda: "finish" in server.run_manager.live[run_id].root.takes_now(), what="after wait")
+
+    late = await client.post(reject_path, json={})
+    assert (late.status_code, late.json()) == (200, {"sent": "reject", "queued": True}), late.text
+
+    # An explicit frame that is no longer waiting for the event also reports queued=True.
+    explicit = server.run_manager.send_event(run_id, "reject", frame="")
+    assert explicit == {"accepted": True, "frame": "", "queued": True}, explicit
+
+    server.run_manager.send_event(run_id, "finish")
+    assert (await settle(server.run_manager, run_id))["output"] == "ok"
+
+
 async def test_a_url_made_with_the_token_in_its_path_still_sends(hive):
     server, client = hive
     run_id, url = await waiting_url(server)

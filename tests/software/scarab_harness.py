@@ -143,6 +143,7 @@ def scarab_under_test(workdir: Path, monkeypatch: Any, test_data: dict[str, Any]
     data_dir = workdir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("AGENT_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(data_dir / "sessions"))
     stand_in = stand_in_for_model(monkeypatch, ModelStandIn.from_data(test_data.get("model") or {}))
     users = users_of(test_data)
     create_users(users)

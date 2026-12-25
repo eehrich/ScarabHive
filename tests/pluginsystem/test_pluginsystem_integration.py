@@ -196,6 +196,7 @@ def run_cli_command(workspace_path: Path, command: List[str], env: Dict[str, str
             import agent_system.agent_cli as cli
 
             argv_backup = sys.argv[:]
+            cfg_env_backup = os.environ.get("AGENT_CONFIG_PATH")
             out_buf = io.StringIO()
             err_buf = io.StringIO()
             try:
@@ -209,6 +210,10 @@ def run_cli_command(workspace_path: Path, command: List[str], env: Dict[str, str
                         rc = e.code or 0
             finally:
                 sys.argv = argv_backup
+                if cfg_env_backup is None:
+                    os.environ.pop("AGENT_CONFIG_PATH", None)
+                else:
+                    os.environ["AGENT_CONFIG_PATH"] = cfg_env_backup
 
             return subprocess.CompletedProcess(args=command, returncode=rc, stdout=out_buf.getvalue(), stderr=err_buf.getvalue())
     except Exception:
@@ -463,7 +468,7 @@ class TestPluginConfigurationIntegration:
         import shutil
         shutil.move(temp_workspace / "plugins" / "llm_router", plugin_subdir / "llm_router")
 
-        config["plugin_dirs"] = ["custom_plugins", "plugins"]
+        config.setdefault("plugins", {})["plugin_dirs"] = [str(plugin_subdir), str(temp_workspace / "plugins")]
 
         with open(server_config_path, "w") as f:
             yaml.safe_dump(config, f, allow_unicode=True, sort_keys=False)
@@ -471,7 +476,7 @@ class TestPluginConfigurationIntegration:
         # Test that plugins are still discovered
         result = run_cli_command(
             temp_workspace,
-            ["python", "-m", "agent_system.agent_cli", "--config", "config/config.yaml", "plugins", "list", "--format", "json"]
+            ["python", "-m", "agent_system.agent_cli", "--config", str(temp_workspace / "config" / "config.yaml"), "plugins", "list", "--format", "json"]
         )
 
         out = result.stdout or ""

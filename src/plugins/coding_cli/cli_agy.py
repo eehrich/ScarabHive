@@ -7,6 +7,7 @@ import json
 import mimetypes
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -80,6 +81,35 @@ CLAUDE_ONLY_ENV = frozenset({"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"})
 
 # Temporary directory inside an agy worktree for attached images/audio; removed before commit.
 AGY_MEDIA_DIR = ".coding_cli_media"
+
+
+# Patterns agy writes to stderr, stdout, or an error result when no Google sign-in exists in its HOME.
+_UNAUTHENTICATED = re.compile(
+    r"(?i)(not\s+(logged|signed)\s+in|not\s+authenticated|(please|must)\s+(sign|log)\s+in|"
+    r"please\s+authenticate|auth(?:entication)?\s+(required|failed|error)|"
+    r"(login|sign[\s-]?in)\s+(required|failed|error)|failed\s+to\s+authenticate|"
+    r"unauthenticated|no\s+.*credentials?\s+found|missing\s+.*credentials?|"
+    r"no\s+active\s+account|failed\s+to\s+get\s+(?:access\s+)?token|"
+    r"no\s+(?:refresh|access|oauth)\s+token|sign[\s-]?in\s+with\s+google|interactive\s+login|"
+    r"run\s+[`'\"]?agy\b.*(login|auth|sign))"
+)
+
+
+def sign_in_command(home: Path, command: Optional[Sequence[str]] = None) -> str:
+    """Exact interactive command to sign agy into *home* (required once per user on Linux)."""
+    exe = " ".join(shlex.quote(part) for part in command) if command else "agy"
+    return f"HOME={shlex.quote(str(home.resolve()))} {exe}"
+
+
+def is_unauthenticated(text: str) -> bool:
+    """Whether *text* (agy stderr or error result) indicates a missing agy sign-in."""
+    return bool(text and _UNAUTHENTICATED.search(text))
+
+
+def sign_in_note(home: Path, command: Optional[Sequence[str]] = None) -> str:
+    """Actionable failure note naming the exact sign-in command for *home*."""
+    return (f"Antigravity CLI (agy) has no sign-in in {home.resolve()}; "
+            f"sign in once with: {sign_in_command(home, command)}")
 
 
 def agy_home(root: Path, env: dict) -> None:

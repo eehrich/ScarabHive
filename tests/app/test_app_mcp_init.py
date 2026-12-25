@@ -60,8 +60,10 @@ def test_api_initializes_mcp(tmp_path, monkeypatch):
     }
     agent_yaml.write_text(yaml.safe_dump(agent_config), encoding="utf-8")
 
-    # Switch cwd to tmp_path so build_app resolves config paths there
+    # Switch cwd to tmp_path and isolate data/sessions so build_app never touches real data/
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AGENT_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path / "data" / "sessions"))
 
     app = build_app(str(agent_yaml))
 

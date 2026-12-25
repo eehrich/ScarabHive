@@ -44,12 +44,14 @@ class RunEvents(RunState):
                 return {"accepted": False, "reason": f"frame {frame!r} runs {named.machine.id}, which does not "
                                                      f"declare event {name!r}", "data_refused": True}
             target = frame
+            queued = name not in named.takes_now()
         else:
             accepting = [f.prefix for f in self.frames if name in f.takes_now()]
             if len(accepting) > 1:
                 return {"accepted": False, "reason": f"several frames accept {name!r}: {', '.join(accepting)}; "
                                                      "name one with frame"}
             target = accepting[0] if accepting else None
+            queued = target is None
         problem = self._check_payload(name, data, target)
         if problem:
             return {"accepted": False, "reason": problem, "data_refused": True}  # the sender's to correct
@@ -62,7 +64,7 @@ class RunEvents(RunState):
         self.inbox.append(pending)
         self._inbox_changed.set()
         self.persist()  # the view shows the inbox: an event no frame takes yet waits there visibly
-        return {"accepted": True, "frame": target, "queued": target is None}
+        return {"accepted": True, "frame": target, "queued": queued}
 
     def _check_payload(self, name: str, data: Any, target: Optional[str]) -> Optional[str]:
         """The event's declared data schema (of the target frame's machine, else of every declaring machine)."""

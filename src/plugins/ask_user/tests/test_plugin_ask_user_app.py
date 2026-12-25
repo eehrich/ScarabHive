@@ -43,7 +43,8 @@ def _config(tmp_path: Path) -> Path:
 def test_the_mounted_route_answers_the_registrys_instance(tmp_path, monkeypatch):
     path = _config(tmp_path)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path / "sessions"))
+    monkeypatch.setenv("AGENT_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path / "data" / "sessions"))
     app = build_app(str(path))
 
     with TestClient(app) as client:

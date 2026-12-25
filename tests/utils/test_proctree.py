@@ -273,3 +273,37 @@ async def test_thread_call_prunes_finished_processes_promptly():
         return "ok"
 
     assert await in_thread(run_two) == "ok"
+
+
+def test_end_remaining_children_terminates_regular_children_and_spares_outliving(tmp_path):
+    """Post-shutdown reaper ends lingering children and their grandchildren, while sparing outliving runs."""
+    grandchild_file = tmp_path / "grandchild.pid"
+    regular_script = CHILD_THAT_STARTS_A_GRANDCHILD.replace(
+        "print(g.pid, flush=True)", f"open({str(grandchild_file)!r}, 'w').write(str(g.pid))"
+    )
+    regular = subprocess.Popen([sys.executable, "-c", regular_script])
+    outliving = own_console.popen_outliving(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdout=subprocess.DEVNULL,
+        **proctree.SPAWN_OPTIONS,
+    )
+    try:
+        grandchild_pid = written(grandchild_file)
+        ended = proctree.end_remaining_children(wait_s=2.0)
+        assert gone(regular.pid) and gone(grandchild_pid)
+        assert any(f"pid={regular.pid}" in desc for desc in ended), ended
+        assert not any(f"pid={outliving.pid}" in desc for desc in ended), ended
+        assert outliving.poll() is None, "outliving child must not be terminated on server shutdown"
+    finally:
+        proctree.kill_tree(outliving.pid, proctree.process_start(outliving.pid))
+        with pytest.MonkeyPatch.context():
+            try:
+                regular.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                regular.kill()
+                regular.wait(timeout=2)
+        try:
+            outliving.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            outliving.kill()
+            outliving.wait(timeout=2)

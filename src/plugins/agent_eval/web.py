@@ -50,9 +50,11 @@ def spawn_run(suite_path: str, run_id: str, arms: Optional[List[str]], system_co
         env["AGENT_CONFIG_PATH"] = str(source)
     # A group of its own, so it outlives this request and the API; no console window (its own, and through
     # that one none for every agent run it starts).
+    from agent_system import own_console
     with open(logs / f"{run_id}.log", "w", encoding="utf-8") as log:
-        proc = subprocess.Popen(args, cwd=PROJECT_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, **GROUP)
+        proc = own_console.popen_outliving(
+            args, cwd=PROJECT_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, memory_limited=False, **GROUP)
     (logs / f"{run_id}.pid").write_text(f"{proc.pid} {process_start(proc.pid)}", encoding="utf-8")
     # Reaped when it ends: a zombie would count as alive and show the run as running for ever.
     threading.Thread(target=proc.wait, name=f"agent-eval-{run_id}", daemon=True).start()

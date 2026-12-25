@@ -26,8 +26,36 @@ def anyio_backend():
 
 @pytest.fixture
 def app_without_tools(tmp_path, monkeypatch):
-    """The real app, its tool integration and batch manager left out."""
+    """The real app on an isolated config and data dir, its tool integration and batch manager left out."""
+    import yaml
     from agent_system import app as app_mod
+    from agent_system.services import lifecycle
+
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    cfg_path = cfg_dir / "config.yaml"
+    cfg_path.write_text(yaml.safe_dump({
+        "name": "LifespanTest",
+        "version": "1.0.0",
+        "auth": {"enabled": False},
+        "session_archive": {"enabled": False},
+        "plugins": {
+            "plugin_dirs": [],
+            "default_config": {
+                "type": "agent",
+                "enabled": True,
+                "agent_config": {"llm_profile": "normal", "tools": {}},
+            },
+            "servers": {},
+        },
+        "network": {"host": "127.0.0.1", "port": 8000, "ssl_verify": True, "disable_cache": False},
+        "logging": {"enabled": True, "level": "INFO"},
+        "llm_system": {
+            "models": {"gpt-4": {"provider": "openai", "model": "gpt-4"}},
+            "profiles": {"normal": {"model_ref": "gpt-4"}},
+            "default_profile": "normal",
+        },
+    }), encoding="utf-8")
 
     async def no_tools(*args, **kwargs):
         raise RuntimeError("no tool integration in this test")
@@ -37,13 +65,15 @@ def app_without_tools(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app_mod, "initialize_tools", no_tools)
     monkeypatch.setattr(app_mod, "init_batch_system", no_batch_manager)
-    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path))
+    monkeypatch.setenv("AGENT_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path / "data" / "sessions"))
     bjm.reset_background_job_manager()
     try:
-        yield app_mod.build_app()
+        yield app_mod.build_app(str(cfg_path))
     finally:
         from agent_system.core.cancellation import get_cancellation_manager
 
+        lifecycle.disarm_exit_deadline()
         get_cancellation_manager().cancel_new(None)
         bjm.reset_background_job_manager()
 

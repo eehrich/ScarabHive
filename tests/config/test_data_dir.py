@@ -136,9 +136,11 @@ class TestLoader:
         # the setting itself is not read as a path inside itself
         assert cfg.paths.data_dir == str(target)
 
-    def test_the_setting_is_not_read_as_a_path_inside_itself(self, tmp_path):
+    def test_the_setting_is_not_read_as_a_path_inside_itself(self, tmp_path, monkeypatch):
         """data_dir: data/elsewhere is itself a data/... string; moving it
         into the directory it names would double the tail."""
+        # Pure path-relocation unit test (nothing is written to disk); disable the real-data guard for it.
+        monkeypatch.delenv(paths.FORBID_DATA_DIRS_ENV, raising=False)
         cfg = load_settings(str(self.write_config(tmp_path, "data/elsewhere")))
 
         assert paths.configured_data_dir() == paths.PROJECT_ROOT / "data" / "elsewhere"

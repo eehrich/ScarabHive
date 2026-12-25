@@ -1,28 +1,16 @@
 """The API stops cleanly on SIGINT while a client holds a connection open.
 
 Starts the real app (`python -m agent_system.app`) as a subprocess on a free
-port. It used to start it on the configured port (8000) and talk to
-127.0.0.1:8000 -- with the developer's API running there, the test talked to
-THAT server. Every request here goes to the child's own port, and the test
-checks that the connection it holds is one the child accepted.
+port with its own minimal configuration and its own temporary data directory,
+so it never reads or writes the checkout's real config/ or data/.
 
 The held connection is a request whose headers never finish, not an SSE
 stream: every SSE endpoint of the API runs an agent, and a test must not
 start real LLM runs.
-
-The app loads the real config/*.yaml whatever its working directory, but
-opens the data and log paths in it (data/users.db, a plugin's own database,
-data/stategraph/runs.db -- whose startup sweep UPDATEs runs --, logs/api.log
-at DEBUG, ...) relative to that directory. The child therefore runs in a
-temporary one; only the few lines logged before the configured logging takes
-over still reach the repo's logs/api.log. Every key the config expands
-(${..._API_KEY}) is set empty, so the configured LLM clients get none --
-config/secrets.env still fills in the names the config does not expand.
 """
 
 import http.client
 import os
-import re
 import signal
 import socket
 import subprocess
@@ -32,8 +20,8 @@ from pathlib import Path
 
 import psutil
 import pytest
+import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 STARTUP_TIMEOUT = 60.0  # measured: ~3 s; bounded well inside pytest.ini's 120 s
 SHUTDOWN_TIMEOUT = 30.0
 STOPPED_MARKER = "API Server STOPPED"
@@ -83,37 +71,57 @@ def _accepted_by(server: subprocess.Popen, client: socket.socket) -> bool:
                for connection in psutil.Process(server.pid).net_connections(kind="tcp"))
 
 
-def _config_key_names() -> set[str]:
-    """The ${VAR} names config/*.yaml expands -- the provider keys among them, not the signing key."""
-    names = set()
-    for path in (REPO_ROOT / "config").rglob("*.yaml"):
-        names.update(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)",
-                                path.read_text(encoding="utf-8", errors="replace")))
-    return {name for name in names if name.endswith(("_KEY", "_TOKEN", "_SECRET"))} - {_signing_key_name()}
+def _write_isolated_config(workdir: Path) -> Path:
+    """Minimal self-contained config so the child never loads the checkout's real config/ or plugins."""
+    cfg_dir = workdir / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (workdir / "logs").mkdir(parents=True, exist_ok=True)
+    cfg_path = cfg_dir / "config.yaml"
+    cfg = {
+        "name": "ShutdownTest",
+        "version": "1.0.0",
+        "paths": {"data_dir": str(workdir / "data")},
+        "auth": {"enabled": False},
+        "session_archive": {"enabled": False},
+        "plugins": {
+            "plugin_dirs": [],
+            "default_config": {
+                "type": "agent",
+                "enabled": True,
+                "agent_config": {"llm_profile": "normal", "tools": {}},
+            },
+            "servers": {},
+        },
+        "network": {"host": "127.0.0.1", "port": 8000, "ssl_verify": True, "disable_cache": False},
+        "logging": {
+            "enabled": True,
+            "level": "INFO",
+            "file_api": str(workdir / "logs" / "api.log"),
+        },
+        "llm_system": {
+            "models": {"gpt-4": {"provider": "openai", "model": "gpt-4"}},
+            "profiles": {"normal": {"model_ref": "gpt-4"}},
+            "default_profile": "normal",
+        },
+    }
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    return cfg_path
 
 
-def _signing_key_name() -> str | None:
-    """The variable auth.secret_key expands, where it names one: an installation's own key, as install.sh writes it
-    into config/local.yaml ("${AUTH_SECRET_KEY}"). Set empty, it is an empty key, and the API refuses to start."""
-    from agent_system.config.settings import master_section
-
-    key = (master_section(REPO_ROOT / "config" / "config.yaml", "auth") or {}).get("secret_key")
-    match = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", str(key or ""))
-    return match.group(1) if match else None
-
-
-def _server_env(port: int, workdir: Path) -> dict[str, str]:
+def _server_env(port: int, workdir: Path, config_path: Path) -> dict[str, str]:
     env = dict(os.environ)  # the root conftest's test-session marker included
-    # Set but empty: config/secrets.env fills only names the environment lacks.
-    env.update({name: "" for name in _config_key_names()})
     # PYTEST_CURRENT_TEST under a cwd containing "test" turns a plugin that fails
     # to build into a crash (runtime._in_test_cwd); the child is the app, not a test.
     env.pop("PYTEST_CURRENT_TEST", None)
-    env.update(PORT=str(port), HOST="127.0.0.1",  # honoured by agent_system.app.run()
-               AGENT_SESSION_STORAGE_PATH=str(workdir / "sessions"),
-               # coding_cli's runs live under the project, not the cwd: its
-               # sweep would ring the wakes armed for the developer's API.
-               CODING_CLI_DATA_ROOT=str(workdir / "coding_cli"))
+    data_dir = workdir / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    env.update(
+        PORT=str(port),
+        HOST="127.0.0.1",  # honoured by agent_system.app.run()
+        AGENT_CONFIG_PATH=str(config_path),
+        AGENT_DATA_DIR=str(data_dir),
+        AGENT_SESSION_STORAGE_PATH=str(data_dir / "sessions"),
+    )
     return env
 
 
@@ -121,11 +129,11 @@ def run_shutdown_check(scratch: Path) -> None:
     port = _free_port()
     workdir = scratch / "cwd"
     workdir.mkdir()
+    config_path = _write_isolated_config(workdir)
     output = scratch / "api_output.log"
-    assert _config_key_names(), "no key names found in config/ -- nothing would be blanked"
     with open(output, "wb") as sink:
         server = subprocess.Popen([sys.executable, "-m", "agent_system.app"],
-                                  cwd=workdir, env=_server_env(port, workdir),
+                                  cwd=workdir, env=_server_env(port, workdir, config_path),
                                   stdout=sink, stderr=subprocess.STDOUT)
     client = None
     try:

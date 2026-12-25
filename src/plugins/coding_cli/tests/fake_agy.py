@@ -74,6 +74,14 @@ def main():
         return usage()
     message = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     task = message["message"]["content"]
+    if "UNAUTH_STDERR" in task.splitlines():
+        sys.stderr.write("Error: authentication required. Please sign in.\n")
+        sys.stderr.flush()
+        sys.exit(1)
+    if "UNAUTH_STDOUT" in task.splitlines():
+        sys.stdout.write("Not logged in. Run `agy login` to authenticate.\n")
+        sys.stdout.flush()
+        sys.exit(1)
     argv = sys.argv[1:]
     mcp = Path(".agents") / "mcp_config.json"     # what agy would load from the workspace
     gateway_reads = None

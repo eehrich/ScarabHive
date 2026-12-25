@@ -866,9 +866,18 @@ uses the folder of @{tt}auth.default_admin_username@{utt}, while that is an
 active admin account; in the API it keeps a folder of its own. An eval
 suite with fresh data has a data folder of its own, and with it agy homes
 without the admin's state. On Windows agy finds
-the login in the credential store from there (measured); elsewhere it may
-keep it in the home folder -- then log in once with @{tt}HOME@{utt} set to
-that folder. Its stream is read as Claude Code's, so
+the login in the credential store from there (measured). On Linux agy keeps
+its login inside @{tt}HOME@{utt}, so each user who runs agy needs a one-time
+interactive sign-in inside their own @{tt}agy_home/<user>@{utt} folder:
+
+@{code bash}
+HOME=<data>/coding_cli/agy_home/<user> agy
+@{body}
+
+(Replace @{tt}<data>@{utt} with the installation's data directory, e.g.
+@{tt}data@{utt}, and @{tt}<user>@{utt} with the ScarabHive username, e.g.
+@{tt}admin@{utt}.) A run started without a sign-in in that folder fails with
+the exact command to run. Its stream is read as Claude Code's, so
 the tools, the answers, the branch, @{tt}resume@{utt} (agy's conversation
 id) and @{tt}json_schema@{utt} work the same. What differs, measured on
 agy 1.4.8:

@@ -41,9 +41,13 @@ def _revoke(run_id: str) -> None:
         grants.revoke(token)
 
 
-def _gateway(entry: Any) -> tuple[Optional[dict], str]:
-    """A workdir's `gateway:` (the operator's): which tools of this installation its runs reach through an MCP
-    gateway grant -- or why it cannot be one."""
+def parse_gateway_config(entry: Any) -> tuple[Optional[dict], str]:
+    """Validate and normalize a workdir's ``gateway:`` config block.
+
+    Public API for plugins configuring coding_cli workdir gateways. Returns
+    ``(normalized_gateway_dict, "")`` on success (or ``(None, "")`` when *entry*
+    is ``None``), or ``(None, error_message)`` when invalid.
+    """
     if entry is None:
         return None, ""
     if not isinstance(entry, dict):
@@ -96,6 +100,10 @@ def _gateway(entry: Any) -> tuple[Optional[dict], str]:
     return {"instance": instance, "tools": tools, "pin": {p: sorted(set(k)) for p, k in pin.items()},
             "allowed": allowed, "read_only": entry.get("read_only") is True, "confined": confined,
             "caller": caller is True, "with_web": with_web is True}, ""
+
+
+# Deprecated private alias kept until external plugins migrate to parse_gateway_config.
+_gateway = parse_gateway_config
 
 
 def _pin_problem(pin: Any, required: dict[str, list[str]]) -> str:
