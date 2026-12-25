@@ -33,13 +33,17 @@ def archive(sm, tmp_path):
     return SessionArchive(sm, archive_path=str(tmp_path / "session_archive"), retention_days=30)
 
 
-async def _recorded_and_archived(rig: Rig, sm: SessionManager, archive: SessionArchive) -> None:
-    """The root and its sub-session each with a record of their own, the tree archived."""
+async def _recorded(rig: Rig, sm: SessionManager) -> None:
+    """The root and its sub-session, each with a record of their own."""
     await _make_tree(sm, SESSION, [KID], user=USER)
     (rig.work / "notes.txt").write_text("the person's text")
     await rig.turn("edit", [replace(rig.work / "notes.txt", "person's", "agent's")])
     await rig.turn("write", [create(rig.work / "kid.txt", "K")], agent=rig.agent("helper"), session_id=KID)
     assert _records(rig) == {SESSION, KID}, "fixture: both sessions have a record"
+
+
+async def _recorded_and_archived(rig: Rig, sm: SessionManager, archive: SessionArchive) -> None:
+    await _recorded(rig, sm)
     await _archived(sm, archive)
 
 
@@ -74,17 +78,19 @@ async def test_a_session_still_live_keeps_its_record(rig, sm, archive, monkeypat
     delete = sm.delete_session
 
     async def stubborn(user_id, session_id, **kwargs):
-        if session_id == KID:
+        if session_id == SESSION:
             raise OSError("file is open in another process")
         return await delete(user_id, session_id, **kwargs)
 
     monkeypatch.setattr(sm, "delete_session", stubborn)
-    await _recorded_and_archived(rig, sm, archive)
-    assert sm.belongs_to(USER, KID), "fixture: the sub-session stayed live"
+    await _recorded(rig, sm)
+    _age(sm, [SESSION, KID], days=60, user=USER)
+    await archive.archive_user(USER)
+    assert sm.belongs_to(USER, SESSION) and not sm.belongs_to(USER, KID), "fixture: only the root stayed live"
 
     await archive.forget(USER, SESSION)
 
-    assert _records(rig) == {KID}
+    assert _records(rig) == {SESSION}
 
 
 async def test_an_archive_that_cannot_be_read_still_loses_the_record_of_its_root(rig, sm, archive, tmp_path):
