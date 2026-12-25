@@ -1,213 +1,191 @@
-"""
-User Management CLI Commands
-
-Provides command-line interface for user management operations.
-"""
+"""`agent-cli users`: the accounts, straight from the user database, as a Typer app. The commands' docstrings are their
+help."""
 
 from __future__ import annotations
 
 import getpass
+import sys
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
-import logging
+from typing import Any, Iterator, NoReturn, Optional
 
 import typer
 from pydantic import ValidationError
-from tabulate import tabulate
-
-from agent_system.cli_utils.common import colorize, supports_color
 
 from agent_system.auth.database import setup_database, user_db_path, UserDatabase
-from agent_system.auth.models import UserCreate, UserUpdate, UserRole, validation_reasons
+from agent_system.auth.models import UserCreate, UserInDB, UserUpdate, UserRole, validation_reasons
+from agent_system.cli_utils.agent_runner import exit_if_reader_left
+from agent_system.cli_utils.commands.table import print_table
+from agent_system.cli_utils.common import colorize, local_time
 from agent_system.config.settings import load_settings
-from agent_system.services.user_data import refuse_name_with_data
+from agent_system.services.user_data import Removal, refuse_name_with_data
+from agent_system.utils.text import fit_to_width, printable
 
 
-# add_completion=False: the completion installer targets a program named after
-# this module, not `agent-cli users`, and its options broke the `list` default.
+# add_completion=False: the completion installer aims at a program named after this module, and its options would take
+# the place of the `list` that is run without a command.
 app = typer.Typer(help="User management commands", add_completion=False,
                   context_settings={"help_option_names": ["-h", "--help"]})
-logger = logging.getLogger(__name__)
 
-#: The agent-cli --config path, set before the app runs. Without it the user
-#: commands read the default config whatever --config said.
+#: agent-cli's --config path, set before the app runs; None for the default.
 CONFIG_PATH: Optional[str] = None
 
 
-_validation_message = validation_reasons
+#: Columns a full name may take in the table: stored ones have any length.
+_NAME_WIDTH = 40
+_ROLE_COLOURS = {UserRole.ADMIN: "35", UserRole.USER: "36", UserRole.GUEST: "37"}
+
+
+def _fail(message: str, code: int = 1) -> NoReturn:
+    typer.echo(message, err=True)
+    raise typer.Exit(code)
+
+
+@contextmanager
+def _reported(doing: str) -> Iterator[None]:
+    """Whatever fails while ``doing`` as one line and exit 1. A cancelled question and the command's own exits
+    pass; a reader of stdout that left is no failure (agent_runner)."""
+    try:
+        yield
+    except (typer.Exit, typer.Abort):
+        raise
+    except ValidationError as e:
+        _fail(f"Error {doing}: {validation_reasons(e)}")
+    except Exception as e:
+        exit_if_reader_left(e)
+        _fail(f"Error {doing}: {e}")
 
 
 def get_configured_db() -> UserDatabase:
-    """Get database instance from configuration."""
-    try:
+    """The user database the configuration names."""
+    with _reported("loading configuration"):
         config = load_settings(CONFIG_PATH)
         return setup_database(user_db_path(config.auth.database_path if config.auth else None))
-    except typer.Exit:
-        # Deliberate exits (cancel, not-found) must not be re-reported as errors
-        raise
-    except Exception as e:
-        typer.echo(f"Error loading configuration: {e}", err=True)
-        raise typer.Exit(1)
+
+
+def _user_or_exit(db: UserDatabase, username: str) -> UserInDB:
+    user = db.get_user_by_username(username)
+    if user is None:
+        _fail(f"User '{username}' not found.")
+    return user
+
+
+def _echo_user(user: UserInDB, *labels: str) -> None:
+    """The named lines of an account, all of them without a name."""
+    with_seconds = "%Y-%m-%d %H:%M:%S"
+    lines: dict[str, Any] = {
+        "ID": user.id,
+        "Username": user.username,
+        "Email": user.email,
+        "Full Name": printable(user.full_name or "") or "-",
+        "Role": user.role.value,
+        "Active": "Yes" if user.is_active else "No",
+        "API Key": "Set" if user.api_key else "Not set",
+        "Created": local_time(user.created_at, with_seconds) or "-",
+        "Updated": local_time(user.updated_at, with_seconds) or "-",
+        "Last Login": local_time(user.last_login, with_seconds) or "Never",
+    }
+    for label in labels or lines:
+        typer.echo(f"  {label}: {lines[label]}")
+
+
+def _role(name: str) -> UserRole:
+    try:
+        return UserRole(name.lower())
+    except ValueError:
+        _fail(f"Invalid role: {name}. Use 'user', 'admin', or 'guest'.")
+
+
+def _new_password() -> str:
+    """The password of a new account: asked for twice, or the first line of a pipe -- getpass would read the
+    console all the same on Windows, and wait for ever where there is none."""
+    if not sys.stdin.isatty():
+        password = sys.stdin.buffer.readline().decode("utf-8-sig").rstrip("\r\n")
+        return password or _fail("No password: use --password, or send it on standard input.")
+    password = getpass.getpass("Password: ")
+    if password != getpass.getpass("Confirm password: "):
+        _fail("Passwords do not match!")
+    return password
 
 
 @app.command("list")
+@_reported("listing users")
 def list_users(
     limit: int = typer.Option(100, help="Maximum number of users to show"),
     skip: int = typer.Option(0, help="Number of users to skip"),
 ):
     """List all users."""
-    try:
-        db = get_configured_db()
-        users = db.list_users(skip=skip, limit=limit)
-        
-        if not users:
-            typer.echo("No users found.")
-            return
-        
-        # Prepare colorful table data
-        headers = ["ID", "USERNAME", "EMAIL", "FULL NAME", "ROLE", "ACTIVE", "CREATED"]
-        rows = []
-        
-        for user in users:
-            # Colorize role
-            role_text = user.role.value.upper()
-            if supports_color():
-                if user.role == UserRole.ADMIN:
-                    role_text = colorize(role_text, "35")  # Magenta for admin
-                elif user.role == UserRole.USER:
-                    role_text = colorize(role_text, "36")  # Cyan for user
-                else:
-                    role_text = colorize(role_text, "37")  # White for guest
-            
-            # Colorize active status
-            active_text = "YES" if user.is_active else "NO"
-            if supports_color():
-                if user.is_active:
-                    active_text = colorize(active_text, "32")  # Green for active
-                else:
-                    active_text = colorize(active_text, "31")  # Red for inactive
-            
-            rows.append([
-                user.id,
-                user.username,
-                user.email,
-                user.full_name or "-",
-                role_text,
-                active_text,
-                user.created_at.strftime("%Y-%m-%d %H:%M") if user.created_at else "-"
-            ])
-        
-        typer.echo(tabulate(rows, headers=headers, tablefmt="github"))
-        typer.echo(f"\nTotal: {len(users)} users")
-        
-    except typer.Exit:
-        # Deliberate exits (cancel, not-found) must not be re-reported as errors
-        raise
-    except Exception as e:
-        typer.echo(f"Error listing users: {e}", err=True)
-        raise typer.Exit(1)
+    db = get_configured_db()
+    users = db.list_users(skip=skip, limit=limit)
+    if not users:
+        typer.echo("No users found.")
+        return
+    print_table(
+        [[
+            user.id,
+            user.username,
+            user.email,
+            fit_to_width(printable(user.full_name or ""), _NAME_WIDTH) or "-",
+            colorize(user.role.value.upper(), _ROLE_COLOURS[user.role]),
+            colorize("YES", "32") if user.is_active else colorize("NO", "31"),
+            local_time(user.created_at) or "-",
+        ] for user in users],
+        ["ID", "USERNAME", "EMAIL", "FULL NAME", "ROLE", "ACTIVE", "CREATED"])
+    typer.echo(f"\nShown: {len(users)} of {db.count_users()} users")
 
 
 @app.command("create")
+@_reported("creating user")
 def create_user(
     username: str = typer.Argument(..., help="Username"),
     email: str = typer.Argument(..., help="Email address"),
-    password: Optional[str] = typer.Option(None, "--password", "-p", help="Password (will prompt if not provided)"),
+    password: Optional[str] = typer.Option(
+        None, "--password", "-p", help="Password; without it asked for, or read from standard input (one line)"),
     full_name: Optional[str] = typer.Option(None, "--name", "-n", help="Full name"),
-    role: str = typer.Option("user", "--role", "-r", help="User role (user, admin, guest)"),
+    role: Optional[str] = typer.Option(None, "--role", "-r", help="User role (user, admin, guest; default: user)"),
     admin: bool = typer.Option(False, "--admin", help="Make user an admin"),
     inactive: bool = typer.Option(False, "--inactive", help="Create user as inactive"),
 ):
     """Create a new user."""
-    try:
-        # Get password if not provided
-        if not password:
-            password = getpass.getpass("Password: ")
-            password_confirm = getpass.getpass("Confirm password: ")
-            if password != password_confirm:
-                typer.echo("Passwords do not match!", err=True)
-                raise typer.Exit(1)
-        
-        # Determine role
-        if admin:
-            user_role = UserRole.ADMIN
-        else:
-            try:
-                user_role = UserRole(role.lower())
-            except ValueError:
-                typer.echo(f"Invalid role: {role}. Use 'user', 'admin', or 'guest'.", err=True)
-                raise typer.Exit(1)
-        
-        # Create user
-        db = get_configured_db()
-        user_data = UserCreate(
-            username=username,
-            email=email,
-            password=password,
-            full_name=full_name,
-            role=user_role,
-            is_active=not inactive
-        )
-        
-        refuse_name_with_data(user_data.username, archive_root=_archive_root())
-        created_user = db.create_user(user_data)
-
-        typer.echo("✓ User created successfully:")
-        typer.echo(f"  ID: {created_user.id}")
-        typer.echo(f"  Username: {created_user.username}")
-        typer.echo(f"  Email: {created_user.email}")
-        typer.echo(f"  Role: {created_user.role.value}")
-        typer.echo(f"  Active: {'Yes' if created_user.is_active else 'No'}")
-
-    except ValidationError as e:
-        typer.echo(f"Error: {_validation_message(e)}", err=True)
-        raise typer.Exit(1)
-    except ValueError as e:
-        typer.echo(f"Error: {e}", err=True)
-        raise typer.Exit(1)
-    except typer.Exit:
-        # Deliberate exits (cancel, not-found) must not be re-reported as errors
-        raise
-    except Exception as e:
-        typer.echo(f"Error creating user: {e}", err=True)
-        raise typer.Exit(1)
+    user_role = _role(role) if role is not None else UserRole.ADMIN if admin else UserRole.USER
+    if admin and user_role is not UserRole.ADMIN:
+        _fail(f"--admin and --role {role} contradict each other.", code=2)
+    user_data = UserCreate(
+        username=username,
+        email=email,
+        password=_new_password() if password is None else password,
+        full_name=full_name,
+        role=user_role,
+        is_active=not inactive,
+    )
+    db = get_configured_db()
+    refuse_name_with_data(user_data.username, archive_root=_archive_root())
+    created_user = db.create_user(user_data)
+    typer.echo("✓ User created successfully:")
+    _echo_user(created_user, "ID", "Username", "Email", "Role", "Active")
 
 
 @app.command("delete")
+@_reported("deleting user")
 def delete_user(
     username: str = typer.Argument(..., help="Username to delete"),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation"),
 ):
     """Delete a user."""
-    try:
-        db = get_configured_db()
-        
-        # Get user
-        user = db.get_user_by_username(username)
-        if not user:
-            typer.echo(f"User '{username}' not found.", err=True)
-            raise typer.Exit(1)
-        
-        # Confirm deletion
-        if not force:
-            confirm = typer.confirm(f"Delete user '{username}' (ID: {user.id}) and all their sessions and data, for good?")
-            if not confirm:
-                typer.echo("Cancelled.")
-                raise typer.Exit(0)
-        
-        # The account first, so nobody signs in with it while its data goes.
-        if not db.delete_user(user.id):
-            typer.echo(f"Failed to delete user '{username}'.", err=True)
-            raise typer.Exit(1)
+    db = get_configured_db()
+    user = _user_or_exit(db, username)
+    if not force and not typer.confirm(
+            f"Delete user '{username}' (ID: {user.id}) and all their sessions and data, for good?"):
+        typer.echo("Cancelled.")
+        return
+    # The account first, so nobody signs in with it while its data goes.
+    if not db.delete_user(user.id):
+        _fail(f"Failed to delete user '{username}'.")
+    try:   # before the first line, which fails when stdout's reader left
+        removal = _remove_data(user.username)
+    finally:
         typer.echo(f"✓ User '{username}' deleted successfully.")
-        _remove_data(user.username)
-        
-    except typer.Exit:
-        # Deliberate exits (cancel, not-found) must not be re-reported as errors
-        raise
-    except Exception as e:
-        typer.echo(f"Error deleting user: {e}", err=True)
-        raise typer.Exit(1)
+    _report(removal)
 
 
 def _archive_root() -> Optional[Path]:
@@ -216,13 +194,17 @@ def _archive_root() -> Optional[Path]:
     return Path(archive) if archive else None
 
 
-def _remove_data(username: str, *, account_stays: bool = False) -> None:
-    """Remove what is kept under ``username`` and say what went (services/user_data.py)."""
+def _remove_data(username: str, *, account_stays: bool = False) -> Removal:
+    """Remove what is kept under ``username`` (services/user_data.py)."""
     import asyncio
     from agent_system.services.user_data import remove_user_data
 
-    removal = asyncio.run(remove_user_data(username, archive_root=_archive_root(), plugins_here=False,
-                                           account_stays=account_stays))
+    return asyncio.run(remove_user_data(username, archive_root=_archive_root(), plugins_here=False,
+                                        account_stays=account_stays))
+
+
+def _report(removal: Removal) -> None:
+    """Say what went, and end with 1 when something could not be removed."""
     typer.echo(f"  {removal.summary()}.")
     typer.echo("  What plugins keep for the user is removed when the app next starts.")
     if removal.errors:
@@ -232,6 +214,7 @@ def _remove_data(username: str, *, account_stays: bool = False) -> None:
 
 
 @app.command("purge")
+@_reported("removing the data")
 def purge_user_data(
     username: str = typer.Argument(..., help="Name of a deleted account, or of a deactivated one to keep"),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation"),
@@ -245,7 +228,7 @@ def purge_user_data(
     from agent_system.services.user_data import user_data_left
 
     db = get_configured_db()
-    # in any case, as the folders are found: "purge bob" must not empty the active account Bob
+    # In any case, as the folders are found: "purge bob" must not empty the active account Bob.
     account = db.get_user_in_any_case(username)
     if account is not None:
         username = account.username
@@ -271,178 +254,86 @@ def purge_user_data(
             typer.echo("Cancelled.")
             raise typer.Exit(0)
     # Also without an account: the name can be used on (--session-user), and what comes next is not this removal's.
-    _remove_data(username, account_stays=True)
+    _report(_remove_data(username, account_stays=True))
 
 
 @app.command("update")
+@_reported("updating user")
 def update_user(
     username: str = typer.Argument(..., help="Username to update"),
     email: Optional[str] = typer.Option(None, "--email", "-e", help="New email address"),
-    full_name: Optional[str] = typer.Option(None, "--name", "-n", help="New full name"),
+    full_name: Optional[str] = typer.Option(None, "--name", "-n", help="New full name (\"\" removes it)"),
     password: Optional[str] = typer.Option(None, "--password", "-p", help="New password"),
     role: Optional[str] = typer.Option(None, "--role", "-r", help="New role (user, admin, guest)"),
     activate: bool = typer.Option(False, "--activate", help="Activate user"),
     deactivate: bool = typer.Option(False, "--deactivate", help="Deactivate user"),
 ):
     """Update user information."""
-    try:
-        db = get_configured_db()
-        
-        # Get user
-        user = db.get_user_by_username(username)
-        if not user:
-            typer.echo(f"User '{username}' not found.", err=True)
-            raise typer.Exit(1)
-        
-        # Collect, then build once: assigning to a model skips its validation.
-        fields = {}
-        if email:
-            fields["email"] = email
-        if full_name:
-            fields["full_name"] = full_name
-        if password:
-            fields["password"] = password
-        if role:
-            try:
-                fields["role"] = UserRole(role.lower())
-            except ValueError:
-                typer.echo(f"Invalid role: {role}. Use 'user', 'admin', or 'guest'.", err=True)
-                raise typer.Exit(1)
-        if activate:
-            fields["is_active"] = True
-        elif deactivate:
-            fields["is_active"] = False
-        try:
-            update_data = UserUpdate(**fields)
-        except ValidationError as e:
-            typer.echo(f"Error: {_validation_message(e)}", err=True)
-            raise typer.Exit(1)
-        
-        # Update user
-        updated_user = db.update_user(user.id, update_data)
-        
-        if updated_user:
-            typer.echo(f"✓ User '{username}' updated successfully.")
-            typer.echo(f"  Email: {updated_user.email}")
-            typer.echo(f"  Full Name: {updated_user.full_name or '-'}")
-            typer.echo(f"  Role: {updated_user.role.value}")
-            typer.echo(f"  Active: {'Yes' if updated_user.is_active else 'No'}")
-            if password:
-                typer.echo("  Logins made with the old password have ended; its API key is revoked.")
-        else:
-            typer.echo(f"Failed to update user '{username}'.", err=True)
-            raise typer.Exit(1)
-        
-    except typer.Exit:
-        # Deliberate exits (cancel, not-found) must not be re-reported as errors
-        raise
-    except Exception as e:
-        typer.echo(f"Error updating user: {e}", err=True)
-        raise typer.Exit(1)
+    if activate and deactivate:
+        _fail("--activate and --deactivate contradict each other.", code=2)
+    given: dict[str, Any] = {
+        "email": email,
+        "full_name": full_name,
+        "password": password,
+        "role": _role(role) if role is not None else None,
+        "is_active": True if activate else False if deactivate else None,
+    }
+    given = {name: value for name, value in given.items() if value is not None}
+    if not given:
+        _fail("Nothing to update: name at least one of --email, --name, --password, --role, --activate, "
+              "--deactivate.", code=2)
+    db = get_configured_db()
+    user = _user_or_exit(db, username)
+    # Built once from all of them: assigning to a model skips its validation.
+    updated_user = db.update_user(user.id, UserUpdate(**given))
+    if not updated_user:
+        _fail(f"Failed to update user '{username}'.")
+    typer.echo(f"✓ User '{username}' updated successfully.")
+    _echo_user(updated_user, "Email", "Full Name", "Role", "Active")
+    if password is not None:
+        typer.echo("  Logins made with the old password have ended; its API key is revoked.")
 
 
 @app.command("info")
+@_reported("getting user info")
 def user_info(
     username: str = typer.Argument(..., help="Username"),
 ):
     """Show detailed user information."""
-    try:
-        db = get_configured_db()
-        user = db.get_user_by_username(username)
-        
-        if not user:
-            typer.echo(f"User '{username}' not found.", err=True)
-            raise typer.Exit(1)
-        
-        typer.echo(f"User Information: {username}")
-        typer.echo(f"  ID: {user.id}")
-        typer.echo(f"  Username: {user.username}")
-        typer.echo(f"  Email: {user.email}")
-        typer.echo(f"  Full Name: {user.full_name or '-'}")
-        typer.echo(f"  Role: {user.role.value}")
-        typer.echo(f"  Active: {'Yes' if user.is_active else 'No'}")
-        typer.echo(f"  API Key: {'Set' if user.api_key else 'Not set'}")
-        typer.echo(f"  Created: {user.created_at.strftime('%Y-%m-%d %H:%M:%S') if user.created_at else '-'}")
-        typer.echo(f"  Updated: {user.updated_at.strftime('%Y-%m-%d %H:%M:%S') if user.updated_at else '-'}")
-        typer.echo(f"  Last Login: {user.last_login.strftime('%Y-%m-%d %H:%M:%S') if user.last_login else 'Never'}")
-        
-    except typer.Exit:
-        # Deliberate exits (cancel, not-found) must not be re-reported as errors
-        raise
-    except Exception as e:
-        typer.echo(f"Error getting user info: {e}", err=True)
-        raise typer.Exit(1)
+    user = _user_or_exit(get_configured_db(), username)
+    typer.echo(f"User Information: {username}")
+    _echo_user(user)
 
 
 @app.command("generate-api-key")
+@_reported("generating API key")
 def generate_api_key(
     username: str = typer.Argument(..., help="Username"),
 ):
     """Generate a new API key for a user."""
-    try:
-        db = get_configured_db()
-        user = db.get_user_by_username(username)
-        
-        if not user:
-            typer.echo(f"User '{username}' not found.", err=True)
-            raise typer.Exit(1)
-        
-        api_key = db.generate_user_api_key(user.id)
-        
-        if api_key:
-            typer.echo(f"✓ API key generated for user '{username}':")
-            typer.echo(f"\n  {api_key}\n")
-            typer.echo("⚠️  Save this key securely. It will not be shown again!")
-        else:
-            typer.echo(f"Failed to generate API key for user '{username}'.", err=True)
-            raise typer.Exit(1)
-        
-    except typer.Exit:
-        # Deliberate exits (cancel, not-found) must not be re-reported as errors
-        raise
-    except Exception as e:
-        typer.echo(f"Error generating API key: {e}", err=True)
-        raise typer.Exit(1)
+    db = get_configured_db()
+    api_key = db.generate_user_api_key(_user_or_exit(db, username).id)
+    if not api_key:
+        _fail(f"Failed to generate API key for user '{username}'.")
+    typer.echo(f"✓ API key generated for user '{username}':")
+    typer.echo(f"\n  {api_key}\n")
+    typer.echo("⚠️  Save this key securely. It will not be shown again!")
 
 
 @app.command("revoke-api-key")
+@_reported("revoking API key")
 def revoke_api_key(
     username: str = typer.Argument(..., help="Username"),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation"),
 ):
     """Revoke a user's API key."""
-    try:
-        db = get_configured_db()
-        user = db.get_user_by_username(username)
-        
-        if not user:
-            typer.echo(f"User '{username}' not found.", err=True)
-            raise typer.Exit(1)
-        
-        if not user.api_key:
-            typer.echo(f"User '{username}' does not have an API key.", err=True)
-            raise typer.Exit(1)
-        
-        # Confirm revocation
-        if not force:
-            confirm = typer.confirm(f"Revoke API key for user '{username}'?")
-            if not confirm:
-                typer.echo("Cancelled.")
-                raise typer.Exit(0)
-        
-        if db.revoke_user_api_key(user.id):
-            typer.echo(f"✓ API key revoked for user '{username}'.")
-        else:
-            typer.echo(f"Failed to revoke API key for user '{username}'.", err=True)
-            raise typer.Exit(1)
-        
-    except typer.Exit:
-        # Deliberate exits (cancel, not-found) must not be re-reported as errors
-        raise
-    except Exception as e:
-        typer.echo(f"Error revoking API key: {e}", err=True)
-        raise typer.Exit(1)
-
-
-if __name__ == "__main__":
-    app()
+    db = get_configured_db()
+    user = _user_or_exit(db, username)
+    if not user.api_key:
+        _fail(f"User '{username}' does not have an API key.")
+    if not force and not typer.confirm(f"Revoke API key for user '{username}'?"):
+        typer.echo("Cancelled.")
+        return
+    if not db.revoke_user_api_key(user.id):
+        _fail(f"Failed to revoke API key for user '{username}'.")
+    typer.echo(f"✓ API key revoked for user '{username}'.")

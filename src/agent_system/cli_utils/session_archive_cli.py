@@ -1,24 +1,17 @@
-"""The archive from the command line -- listing, archiving, restoring.
+"""The session archive from the command line: listing, archiving, restoring.
 
-One place, so the CLI and the panel cannot drift apart: both call
-``agent_system.services.session_archive.SessionArchive``, this module only
-builds it the way a command-line process needs it and prints what it says.
-
-What a CLI process cannot see is the API process's running jobs, so the busy
-check here is the session PRESENCE lock -- the one guard that works across
-processes. A sweep started here therefore leaves a session alone that another
-process is running, which is the case that matters when a long pipeline is going.
+The work is ``services/session_archive.SessionArchive``, as for the panel; this builds it for a command-line process
+and prints what it says. Such a process does not see the server's jobs: the session presence lock, which works across
+processes, keeps a sweep away from a session that runs.
 """
 from __future__ import annotations
 
-import logging
+import sys
 from typing import Any, Optional
 
 from ..services.session_archive import ArchiveError, SessionArchive
-from ..utils.text import shorten
+from ..utils.text import display_width, fit_to_width, pad_to_width, printable
 from ..utils.timeutil import parse_iso_utc
-
-logger = logging.getLogger(__name__)
 
 DEFAULT_LIMIT = 20
 _SID_WIDTH = 10
@@ -28,6 +21,7 @@ _TITLE_WIDTH = 34
 def build_archive(session_manager: Any, config: Any) -> Any:
     """The archive service as a command-line process needs it."""
     from ..core.session_presence import presence_for
+
     settings = getattr(config, "session_archive", None)
     return SessionArchive(
         session_manager,
@@ -38,26 +32,28 @@ def build_archive(session_manager: Any, config: Any) -> Any:
     )
 
 
-def _short(text: str, width: int) -> str:
-    return shorten((text or "").replace("\n", " ").strip(), width)
-
-
 def _day(stamp: str) -> str:
     parsed = parse_iso_utc(stamp)
     return parsed.strftime("%Y-%m-%d") if parsed is not None else "?"
 
 
-async def print_archived(archive: Any, user_id: str, limit: int = DEFAULT_LIMIT) -> None:
-    """One line per archived conversation, newest archive first."""
+def _refused(what: str, error: ArchiveError) -> bool:
+    """A refusal (the server's own sweep may be running) is one line, no traceback -- and a failure to whoever checks
+    the exit code, or "restore, then go on" goes on without it."""
+    print(f"{what}: {error}", file=sys.stderr)
+    return False
+
+
+async def print_archived(archive: Any, user_id: str, limit: int = DEFAULT_LIMIT) -> bool:
+    """One line per archived conversation, newest archive first. False when the archive cannot be read."""
     try:
         entries = await archive.list_archived(user_id)
     except ArchiveError as error:
-        print(f"Not listed: {error}")
-        return
+        return _refused("Not listed", error)
     if not entries:
         print(f"No archived sessions for {user_id}.")
         print(f"They move here after {archive.retention_days} days without a change.")
-        return
+        return True
 
     shown = entries if limit == 0 else entries[:limit]
     total_sessions = sum(entry.get("session_count", 0) for entry in entries)
@@ -68,8 +64,11 @@ async def print_archived(archive: Any, user_id: str, limit: int = DEFAULT_LIMIT)
     print(f"{'ID':<{_SID_WIDTH}}  {'TITLE':<{_TITLE_WIDTH}}  {'SESS':>5}  "
           f"{'MB':>6}  {'LAST USED':<10}  {'ARCHIVED':<10}")
     for entry in shown:
-        print(f"{_short(entry.get('session_id', ''), _SID_WIDTH):<{_SID_WIDTH}}  "
-              f"{_short(entry.get('title', ''), _TITLE_WIDTH):<{_TITLE_WIDTH}}  "
+        # The id whole, --restore-session needs all of it; the title gives way.
+        sid = pad_to_width(printable(entry.get("session_id") or ""), _SID_WIDTH)
+        room = max(0, _SID_WIDTH + _TITLE_WIDTH - display_width(sid))
+        title = fit_to_width(printable(entry.get("title") or ""), room)
+        print(f"{sid}  {pad_to_width(title, room)}  "
               f"{entry.get('session_count', 0):>5}  "
               f"{entry.get('bytes', 0) / 1e6:>6.1f}  "
               f"{_day(entry.get('updated_at', '')):<10}  "
@@ -77,6 +76,7 @@ async def print_archived(archive: Any, user_id: str, limit: int = DEFAULT_LIMIT)
     if limit and len(entries) > len(shown):
         print(f"... {len(entries) - len(shown)} more (--list-archived 0 for all)")
     print("Bring one back with: --restore-session <id>")
+    return True
 
 
 async def run_sweep(
@@ -84,22 +84,16 @@ async def run_sweep(
     user_id: str,
     retention_days: Optional[int] = None,
     dry_run: bool = False,
-) -> None:
-    """Archive what is due for this user, and say what happened."""
+) -> bool:
+    """Archive what is due for this user, and say what happened. False when any of it failed."""
     if not archive.has_busy_guard:
-        # Neither guard: no job manager in a CLI process, and no lock files
-        # either. Only the age limit stands between this and a session
-        # somebody is using right now.
         print("Careful: session_presence is off, so nothing here can see a "
               "running session. Only the age limit protects them.")
     try:
         report = await archive.archive_user(
             user_id, dry_run=dry_run, retention_days=retention_days)
     except ArchiveError as error:
-        # A refusal is an answer, not a crash: the API's own sweep may be
-        # running, and a traceback would read as a broken command.
-        print(f"Nothing done: {error}")
-        return
+        return _refused("Nothing done", error)
     days = archive.retention_days if retention_days is None else retention_days
     what = "Would archive" if dry_run else "Archived"
     print(f"{what} {report.trees} conversation(s) with {report.sessions} sessions "
@@ -111,20 +105,20 @@ async def run_sweep(
         print(f"  left alone: {report.skipped_young} not old enough, "
               f"{report.skipped_busy} in use")
     if report.capped:
-        # Without this a capped pass reads as the whole job: it prints the 200
-        # it did and nothing about the rest waiting behind them.
+        # Or a capped pass reads as the whole job.
         print(f"  stopped at {archive.max_trees_per_sweep} per pass -- "
               f"{report.remaining} conversation(s) still waiting, run it again")
     for error in report.errors:
-        print(f"  error: {error}")
+        print(f"  error: {error}", file=sys.stderr)
+    return not report.errors
 
 
-async def run_restore(archive: Any, user_id: str, root_session_id: str) -> None:
-    """Put one archived conversation back, and say where it landed."""
+async def run_restore(archive: Any, user_id: str, root_session_id: str) -> bool:
+    """Put one archived conversation back, and say where it landed. False when it stays in the archive."""
     try:
         result = await archive.restore(user_id, root_session_id)
     except ArchiveError as error:
-        print(f"Not restored: {error}")
-        return
-    print(f"Restored '{result['title']}' ({result['restored']} sessions)")
+        return _refused("Not restored", error)
+    print(f"Restored '{printable(result['title'] or '')}' ({result['restored']} sessions)")
     print(f"Continue it with: --session {root_session_id}")
+    return True

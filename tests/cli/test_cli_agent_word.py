@@ -29,9 +29,8 @@ def _config(*agents: str) -> SimpleNamespace:
 def cli(monkeypatch):
     """Run agent-cli's line reading; returns the args the command would get."""
     seen: dict = {}
-    monkeypatch.setattr(agent_cli, "enter_project", lambda: None)
     monkeypatch.setattr(agent_cli, "load_settings", lambda _path: _config("helper", "writer_bot"))
-    monkeypatch.setattr(agent_cli, "run_agent_command",
+    monkeypatch.setattr("agent_system.cli_utils.commands.run.run_agent_command",
                         lambda args, config, params, vprint: seen.setdefault("args", args))
 
     def run(*argv: str):
@@ -128,3 +127,27 @@ def test_s_is_short_for_session(cli):
 
     assert args.session_id == "ab12"
     assert args.agent_override == "helper"
+
+
+@pytest.mark.parametrize("words, said", [
+    (["delete everything", "--dry-run"], "--dry-run belongs to --archive-sessions"),
+    (["--restore-session", ""], "--restore-session needs an id"),
+    ([""], "the task is empty"),
+    (["  ", "--session", "s1"], "the task is empty"),
+])
+def test_what_would_start_another_run_than_asked_for_is_refused(cli, capsys, words, said):
+    """Taken and ignored, each would ask a model for something nobody asked for."""
+    with pytest.raises(SystemExit) as end:
+        cli("run", *words)
+
+    assert end.value.code == 2 and said in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("words", [["--list-sessions"], ["--list-archived"], ["--restore-session", "s1"],
+                                   ["--archive-sessions"]])
+def test_a_store_command_needs_no_task(cli, words):
+    assert cli("run", "", *words).task == ""
+
+
+def test_attachments_need_no_words(cli, tmp_path):
+    assert cli("run", "", "--attach", str(tmp_path / "a.png")).attachments

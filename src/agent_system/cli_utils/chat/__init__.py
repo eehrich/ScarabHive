@@ -27,7 +27,7 @@ Inside the package a module reaches what a sibling defines through that
 module (``context._save_now(...)``), never by importing the name: a test
 patches a function where it is defined, and the patch reaches every caller.
 What is re-exported here is the API (run_chat_loop, run_chat_turn,
-ChatRenderer, display_width) and the names the tests read as
+ChatRenderer) and the names the tests read as
 ``chat.<name>``.
 """
 from __future__ import annotations
@@ -62,9 +62,8 @@ from .display import (
     ChatRenderer,
     _restore_logging,
     _silence_stdout_logging,
-    display_width,
 )
-from .interruptible import _drain, _run_interruptible
+from .interruptible import _run_interruptible
 from .prompt_input import (
     _build_completer,
     _build_prompt_editor,
@@ -103,8 +102,8 @@ from .turn import _cancel_turn, _execute_turn, _render_answer, run_chat_turn
 from .typeahead import _KeyReader, _poll_typed_input
 
 __all__ = [
-    # The API: agent_cli runs the chat, help_viewer measures with display_width.
-    "run_chat_loop", "run_chat_turn", "ChatRenderer", "display_width",
+    # The API: agent_cli runs the chat.
+    "run_chat_loop", "run_chat_turn", "ChatRenderer",
     # Read by the tests as chat.<name>; each one is patched where it is defined.
     "PluginCommand", "WAKE_TASK", "resolve_chat_input", "suggest_command",
     "_agent_for", "_available_skills", "_expand_skill", "_set_thinking", "_show_context",
@@ -112,7 +111,7 @@ __all__ = [
     "_WAKE_POLL_S", "_ChatContext", "_history_seed", "_llm_choice", "_open_fresh_session",
     "_save_now", "_save_session", "_take_wake_mark", "_watch_for_wake", "_WokenAtThePrompt",
     "_ASCII_SYMBOLS", "_restore_logging", "_silence_stdout_logging",
-    "_drain", "_run_interruptible",
+    "_run_interruptible",
     "_build_completer", "_build_prompt_editor", "_completion_word", "_compose_in_editor",
     "_editor_command", "_editor_needs_a_terminal", "_PromptEditor", "_read_input",
     "_skip_piped_bom",

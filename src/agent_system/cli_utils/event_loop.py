@@ -1,9 +1,9 @@
-"""The command line's event loop: one for the whole process.
+"""agent-cli's event loop: one for the whole process.
 
-``agent-cli`` and ``agent-run`` run a sequence of coroutines with synchronous
-code between them; the chat REPL borrows the same loop for its turns. Its
-teardown -- cancel what is left, close async generators, wait for the default
-executor, close -- is ``shut_down_loop``, shared with the chat's own loop.
+``agent-cli`` runs a sequence of coroutines with synchronous code between them; the chat REPL borrows the
+same loop for its turns. (agent-run is one coroutine under ``asyncio.run``.) Its teardown -- cancel what is
+left, close async generators, wait for the default executor, close -- is ``shut_down_loop``, shared with the
+chat's own loop.
 """
 from __future__ import annotations
 
@@ -16,49 +16,26 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 
-#: The CLI runs a SEQUENCE of coroutines with plain synchronous code between
-#: them: bootstrap, batch system, session handling, the agent run, then the
-#: shutdowns. ``asyncio.run`` gives each of those its own loop and CLOSES it on
-#: return -- which silently kills whatever a previous step left running.
-#:
-#: That is not theoretical. An external MCP server connects during bootstrap
-#: and keeps a task alive for the session; ``ServerConnection.connected`` is
-#: ``self._task is not None and not self._task.done()``. With a loop per step
-#: that task is already done when the agent asks for tools, so the pool reports
-#: no connected server, the catalogue comes back empty, and the agent silently
-#: gets zero external tools -- while ``agent-cli mcp test`` works, because it
-#: opens and uses a single loop of its own. Measured 2026-09-01:
-#: "External MCP servers: 2 connected, 0 failed" followed seconds later by
-#: ``connected=[]``.
-#:
-#: One loop for the whole process fixes it without restructuring anything: the
-#: call sites keep their order and the synchronous code between them stays put.
+#: One loop for all steps. ``asyncio.run`` per step closes the loop after each, and with it the tasks of the external
+#: MCP servers the start connected: the agent would silently get none of their tools.
 _cli_loop: Optional[asyncio.AbstractEventLoop] = None
-#: The thread the shared loop belongs to. A loop may only be driven from the
-#: thread that created it, and ``asyncio.run`` gave every thread its own by
-#: construction -- a property this helper would otherwise silently drop.
+#: The thread the shared loop belongs to; only that one may drive it.
 _cli_loop_thread: Optional[int] = None
 
 
 def get_cli_loop() -> asyncio.AbstractEventLoop:
     """The CLI's shared loop, created on first use.
 
-    For the rare caller that needs the loop OBJECT rather than to run one
-    coroutine -- the chat REPL drives it directly with ``run_until_complete``
-    per turn. Handing chat its own loop instead would strand the MCP
-    connections from bootstrap on a loop that never runs again: ``connected``
-    stays True (the task is not done, its loop is merely parked), every
-    call runs into the submit timeout, and the tools fail slowly instead of
-    working. Borrowers must NOT close it; ``close_cli_loop`` owns teardown.
+    For a caller that drives the loop itself, as the chat does with ``run_until_complete`` per turn. On a loop of its
+    own the MCP connections made here would look connected and answer nothing. Whoever borrows it does not close it
+    (``close_cli_loop``).
     """
     global _cli_loop, _cli_loop_thread
     if _cli_loop is None or _cli_loop.is_closed():
         _cli_loop_thread = threading.get_ident()
         _cli_loop = asyncio.new_event_loop()
         asyncio.set_event_loop(_cli_loop)
-        # Every exit path -- early return of a subcommand, exception, sys.exit
-        # -- must still tear the loop down, so register once, here, instead of
-        # hoping a finally block covers them all.
+        # For a caller without the frame that closes it (agent_runner.run_as_local_operator).
         atexit.register(close_cli_loop)
     return _cli_loop
 
@@ -66,32 +43,43 @@ def get_cli_loop() -> asyncio.AbstractEventLoop:
 def run_async(coro: Any) -> Any:
     """Run one coroutine on the CLI's single, persistent event loop.
 
-    Drop-in for ``asyncio.run`` at this layer, with the one difference that
-    matters: the loop stays open afterwards, so anything the coroutine started
-    is still alive for the next call.
-
-    Off the owning thread it falls back to ``asyncio.run``. Sharing the loop
-    there would be a cross-thread use of an event loop -- the sequencing this
-    exists for is a property of the CLI's single main thread, not of the
-    process.
+    Unlike with ``asyncio.run`` the loop stays open, so what the coroutine started is alive for the next call. Off the
+    owning thread it is ``asyncio.run``: a loop may only be driven by its own thread.
     """
     if _cli_loop is not None and _cli_loop_thread != threading.get_ident():
         return asyncio.run(coro)
-    return get_cli_loop().run_until_complete(coro)
+    loop = get_cli_loop()
+    step = asyncio.ensure_future(coro, loop=loop)
+    try:
+        return run_on(loop, step)
+    except (KeyboardInterrupt, SystemExit):
+        drain(loop, step, "the step")   # or it runs on inside the next one, the shutdown of what it was starting
+        raise
+
+
+def run_on(loop: asyncio.AbstractEventLoop, awaitable: Any) -> Any:
+    """``loop.run_until_complete``, and *loop* is fit for its next run also when a Ctrl-C ends this one.
+
+    A task that finished in that moment has its stop() still queued: the next run would end at once ("Event loop
+    stopped before Future completed"). So the loop runs empty before the Ctrl-C goes on, again when another one hits that.
+    """
+    try:
+        return loop.run_until_complete(awaitable)
+    except KeyboardInterrupt:
+        while True:
+            try:
+                loop.call_soon(loop.stop)
+                loop.run_forever()
+                break
+            except KeyboardInterrupt:
+                logger.debug("another Ctrl-C while the loop ran empty")
+        raise
 
 
 def shut_down_loop(loop: asyncio.AbstractEventLoop) -> None:
-    """Mirror ``asyncio.run``'s teardown on *loop*, without closing it.
-
-    Background tasks spawned while it ran (the cancellation manager's timeout
-    monitor, a sub-agent's job) are cancelled and awaited -- otherwise
-    ``close()`` logs "Task was destroyed but it is pending" through a
-    half-torn-down logging stack -- then the async generators are closed.
-    Subprocess transports (the stdio tool servers, the terminal plugin's
-    shells) are torn down by the executor thread pool; without waiting for it
-    the interpreter can outrun those threads and their ``__del__`` lands on a
-    closed loop.
-    """
+    """``asyncio.run``'s teardown on *loop*, without closing it: what still runs is cancelled and awaited, the async
+    generators are closed, and the executor's threads waited for -- they tear the subprocess transports down, whose
+    ``__del__`` would land on a closed loop."""
     pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
     for task in pending:
         task.cancel()
@@ -101,12 +89,34 @@ def shut_down_loop(loop: asyncio.AbstractEventLoop) -> None:
     loop.run_until_complete(loop.shutdown_default_executor())
 
 
-def close_cli_loop() -> None:
-    """Tear down the CLI loop: cancel leftovers, close async generators, close.
+def drain(loop: asyncio.AbstractEventLoop, task: "asyncio.Task", what: str) -> bool:
+    """Cancel *task* and wait it out; True when it ended with a result all the same.
 
-    This is what ``asyncio.run`` did after every single step. Doing it ONCE at
-    process exit is the whole point -- doing it in between was the bug.
+    ``run_until_complete`` leaves its task pending when a Ctrl-C ends it, and a pending task runs on inside the next
+    ``run_until_complete`` of the loop: a compaction would rewrite the messages the next turn is reading. Three waits,
+    because every further Ctrl-C interrupts one.
     """
+    task.cancel()
+    for _ in range(3):
+        if task.done():
+            break
+        try:
+            run_on(loop, asyncio.gather(task, return_exceptions=True))
+        except KeyboardInterrupt:
+            logger.debug("another Ctrl-C while %s unwound", what)
+    if not task.done():
+        logger.warning("%s did not unwind and is still pending", what)
+        return False
+    if task.cancelled():
+        return False
+    error = task.exception()   # read here, or asyncio reports it long after the command it belonged to
+    if error is not None:
+        logger.debug("%s ended with %r", what, error)
+    return error is None
+
+
+def close_cli_loop() -> None:
+    """Tear the CLI loop down and close it; nothing without one. The next get_cli_loop makes a new one."""
     global _cli_loop, _cli_loop_thread
     loop, _cli_loop = _cli_loop, None
     _cli_loop_thread = None
@@ -118,8 +128,5 @@ def close_cli_loop() -> None:
         logger.debug("CLI loop teardown: %s", exc)
     finally:
         loop.close()
-        # asyncio.run leaves the thread's loop slot EMPTY afterwards (measured:
-        # get_event_loop -> RuntimeError "no current event loop"). Leaving our
-        # closed loop in the slot instead would hand later get_event_loop()
-        # callers a dead loop and "Event loop is closed" errors.
+        # As asyncio.run leaves it: a later get_event_loop() must not get this closed loop.
         asyncio.set_event_loop(None)

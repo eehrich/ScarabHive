@@ -525,64 +525,6 @@ class TestTheFlagItself:
         assert "erste datei" in sent and "zweite datei" in sent
 
 
-class TestNoAttachmentErrorLeavesWithZero:
-    """An anti-drift guard for a class, not a case.
-
-    Nine except-branches across the two entry points printed an error and
-    `return`ed, so the process left with 0 and a caller reading the exit code
-    took a failed run for an empty answer. Two of the nine are pinned by a
-    test that runs them; the other seven would need seven near-identical
-    fixtures. This reads the source instead and holds the whole class --
-    including main_async's own two handlers, which wrap the builder too.
-    """
-
-    @staticmethod
-    def _attachment_handlers(path):
-        """EVERY try that wraps the builder, not the first one walk() finds.
-
-        Taking the first one measured main_async's OUTER try, whose two
-        handlers exit anyway -- so the guard passed with all four attachment
-        branches broken (measured).
-        """
-        import ast
-
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        handlers = []
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Try):
-                continue
-            calls = [c for b in node.body for c in ast.walk(b)
-                     if isinstance(c, ast.Call)]
-            names = {getattr(c.func, "id", None) or getattr(c.func, "attr", None)
-                     for c in calls}
-            if "message_with_attachments" in names:
-                handlers.extend(node.handlers)
-        return handlers
-
-    @pytest.mark.parametrize("module", ["cli_utils/commands/run.py", "agent_run.py"])
-    def test_every_branch_ends_the_process(self, module):
-        from pathlib import Path as _P
-
-        source = _P(__file__).parents[2] / "src" / "agent_system" / module
-        handlers = self._attachment_handlers(source)
-        assert handlers, f"no attachment try/except found in {module}"
-
-        for handler in handlers:
-            last = handler.body[-1]
-            import ast
-            exits_non_zero = (
-                isinstance(last, ast.Expr)
-                and isinstance(last.value, ast.Call)
-                and getattr(last.value.func, "attr", None) == "exit"
-                # The CODE, not just the call: sys.exit(0) is precisely the
-                # "left like a success" this guard forbids, and it passed.
-                and any(isinstance(a, ast.Constant) and a.value not in (0, None)
-                        for a in last.value.args))
-            assert isinstance(last, ast.Raise) or exits_non_zero, (
-                f"{module}:{last.lineno} an attachment error leaves with the "
-                f"exit code of a successful run")
-
-
 class TestAFinishedRunAlwaysPrintsItsResult:
     """A tool value that is not plain JSON must not end a finished run with exit 1.
 

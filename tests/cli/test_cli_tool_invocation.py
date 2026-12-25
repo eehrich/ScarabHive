@@ -39,6 +39,8 @@ from agent_system.cli_utils.commands import run as run_cmd
 from agent_system.cli_utils.event_loop import close_cli_loop
 from agent_system.llm import registry as llm_registry
 
+from test_cli_ctrl_c_is_a_stop import ctrl_c_while_waiting, exit_code
+
 REPO = Path(__file__).resolve().parents[2]
 
 TASK = "wie wird das wetter morgen in München"
@@ -208,7 +210,7 @@ def test_cli_run_calls_the_tool_the_model_asks_for_and_shows_it(cli_run, capsys,
     console.setFormatter(ColorizedFormatter("%(message)s", use_colors=True))
     monkeypatch.setattr(logging.getLogger(), "handlers", [*logging.getLogger().handlers])
     monkeypatch.setattr(run_cmd, "setup_role_logging",
-                        lambda logging_config, role: logging.getLogger().addHandler(console))
+                        lambda logging_config, role, **_console: logging.getLogger().addHandler(console))
     agent_cli.main()
     out = capsys.readouterr().out
     assert cli_run["outbound"] == [], f"the run tried to reach the network: {cli_run['outbound']}"
@@ -238,3 +240,22 @@ def test_cli_run_calls_the_tool_the_model_asks_for_and_shows_it(cli_run, capsys,
     assert ANSWER in out[result_at:], out
 
     assert console.formatter.use_colors is False, "--color never, yet the log lines are coloured"
+
+
+def test_a_stopped_run_prints_what_it_did(cli_run, capsys, monkeypatch):
+    """The run's own result, not an empty one in its place: the stop waits until the run has unwound."""
+    answer = ScriptedLLM.chat_tools
+
+    async def chat_tools(self, *args, **kwargs):
+        if self.log:
+            await ctrl_c_while_waiting()
+        return await answer(self, *args, **kwargs)
+
+    monkeypatch.setattr(ScriptedLLM, "chat_tools", chat_tools)
+    monkeypatch.setattr(sys, "argv", ["agent-cli", "--raw", "--no-status", TASK])
+    assert exit_code(agent_cli.main) == 130
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["cancelled"] is True
+    assert [call["action"] for call in result["calls"]] == [TOOL]
+    assert SKY in json.dumps(result["calls"][0])

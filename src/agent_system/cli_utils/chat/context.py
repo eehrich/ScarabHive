@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Optional, Sequence
 from agent_system.chat_actions import message_text as _message_text
 from agent_system.chat_commands import PluginCommand, needs_escape as _needs_escape
 from ...core.session_presence import SessionBusy, presence_for
+from ..event_loop import drain
 from . import interruptible
 
 if TYPE_CHECKING:
@@ -393,7 +394,7 @@ def _finish_save(loop: asyncio.AbstractEventLoop, task: "asyncio.Task") -> Any:
     except KeyboardInterrupt:
         if interruptible._through_before_the_interrupt(task):
             return task.result()
-        interruptible._drain(loop, task, "the save")
+        drain(loop, task, "the save")
         print("(save abandoned)", file=sys.stderr)
         return False
 

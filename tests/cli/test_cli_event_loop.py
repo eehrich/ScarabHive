@@ -152,3 +152,80 @@ class TestRunAsync:
 
 async def _answer() -> int:
     return 42
+
+
+class TestACtrlCInAStep:
+    """run_async cancels and waits out what a Ctrl-C ended, or an exit beside it, as asyncio.run does."""
+
+    @pytest.mark.parametrize("end", [KeyboardInterrupt, SystemExit])
+    def test_the_step_is_over_before_the_next_one_runs(self, end):
+        order = []
+
+        def ends():
+            raise end
+
+        async def step():
+            asyncio.get_running_loop().call_soon(ends)
+            try:
+                await asyncio.sleep(30)
+            finally:
+                order.append("step")
+
+        async def shutdown():
+            await asyncio.sleep(0)
+            order.append("shutdown")
+
+        with pytest.raises(end):
+            event_loop.run_async(step())
+        assert order == ["step"], "it is still pending on the shared loop"
+        event_loop.run_async(shutdown())
+        assert order == ["step", "shutdown"]
+
+
+class TestDrain:
+    """A task that a Ctrl-C left on the loop is over when drain returns, and how it ended is known."""
+
+    @staticmethod
+    def _ctrl_c():
+        raise KeyboardInterrupt
+
+    def test_two_more_ctrl_c_are_waited_out_without_a_false_alarm(self, caplog):
+        loop = event_loop.get_cli_loop()
+        interrupts = []
+
+        async def unwinds_through_two():
+            try:
+                await asyncio.sleep(30)
+            finally:
+                for _ in range(2):
+                    interrupts.append(loop.call_soon(self._ctrl_c))
+                    await asyncio.sleep(0.02)
+                raise ValueError("while unwinding")
+
+        task = loop.create_task(unwinds_through_two())
+        loop.run_until_complete(asyncio.sleep(0))   # let it reach the sleep
+        with caplog.at_level("DEBUG", logger=event_loop.__name__):
+            assert event_loop.drain(loop, task, "the save") is False
+
+        assert len(interrupts) == 2 and task.done(), "fixture: the waits were not interrupted"
+        assert "still pending" not in caplog.text
+        assert "while unwinding" in caplog.text, "nobody read how it ended"
+
+    def test_only_work_that_came_through_is_reported_as_such(self):
+        loop = event_loop.get_cli_loop()
+
+        async def ends_with(outcome):
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        came_through = loop.create_task(ends_with("saved"))
+        failed = loop.create_task(ends_with(OSError("disk full")))
+        loop.run_until_complete(asyncio.wait([came_through, failed]))
+        stopped = loop.create_task(asyncio.sleep(30))
+
+        assert event_loop.drain(loop, came_through, "the save") is True
+        assert came_through.result() == "saved"
+        assert event_loop.drain(loop, failed, "the save") is False
+        assert event_loop.drain(loop, stopped, "the save") is False
+        assert stopped.cancelled()

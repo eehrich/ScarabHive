@@ -17,10 +17,10 @@ import logging
 import shutil
 import sys
 import time
-import unicodedata
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional, TextIO
 
+from ...utils.text import cut_to_width, display_width
 from ..common import reassert_vt
 
 logger = logging.getLogger(__name__)
@@ -44,38 +44,6 @@ def _pick_symbols(out: TextIO) -> dict[str, str]:
         return _UNICODE_SYMBOLS
     except (UnicodeEncodeError, LookupError):
         return _ASCII_SYMBOLS
-
-
-def _char_width(ch: str) -> int:
-    """Display columns one character occupies."""
-    if unicodedata.combining(ch):
-        return 0
-    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
-
-
-def display_width(text: str) -> int:
-    """Columns `text` occupies -- NOT len().
-
-    The region's cursor arithmetic assumes one printed line is one physical
-    line. A CJK character or emoji is two columns wide, so a chunk measured
-    with len() can wrap and silently shift every offset above it.
-    """
-    return sum(_char_width(ch) for ch in text)
-
-
-def _cut_to_width(text: str, limit: int) -> str:
-    """Longest prefix of `text` that fits into `limit` columns."""
-    if limit <= 0:
-        return ""
-    out: list[str] = []
-    used = 0
-    for ch in text:
-        w = _char_width(ch)
-        if used + w > limit:
-            break
-        out.append(ch)
-        used += w
-    return "".join(out)
 
 
 class ChatRenderer:
@@ -145,7 +113,7 @@ class ChatRenderer:
         if display_width(single) <= limit:
             return single
         cut = self.sym["cut"]
-        return _cut_to_width(single, max(limit - display_width(cut), 1)) + cut
+        return cut_to_width(single, max(limit - display_width(cut), 1)) + cut
 
     def _colored(self, text: str, color: Optional[str]) -> str:
         # Deliberately NOT colorize(): that helper consults the global
@@ -317,7 +285,7 @@ class ChatRenderer:
                 piece = word
             # A single word wider than the line still has to be split.
             while display_width(piece) > width:
-                head = _cut_to_width(piece, width - used) if used else _cut_to_width(piece, width)
+                head = cut_to_width(piece, width - used) if used else cut_to_width(piece, width)
                 if not head:
                     chunks.append(current)
                     current, used = "", 0

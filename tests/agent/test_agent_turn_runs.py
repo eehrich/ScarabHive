@@ -94,7 +94,7 @@ async def test_a_process_nobody_is_at_tells_nothing(store, monkeypatch):
 async def test_a_session_woken_as_a_process_of_its_own_tells_its_turn(store, monkeypatch):
     """A wake that comes from outside the server starts an agent-cli for the session. Nobody is at that process,
     so its turn counted as nobody's: the session list said the session was at work, what works now did not."""
-    from agent_system.cli_utils.commands import run as run_command
+    from agent_system.cli_utils.run_steps import hold_session
 
     class _Presence:
         taken = []
@@ -110,14 +110,12 @@ async def test_a_session_woken_as_a_process_of_its_own_tells_its_turn(store, mon
             return ["sub-agent ab12"]
 
     monkeypatch.setattr(turn_runs, "_every", False)      # set back when the test ends
-    hold = dict(session_id="turn-1", session_user="alice", entry_name="coder", force=False, vprint=lambda *a, **k: None)
     # a run somebody typed (a script, a person): as before, nothing is told that nobody attends
-    assert run_command.hold_session(_Presence(), woken=False, **hold) is True
+    assert hold_session(_Presence(), "turn-1", "alice", "coder", woken=False) == []
     await _run(_agent(), _Model(), attended=False)
     assert store.run("turn-1") is None, "a one-shot run nobody attends was told"
 
-    reasons: list = []
-    assert run_command.hold_session(_Presence(), woken=True, wake_reasons=reasons, **hold) is True
+    reasons = hold_session(_Presence(), "turn-1", "alice", "coder", woken=True)
     assert _Presence.taken == ["turn-1"]
     assert reasons == ["sub-agent ab12"], "the woken run is not told what rang for it"
     await _run(_agent(), _BrokenModel(), attended=False)

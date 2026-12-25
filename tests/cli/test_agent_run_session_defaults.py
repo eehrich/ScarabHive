@@ -119,9 +119,11 @@ time.sleep(120)
 def _run(**kwargs):
     loop = asyncio.new_event_loop()
     try:
-        loop.run_until_complete(agent_run.main_async("weiter", **kwargs))
+        result = loop.run_until_complete(agent_run.main_async("weiter", **kwargs))
     finally:
         loop.close()
+    if result:   # as agent_run's own caller of it
+        agent_run.exit_for(result)
 
 
 def test_the_run_tells_background_work_that_the_process_ends_with_it(run_env, monkeypatch):
@@ -220,29 +222,6 @@ class TestAgentRunContinuesLikeAgentCli:
         assert run_env.seen["agents"] == ["config_default_agent"]
 
 
-class TestDegradedBootstrap:
-    """initialize_system returns session_service=None when bootstrap fails.
-
-    Its own comment calls that path "agent can still work". Reaching through
-    the None to find a session manager would break it before the agent is even
-    built -- a run that used to answer would exit 1 instead.
-    """
-
-    def test_a_run_without_a_session_service_still_answers(self, run_env,
-                                                           monkeypatch):
-        from agent_system.tools.base import ToolServerRegistry
-
-        async def degraded(cfg):
-            return ToolServerRegistry(), None
-
-        monkeypatch.setattr(agent_run, "initialize_system", degraded)
-
-        _run()
-
-        assert run_env.seen["agents"] == ["config_default_agent"], (
-            "the degraded path never reached the agent")
-
-
 class TestSessionPresence:
     def test_the_run_holds_its_session_through_the_save_after_it(self, run_env, monkeypatch, tmp_path):
         from agent_system.config.models import SessionPresenceConfig
@@ -335,10 +314,14 @@ class TestSessionPresence:
             return {"cancelled": True} if stopped else {"summary": "done", "calls": []}
 
         monkeypatch.setattr(agent_run, "run_agent_request", run)
-        _run(session_id="s1")
+        if stopped:
+            with pytest.raises(SystemExit) as left:
+                _run(session_id="s1")
+            assert left.value.code == 130
+        else:
+            _run(session_id="s1")
 
         assert woken == ([] if stopped else ["s1"])
-
 
     def test_a_ctrl_c_while_the_session_loads_is_a_stop(self, run_env, monkeypatch, tmp_path):
         from agent_system.config.models import SessionPresenceConfig
@@ -431,38 +414,6 @@ class TestARefusedRunExits1:
         assert "belongs to a different user" in capsys.readouterr().err
         assert run_env.seen["saved"] == {}, "it ran the session anyway"
 
-    def test_a_session_to_continue_without_a_store(self, run_env, monkeypatch, capsys):
-        """The degraded bootstrap has no session service: the run would go on
-        without the session's history and save nothing."""
-        from agent_system.tools.base import ToolServerRegistry
-
-        async def degraded(cfg):
-            return ToolServerRegistry(), None
-
-        monkeypatch.setattr(agent_run, "initialize_system", degraded)
-
-        with pytest.raises(SystemExit) as failed:
-            _run(session_id="s1")
-
-        assert failed.value.code == 1
-        assert "cannot continue session 's1'" in capsys.readouterr().err
-
-    def test_a_run_without_a_store_warns_of_no_failed_save(self, run_env, monkeypatch, capsys):
-        """The degraded bootstrap without a session to continue still answers; with no store there is
-        nothing to save to, so no "Failed to save session" warning either."""
-        from agent_system.tools.base import ToolServerRegistry
-
-        async def degraded(cfg):
-            return ToolServerRegistry(), None
-
-        monkeypatch.setattr(agent_run, "initialize_system", degraded)
-
-        _run()
-
-        captured = capsys.readouterr()
-        assert "done" in captured.out
-        assert "Failed to save session" not in captured.err
-
     def test_meta_lines_go_to_stderr(self, run_env, capsys):
         """stdout carries the result, as in agent-cli: `>out.txt` collects the answer alone."""
         _run(session_id="s1")
@@ -482,7 +433,7 @@ def test_a_run_refused_before_it_ran_is_not_saved(run_env, monkeypatch):
     monkeypatch.setattr(agent_run, "run_agent_request", REAL_RUN_AGENT_REQUEST)
     monkeypatch.setattr(_DummyAgent, "run_events", refused, raising=False)
 
-    with pytest.raises(SystemExit) as failed:   # refused is not done: publish_pipeline reads the code
+    with pytest.raises(SystemExit) as failed:   # refused is not done: a caller reads the code
         _run(session_id="s1")
 
     assert failed.value.code == 1

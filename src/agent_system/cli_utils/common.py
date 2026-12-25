@@ -1,11 +1,5 @@
-"""
-Shared CLI utilities for agent-run and agent-cli.
-
-This module provides:
-- Color output utilities
-- Status event subscriber and display
-- Common formatting functions
-"""
+"""What agent-cli, its chat and agent-run print with: colour and the Windows console modes, status lines, times,
+errors, an agent's answer."""
 from __future__ import annotations
 
 import asyncio
@@ -14,9 +8,13 @@ import logging
 import os
 import re
 import sys
+from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
+from typing import Any, AsyncIterator, Callable, Optional
+
+from ..utils.text import printable
+from ..utils.timeutil import parse_iso_utc
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +30,8 @@ _IS_WINDOWS = os.name == "nt"
 def _enable_windows_vt() -> bool:
     """Switch ANSI processing on for the attached Windows console, once.
 
-    Only the SetConsoleMode side effect is cached -- not the decision, which
-    still has to re-read sys.stdout (colorama replaces it during startup).
+    Only the SetConsoleMode side effect is cached, not the decision: that re-reads sys.stdout, which colorama
+    replaces.
     """
     try:
         import ctypes
@@ -56,11 +54,8 @@ def _enable_windows_vt() -> bool:
 def reassert_vt() -> None:
     """Re-enable VT processing if a child process switched it off.
 
-    Console modes are per-console, not per-process: a spawned shell (cmd.exe,
-    MSYS bash) inherits the console and resets its mode on startup. After the
-    first terminal.execute() the escapes we keep emitting render literally --
-    so anyone painting ANSI after subprocesses ran has to re-assert the flag.
-    Unlike _enable_windows_vt this is deliberately uncached.
+    Console modes belong to the console, not to the process: a spawned shell (cmd.exe, MSYS bash) resets them, and
+    whoever paints ANSI after a subprocess ran would print the escapes literally. So this is not cached.
     """
     if not _IS_WINDOWS:
         return
@@ -81,13 +76,10 @@ def reassert_vt() -> None:
 
 
 def snapshot_console_input_mode() -> int | None:
-    """Capture the console INPUT mode while it is known-good.
+    """The console's input mode while it is known to be good, for restore_console_input_mode before each prompt.
 
-    Child shells don't only reset the output mode -- they also switch the
-    input mode (line input, echo, processed Ctrl-C off). At that point every
-    keystroke at a prompt lands raw: Enter and Backspace stop working and
-    Ctrl-C arrives as a character instead of a signal. Snapshot at REPL start,
-    restore via restore_console_input_mode() before each prompt read.
+    A child shell can leave line input, echo and processed Ctrl-C switched off: Enter and Backspace stop working at
+    the prompt, and Ctrl-C arrives as a character instead of a signal.
     """
     if not _IS_WINDOWS:
         return None
@@ -128,11 +120,10 @@ def restore_console_input_mode(mode: int | None) -> None:
 
 
 def ansi_capable_stdout() -> bool:
-    """Whether stdout can actually render ANSI -- switching it on if it can.
+    """Whether stdout can render ANSI -- switching it on if it can.
 
-    isatty() alone is not enough on Windows: a console IS a tty but prints
-    escape sequences literally until ENABLE_VIRTUAL_TERMINAL_PROCESSING is set
-    on it. That gap is how raw ESC[90m ended up in the output instead of colour.
+    isatty() alone is not enough on Windows: a console prints escape sequences literally until
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING is set on it.
     """
     try:
         if not sys.stdout.isatty():
@@ -151,195 +142,126 @@ def dumb_terminal() -> bool:
     return os.environ.get("TERM", "").lower() in ("dumb", "unknown")
 
 
-# Global color mode (can be set by CLI tools)
-# Supports: 'auto', 'always', 'never', 'ansi', 'html', 'text'
+#: --color of this process (set_color_mode).
 color_mode: str = "auto"
 
 
 def set_color_mode(mode: str) -> None:
-    """Set global color mode.
-    
-    Args:
-        mode: One of 'auto', 'always', 'never', 'ansi', 'html', 'text'
-              - auto: ANSI if TTY, otherwise text
-              - always/ansi: Force ANSI colors
-              - never/text: Plain text only
-              - html: HTML output
-    """
+    """How this process prints: ``auto`` (ANSI where a terminal renders it, else plain), ``always``/``ansi``,
+    ``never``/``text`` or ``html``."""
     global color_mode
     color_mode = mode
 
 
+def apply_colour_flags(no_color: bool, color: str) -> None:
+    """--color and --no-color for this process; an old Windows console draws ANSI codes only through colorama."""
+    set_color_mode("never" if no_color else color)
+    if _IS_WINDOWS and color_mode != "never" and sys.stdout is not None and sys.stdout.isatty():
+        import colorama
+        colorama.init()
+
+
 def get_output_format() -> str:
-    """Get the desired output format based on color_mode.
-    
-    Returns:
-        One of 'ansi', 'html', 'text', 'markdown'
-        - 'ansi': ANSI colored terminal output
-        - 'html': HTML formatted output
-        - 'text': Plain text (no formatting)
-        - 'markdown': Raw markdown (fallback)
-    """
-    # Normalize aliases
+    """What color_mode comes to on this stdout: 'ansi', 'html', 'text' or 'markdown'."""
     mode = color_mode
     if mode == "always":
         mode = "ansi"
     elif mode == "never":
         mode = "text"
     
-    # Handle explicit formats
     if mode in ("ansi", "html", "text", "markdown"):
         return mode
     
-    # Auto mode: ANSI only where it will actually render as colour, and not
-    # when NO_COLOR is set (no-color.org) or the terminal says it is dumb
-    # (an explicit --color still wins).
+    # ANSI only where it renders as colour, and not under NO_COLOR (no-color.org) or on a dumb terminal; an explicit
+    # --color wins over both.
     if mode == "auto":
         if os.environ.get("NO_COLOR") or dumb_terminal():
             return "text"
         capable = ansi_capable_stdout()  # first: it is what turns VT processing on in a Windows console
         return "ansi" if capable or os.environ.get("FORCE_COLOR") else "text"
     
-    # Default fallback
     return "text"
 
 
-def supports_color() -> bool:
-    """Return whether ANSI color sequences should be used.
-
-    Honors the global `color_mode` which can be set to 'auto',
-    'always', 'never', 'ansi', 'html', 'text'.
-    
-    Note: This returns True for both 'ansi' and legacy 'always' modes.
-          For explicit format detection, use get_output_format().
-    """
-    format_mode = get_output_format()
-    return format_mode == "ansi"
+def supports_color(stream: Any = None) -> bool:
+    """Whether ANSI codes belong on *stream* (default: stdout), as --color says. Automatically, another stream
+    than stdout takes them only on a terminal of its own: ``2> log`` beside a coloured terminal stays plain."""
+    if get_output_format() != "ansi":
+        return False
+    if stream is None or color_mode != "auto" or os.environ.get("FORCE_COLOR"):
+        return True
+    return stream.isatty()
 
 
-def colorize(text: str, color_code: str) -> str:
-    """Wrap text in ANSI color codes when supported.
-    
-    Args:
-        text: Text to colorize
-        color_code: ANSI color code (e.g., '31' for red, '32' for green)
-        
-    Returns:
-        Colorized text if colors are supported, otherwise plain text
-    """
-    if not supports_color():
+def colorize(text: str, color_code: str, stream: Any = None) -> str:
+    """*text* in the ANSI colour *color_code* ('31' red, '32' green) where *stream* takes one (supports_color)."""
+    if not supports_color(stream):
         return text
     return f"\x1b[{color_code}m{text}\x1b[0m"
 
 
-def get_phase_color_map() -> dict[str, str]:
-    """Get standard color mapping for status event phases.
-    
-    Returns:
-        Dictionary mapping phase names to ANSI color codes
-    """
-    return {
-        "start": "36",      # cyan
-        "progress": "34",   # blue
-        "end": "32",        # green
-        "error": "31",      # red
-    }
+_PHASE_COLOURS = {"start": "36", "progress": "34", "end": "32", "error": "31"}
 
 
-def format_status_event(event, use_color: bool = True) -> str:
-    """Format a status event for display.
-    
-    Args:
-        event: Status event object with phase, server, message attributes
-        use_color: Whether to use color formatting
-        
-    Returns:
-        Formatted status line string
-    """
-    # Extract phase
-    phase = event.phase.value if hasattr(event.phase, 'value') else str(event.phase)
-    phase_disp = phase
-    
-    # Colorize phase if enabled
-    if use_color and supports_color():
-        phase_color_map = get_phase_color_map()
-        c = phase_color_map.get(phase, "34")
-        phase_disp = colorize(phase, c)
-    
-    # Build status line
-    server_col = event.server
-    txt = event.message
-    status_line = f"[{phase_disp}] {server_col}: {txt}"
-    
-    # Error phase should be fully red
-    if phase == "error" and use_color and supports_color():
-        status_line = colorize(status_line, "31")
-    
-    # Warning level should be yellow
-    if hasattr(event, 'level') and event.level == "warning" and use_color and supports_color():
-        status_line = colorize(status_line, "33")
-    
-    return status_line
+def format_status_event(event: Any, stream: Any = None) -> str:
+    """One status event as a line for *stream*: an error red, a warning yellow, else its phase in colour."""
+    phase = event.phase.value if hasattr(event.phase, "value") else str(event.phase)
+    text = f"{event.server}: {event.message}"
+    level = getattr(event, "level", None)
+    if phase == "error" or level == "error":
+        return colorize(f"[{phase}] {text}", "31", stream)
+    if level == "warning":
+        return colorize(f"[{phase}] {text}", "33", stream)
+    return f"[{colorize(phase, _PHASE_COLOURS.get(phase, '34'), stream)}] {text}"
 
 
-async def status_subscriber(
-    status_queue,
-    output_stream=sys.stderr,
-    use_color: bool = True,
-    verbose: bool = False
-) -> None:
-    """Subscribe to status events and display them.
-    
-    This is a reusable async function for displaying status events from a queue.
-    
-    Args:
-        status_queue: AsyncIO queue containing status events
-        output_stream: Stream to write status messages to (default: stderr)
-        use_color: Whether to use color formatting
-        verbose: Whether to show debug messages
-        
-    Usage:
-        status_queue = await status_bus.subscribe()
-        task = asyncio.create_task(status_subscriber(status_queue))
-        # ... do work ...
-        task.cancel()
-    """
-    if not status_queue:
+@asynccontextmanager
+async def status_lines(show: bool, write: Callable[[Any], None]) -> AsyncIterator[None]:
+    """While the block runs, *write* gets every event of the status bus as it comes, the ones published
+    just before its end included. Nothing without *show*."""
+    if not show:
+        yield
         return
-    
-    try:
+    from ..tools.status import status_bus
+
+    queue = await status_bus.subscribe()
+
+    def write_one(event: Any) -> None:
+        try:
+            write(event)
+        except Exception:   # a line that cannot be drawn ends neither the run nor the lines after it
+            logger.debug("Failed to write a status line", exc_info=True)
+
+    async def follow() -> None:
         while True:
-            event = await status_queue.get()
-            
-            # Format and display the event
-            status_line = format_status_event(event, use_color=use_color)
-            print(status_line, file=output_stream)
-            
-    except asyncio.CancelledError:
-        if verbose:
-            logger.debug("Status subscriber cancelled")
-        return
-    except Exception as e:
-        logger.debug(f"Status subscriber loop error: {e}")
-        return
+            write_one(await queue.get())
+
+    follower = asyncio.create_task(follow())
+    try:
+        yield
+    finally:
+        follower.cancel()
+        status_bus.unsubscribe(queue)
+        while not queue.empty():
+            write_one(queue.get_nowait())
+        await asyncio.gather(follower, return_exceptions=True)
 
 
-def format_error(error_msg: str, use_color: bool = True) -> str:
-    """Format error message for display.
-    
-    Args:
-        error_msg: Error message text
-        use_color: Whether to colorize the error
-        
-    Returns:
-        Formatted error string
-    """
-    if not error_msg.startswith("ERROR:"):
-        error_msg = f"ERROR: {error_msg}"
-    
-    if use_color and supports_color():
-        return colorize(error_msg, "31")  # Red
-    return error_msg
+def local_time(value: Any, pattern: str = "%Y-%m-%d %H:%M") -> str:
+    """A stored time (a string or a datetime, UTC unless it names its zone) on this machine's clock; what is no
+    time comes back as it stands."""
+    moment = parse_iso_utc(value)
+    with suppress(OSError, ValueError, OverflowError):   # Windows has no local time before 1970 or after 3000
+        if moment is not None:
+            return moment.astimezone().strftime(pattern)
+    return str(value or "")[:16].replace("T", " ")
+
+
+def format_error(message: str) -> str:
+    """*message* as the error line for stderr, red where stderr takes colour."""
+    if not message.lower().startswith("error"):
+        message = f"ERROR: {message}"
+    return colorize(message, "31", sys.stderr)
 
 
 _LINE_BREAK_TAG = re.compile(r"<br\s*/?>", re.IGNORECASE)
@@ -372,9 +294,12 @@ def render_with_rich(markdown_content: str, code_theme: str = "monokai") -> None
         parser.validateLink = lambda url: (not (scheme := _URL_SCHEME.match(url))
                                            or scheme[1].lower() in ("http", "https", "mailto"))
         md.parsed = parser.parse(markdown_content)
+        on_terminal = sys.stdout.isatty()
         for token in md.parsed:
             children = token.children or []
             for i, child in enumerate(children):
+                if on_terminal:  # an entity ("&#8238;") is the character it names only now
+                    child.content = printable(child.content, multiline=True)
                 if child.type == "softbreak":
                     child.type = "hardbreak"
                 elif child.type == "html_inline":
@@ -424,7 +349,11 @@ def _is_json(text: str) -> bool:
 def show_answer(text: str) -> None:
     """An agent's answer on stdout, as --color asks: its Markdown drawn with colours where they show
     (a terminal), HTML for ``--color html``, and the text as the model wrote it otherwise -- into a pipe,
-    a file, under NO_COLOR or TERM=dumb. JSON is always printed as it is."""
+    a file, under NO_COLOR or TERM=dumb. JSON is always printed as it is. A terminal shows the text and does
+    nothing it says: an escape in it would clear the screen or write the clipboard."""
+    on_terminal = sys.stdout.isatty()
+    if on_terminal:
+        text = printable(text, multiline=True)
     output_format = get_output_format()
     if _is_json(text) or output_format not in ("ansi", "html"):
         print(text, flush=True)
@@ -432,7 +361,8 @@ def show_answer(text: str) -> None:
     from agent_system.utils.markdown_render import extract_markdown_content, markdown_to_html
     try:
         if output_format == "html":
-            print(markdown_to_html(text) or text, flush=True)
+            html = markdown_to_html(text) or text
+            print(printable(html, multiline=True) if on_terminal else html, flush=True)
         else:
             render_with_rich(extract_markdown_content(text))
     except Exception:

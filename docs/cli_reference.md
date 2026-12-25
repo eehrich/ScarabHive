@@ -34,12 +34,15 @@ Options:
 |---------|-------------|
 | `run` | Execute an agent task (default command) |
 | `chat` | Interactive chat with an agent (stays in the session) |
+| `runs` | What the agents are doing now, in every process |
 | `plugins` | Inspect discovered plugins (read-only) |
 | `mcp` | Inspect external MCP servers (read-only) |
 | `hooks` | Inspect registered hooks |
 | `users` | User management (direct database access) |
 | `reload` | Reload the running server's config |
 | `sandbox` | Set up, show and undo the optional terminal sandbox on Windows |
+
+Beside it there is [`agent-run`](#agent-run--one-request-from-a-script), a smaller command for scripts.
 
 ---
 
@@ -96,6 +99,9 @@ agent-cli run "What's in this image?" --attach screenshot.png
                                 is the start of exactly one existing ID or
                                 title; the CLI then names the session taken)
 --session-title TEXT            Title for the new session
+--session-user USER             Whose sessions (default: cli_user)
+--force                         Run the session although another process holds
+                                it: for the lock a hanging process left behind
 --list-sessions [COUNT|all]     List this user's sessions, one line each
                                 (default 20, 0 = no limit; no sub-agent sessions).
                                 Only agents meant for chat
@@ -107,30 +113,42 @@ agent-cli run "What's in this image?" --attach screenshot.png
                                 reads no config and therefore always lists
                                 everything.
                                 A task that follows the flag is ignored, as
-                                before -- the listing runs and nothing else
+                                before -- the listing runs and nothing else.
+                                The listing and the archive options below read
+                                the session store alone and start nothing
 --list-archived [COUNT]         List this user's archived conversations
                                 (default 20, 0 = all)
 --restore-session ID            Restore an archived conversation and its
-                                sub-agent sessions
+                                sub-agent sessions; the whole ID, as
+                                --list-archived shows it
 --archive-sessions [DAYS]       Archive conversations older than DAYS (default:
-                                session_archive.retention_days); --dry-run
-                                reports without changing anything
+                                session_archive.retention_days; at least 1);
+                                --dry-run reports without changing anything
+                                and is refused without it
 --vars KEY=VALUE ...            Template variables for the agent's prompt
 ```
 
-These are global and come BEFORE the subcommand:
+These are global: they may stand anywhere on the line, for `users` and
+`sandbox` only before the subcommand.
 
 ```bash
 --no-status                     Disable status event streaming
---raw                           Output raw JSON instead of human-readable
+--raw                           Output raw JSON instead of human-readable:
+                                nothing but the result is on stdout then
 --color auto|always|never|ansi|html|text
 --config PATH                   Path to config
 ```
 
 `--max-steps` changes the budget for THIS process only — nothing is written to
 the YAML, and the agent keeps its configured value everywhere else. Without
-the flag the budget comes from `max_steps` in the agent's YAML, as before.
+the flag the budget comes from `max_steps` in the agent's YAML.
 It works on `chat` too, which shares the resolved agent.
+
+Log lines, warnings, "Session saved" and the progress lines of `-v` go to
+stderr; so does "Cancelled by user". Into a pipe or a file the output is UTF-8.
+An empty task is refused (exit code 2), unless an agent is named or files are
+attached: `agent-cli run --agent NAME ""` hands it to that agent as it is, for
+one that takes its task as a parameter which may stay empty.
 
 ### Examples
 
@@ -434,6 +452,27 @@ falls back to plain chronological lines.
 
 ---
 
+## `agent-run` — One request from a script
+
+```bash
+agent-run "What time is it?"                             # the default agent
+agent-run --agent NAME --llm PROFILE "..."
+agent-run --session ID "go on"                           # continues agent-cli's sessions too
+agent-run "What's in this image?" --attach shot.png      # the request first, as above
+agent-run --list-sessions [COUNT]                        # reads no config, lists every session
+```
+
+One request, one answer on stdout; status lines, warnings and errors go to
+stderr. It continues the same sessions as `agent-cli` and has these of its
+options, with the same meaning: `--agent`, `--llm`, `-s`/`--session` (an ID, no
+title), `--session-user`, `--session-title`, `--list-sessions`, `--force`,
+`--attach`, `--no-status`, `--color`, `--no-color` and `-v`. There is no
+`--config`: `AGENT_CONFIG_PATH` names another file. `--request-id ID` (letters,
+digits and `-`) sets the run's request id, so that the caller finds its LLM
+calls again. The exit codes are [those of agent-cli](#exit-codes).
+
+---
+
 ## `agent-cli runs` — What the agents are doing now
 
 ```bash
@@ -478,7 +517,7 @@ former commands `enable`/`disable`/`status` no longer exist.
 ```bash
 agent-cli plugins list [--format table|json] [--show-metadata]
 agent-cli plugins info NAME [--format table|json]
-agent-cli plugins search TERM
+agent-cli plugins search TERM                      # JSON
 agent-cli --raw plugins info NAME --format json    # additionally factory details
 ```
 
@@ -524,7 +563,7 @@ rewritten the file and deleted all comments in the process).
 ```bash
 agent-cli mcp                                 # help
 agent-cli mcp list [--format table|json]      # configured servers
-agent-cli mcp status [SERVER] [--format ...]  # without SERVER like list
+agent-cli mcp status [SERVER] [--format ...]  # without SERVER like list, with one JSON
 agent-cli mcp test SERVER                     # connection + basic function, JSON
 agent-cli mcp tools SERVER [--format ...]     # tools, blocked ones marked
 ```
@@ -570,9 +609,16 @@ agent-cli users update USERNAME [-e EMAIL] [-n NAME] [-p PASSWORD] [-r ROLE] [--
 agent-cli users delete USERNAME [-f]
 agent-cli users generate-api-key USERNAME
 agent-cli users revoke-api-key USERNAME [-f]
+agent-cli users purge USERNAME [-f]
 ```
 
-Without `-p`, `create` prompts for the password; `-f` skips the confirmation prompt.
+Without `-p`, `create` prompts for the password, or reads it from standard input when that is no terminal (one
+line, UTF-8): `-p` shows it in the process list. `-f` skips the confirmation prompt.
+`update` changes what is named and nothing else; `-n ""` removes the full name, without any option it ends with exit
+code 2. `delete` removes the account and everything kept under its name (sessions, archive, backups, handed-over
+files; what plugins keep goes when the app next starts). `purge` removes the same without an account to delete: what
+an earlier deletion left, or the data of a deactivated account that stays. An active account is refused.
+Times are shown on this machine's clock.
 
 ---
 
@@ -626,6 +672,21 @@ what not is in the terminal plugin's guide ("What an agent can run").
 
 ---
 
+## `agent-cli sandbox` — The terminal sandbox on Windows
+
+```bash
+agent-cli sandbox setup FOLDER [--write FOLDER ...] [--read FOLDER ...] [--server-user NAME] [--yes]
+agent-cli sandbox status
+agent-cli sandbox remove FOLDER | --all [--yes]
+```
+
+Windows only, and optional: `setup` gives a project folder a Windows account of its own, as which its terminals
+then run their commands. `setup` and `remove` need an administrator's console and show what they will do before they
+ask. `--config` goes **before** `sandbox`. On Linux there is nothing to set up: bubblewrap is enough. What it holds and
+what not is in the terminal plugin's guide ("What an agent can run").
+
+---
+
 ## Environment variables
 
 | Variable | Effect |
@@ -646,11 +707,11 @@ What applies to one machine only (network, log retention, its own signing key) i
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | Error: unknown plugin/hook/server, `mcp test` failed, `reload` without success (also a single server), unknown LLM profile, unreadable attachment, session busy or not loadable, `users` command failed |
-| 2 | Wrong invocation: unknown command or parameter, invalid `--llm-params` |
+| 1 | Error: a run that ended with an error (also beside an answer), the system did not start, unknown agent or LLM profile, unreadable attachment, session busy or not loadable, sessions or archive not readable, the session not saved after the run (the answer is printed), restore or archiving failed, unknown plugin/hook/server, `mcp test` failed, `reload` without success (also a single server), `users` command failed, stdout's reader left early (`\| head`) |
+| 2 | Wrong invocation: unknown command or parameter, invalid `--llm-params`, options that contradict each other or need another one, an empty task without a named agent, a config file that is not there (`agent-cli`) |
+| 130 | Stopped by its user (Ctrl-C); a stopped run has saved its session |
 
-Errors reported by the **agent** during a run (`ERROR:` lines) do not change
-the exit code.
+They are the same for `agent-cli` and `agent-run`. In the chat a Ctrl-C ends the turn, not the process.
 
 ---
 
@@ -706,9 +767,10 @@ agent-cli runs [--watch]                        # what the agents are doing now
 agent-cli plugins list | info NAME | search TERM
 agent-cli mcp list | status [SERVER] | test SERVER | tools SERVER
 agent-cli hooks list | inspect NAME
-agent-cli users list | info | create | update | delete | generate-api-key | revoke-api-key
+agent-cli users list | info | create | update | delete | generate-api-key | revoke-api-key | purge
 agent-cli reload
 agent-cli sandbox setup FOLDER | status | remove FOLDER   # Windows, optional
+agent-run "task"                                # one request from a script
 
 agent-cli --verbose run "task"                  # progress
 agent-cli --show-tools run "task"               # tool calls in detail

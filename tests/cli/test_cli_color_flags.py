@@ -30,7 +30,7 @@ def test_users_colour_on_a_terminal_unless_it_is_dumb(monkeypatch, term, expecte
     monkeypatch.setattr(common, "color_mode", "auto")
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setenv("TERM", term)
-    assert users.supports_color is common.supports_color
+    assert users.colorize is common.colorize
     assert common.supports_color() is expected
 
 
@@ -40,7 +40,6 @@ def test_colour_flags_before_users_are_applied(monkeypatch, flags, mode):
     seen = {}
     monkeypatch.setattr(common, "color_mode", "unset")
     monkeypatch.setattr(cli, "_run_users_cli", lambda args, config: seen.setdefault("mode", common.color_mode))
-    monkeypatch.setattr(cli, "enter_project", lambda: None)
     monkeypatch.setattr(cli.sys, "argv", ["agent-cli", *flags, "users", "list"])
     cli._main()
     assert seen["mode"] == mode
@@ -75,6 +74,30 @@ def test_agent_cli_log_lines_follow_color(monkeypatch, mode, expected):
 
     colour_console_logs()
     assert handler.formatter.use_colors is expected
+
+
+def test_log_lines_into_a_file_stay_plain_beside_a_coloured_terminal(monkeypatch):
+    """`agent-cli ... 2> log`: the log lines go to stderr, the colour choice looks at stdout."""
+    import io
+    import logging
+    import sys
+
+    from agent_system.cli_utils.commands.run import colour_console_logs
+    from agent_system.utils.logging import ColorizedFormatter
+
+    handler = logging.StreamHandler(io.StringIO())
+    handler.setFormatter(ColorizedFormatter("%(message)s", use_colors=True))
+    monkeypatch.setattr(logging.getLogger(), "handlers", [handler])
+    monkeypatch.setattr(common, "ansi_capable_stdout", lambda: True)
+    monkeypatch.setattr(common, "color_mode", "auto")
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    for name in ("NO_COLOR", "FORCE_COLOR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TERM", "xterm")
+    assert common.supports_color(), "fixture: stdout takes no colour"
+
+    colour_console_logs()
+    assert handler.formatter.use_colors is False
 
 
 @pytest.mark.parametrize("flags, wants_ansi", [

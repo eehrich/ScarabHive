@@ -1,10 +1,8 @@
 """`agent-cli plugins`: the discovered plugins -- list, info, search.
 
-Read-only and cheap: only ``discover_all_plugins`` over ``plugins.plugin_dirs``
-runs, nothing is started. What counts as enabled is read raw from
-``plugins.servers``, as ``ToolServerIntegration`` does when it registers: a
-plugin is a TYPE, its instances are what plugins.yaml enables, and the type
-follows the ``type:`` chain down to the plugin.
+Read-only: only ``discover_all_plugins`` over ``plugins.plugin_dirs`` runs, nothing is started. A plugin is a type,
+what plugins.yaml enables are its instances, whose names need not match it; a plugin counts as enabled when one of them
+is, read raw from ``plugins.servers`` as ``ToolServerIntegration`` does when it registers.
 """
 from __future__ import annotations
 
@@ -15,15 +13,13 @@ from typing import Any, Dict, List, Tuple
 
 from ...plugins import discover_all_plugins
 from ...utils.text import shorten
-from ..common import colorize, supports_color
+from ..common import colorize
 from .table import print_table
 
 
 def _plugin_type_of(servers: Dict[str, Any], plugins: Dict[str, Any], instance_name: str) -> str:
-    """The plugin an instance is built from. `type:` may name another
-    server, whose own type then counts -- the chain
-    settings._resolve_server_inheritance follows. Read raw, a child
-    of `base: {type: web_scraper}` was no web_scraper at all."""
+    """The plugin an instance is built from: ``type:`` may name another server, whose own type then counts (the chain
+    settings._resolve_server_inheritance follows)."""
     typ = servers[instance_name].type
     seen = {instance_name}
     while typ not in plugins and typ in servers and typ not in seen:
@@ -70,10 +66,7 @@ def _plugin_listing(servers: Dict[str, Any], plugins: Dict[str, Any]) -> List[Di
 
 def _enabled_cell(enabled: Any) -> str:
     """YES or NO, green or red where colours show."""
-    text = "YES" if enabled else "NO"
-    if supports_color():
-        return colorize(text, "32" if enabled else "31")
-    return text
+    return colorize("YES", "32") if enabled else colorize("NO", "31")
 
 
 def _clipped(text: str) -> str:
@@ -92,15 +85,10 @@ def _print_plugin_info(args: Any, servers: Dict[str, Any], plugins: Dict[str, An
         print(json.dumps({"error": "plugin not found", "name": target}, ensure_ascii=False))
         sys.exit(1)
     meta = getattr(factory, "_plugin_metadata", None) or {}
-    # A plugin is a TYPE; what plugins.yaml enables are its instances,
-    # whose names need not match the type (speech_ops can be an
-    # audio_ops). Same rule as the listing: enabled when any is.
     enabled_flag = any(
         v.enabled for k, v in servers.items() if _plugin_type_of(servers, plugins, k) == target)
     if args.raw:
-        # Ensure we always include these keys so downstream callers/tests
-        # can rely on stable JSON shape. Use safe fallbacks if repr()
-        # or attribute access fails.
+        # The keys are always there; a factory's own repr may fail.
         try:
             fr = repr(factory)
         except Exception:
@@ -112,7 +100,6 @@ def _print_plugin_info(args: Any, servers: Dict[str, Any], plugins: Dict[str, An
         }
         out = {"name": target, "metadata": meta, **factory_info, "enabled": enabled_flag}
         if args.out_format == "table":
-            # Print header and key/value lines
             print(f"NAME: {target}")
             for k, v in out.items():
                 if k == "name":
@@ -122,11 +109,9 @@ def _print_plugin_info(args: Any, servers: Dict[str, Any], plugins: Dict[str, An
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return
 
-    # human table optionally
     if args.out_format == "table":
-        # Print the plugin name header followed by metadata key: value lines
         print(f"NAME: {target}")
-        # Always print DESCRIPTION and VERSION lines (may be blank) to keep output stable
+        # Every line, also a blank one: the output keeps its shape.
         print(f"DESCRIPTION: {meta.get('description', '')}")
         print(f"VERSION: {meta.get('version', '')}")
         print(f"ENABLED: {_enabled_cell(enabled_flag)}")
@@ -135,32 +120,25 @@ def _print_plugin_info(args: Any, servers: Dict[str, Any], plugins: Dict[str, An
 
 
 def _print_plugin_table(listing: List[Dict[str, Any]]) -> None:
-    """nice table layout using tabulate if available"""
+    """One row per plugin type, its instances indented below it where there are several."""
     rows: List[Tuple[str, str, str, str]] = []
     for p in listing:
-        # Add the main plugin type row with truncated description
         desc = _clipped(p.get("description") or "")
         rows.append((p.get("name") or "", _enabled_cell(bool(p.get("enabled"))), desc, p.get("version") or ""))
 
-        # Add instance rows if multiple instances exist
         instances = p.get("instances", [])
         if instances:
             for inst in instances:
-                # Indent instance name with tree characters
                 inst_name = f"  ├─ {inst.get('instance_name', '')}"
                 inst_desc = _clipped(inst.get("description", ""))
                 rows.append((inst_name, _enabled_cell(inst.get("enabled", False)), inst_desc, ""))
 
-    print_table(rows, ["NAME", "ENABLED", "DESCRIPTION", "VERSION"], pad_last=False)
+    print_table(rows, ["NAME", "ENABLED", "DESCRIPTION", "VERSION"])
 
 
 def run_plugins_command(args: Any, config: Any) -> None:
     """List, describe or search the discovered plugins."""
-    # Use the configured plugin_dirs from the loaded settings. The
-    # `load_settings()` call resolves relative paths against the
-    # config file directory, so we can trust these paths as provided by
-    # the user. If no plugin dirs are configured, pass None to
-    # `discover_all_plugins()` to discover only entrypoint plugins.
+    # load_settings resolved them against the config file. None finds the entry point plugins alone.
     plugins_cfg = config.plugins
     dirs = [Path(p) for p in (plugins_cfg.plugin_dirs or []) if p] if plugins_cfg else []
     plugins = discover_all_plugins(dirs if dirs else None)
@@ -171,7 +149,6 @@ def run_plugins_command(args: Any, config: Any) -> None:
         _print_plugin_info(args, servers, plugins)
         return
 
-    # search action: filter plugins by name or description
     if getattr(args, "action", None) == "search":
         term = (getattr(args, "name", None) or "").lower()
         listing = _plugin_listing(servers, plugins)
@@ -179,18 +156,12 @@ def run_plugins_command(args: Any, config: Any) -> None:
         print(json.dumps(filtered, indent=2, ensure_ascii=False))
         return
 
-    # list action: either json or simple table
     listing = _plugin_listing(servers, plugins)
-    # If user requested metadata in the listing and JSON format, attach it
     if getattr(args, "show_metadata", False) and args.out_format == "json":
         for item in listing:
             factory = plugins.get(item["name"])
             item["metadata"] = getattr(factory, "_plugin_metadata", None) or {}
 
-    # Metadata should have been attached by discover_all_plugins() when
-    # filesystem plugin dirs were provided. If any metadata is still
-    # missing, leave it blank rather than attempting to read repository
-    # paths: a plugin directory belongs into plugins.plugin_dirs of the config.
     if args.out_format == "table":
         _print_plugin_table(listing)
         return

@@ -394,3 +394,41 @@ def test_users_purge_of_a_deactivated_account_removes_its_data_and_keeps_it(user
     assert not (users_with_data / "sessions" / "eve").exists()
     assert users_cli.get_configured_db().get_user_by_username("eve") is not None
     assert [entry["kept"] for entry in user_data.pending_removals()] == [True]
+
+
+def test_the_hooks_table_shows_what_each_hook_is_ordered_by(monkeypatch, capsys):
+    from agent_system.hooks import HookType
+    from agent_system.hooks.registry import HookRegistry
+
+    registry = HookRegistry()
+
+    async def initialize(config):
+        async def hook(context):
+            return context
+
+        await registry.register_hook(HookType.PRE_LLM_CALL, "first", hook, description="d" * 60, order_spec={})
+        await registry.register_hook(HookType.PRE_LLM_CALL, "last", hook, enabled=False, timeout=5.0,
+                                     order_spec={"after": ["first", "b", "c"], "before": ["z"]})
+
+    monkeypatch.setattr(hooks_cmd, "get_hook_registry", lambda: registry)
+    monkeypatch.setattr(cli, "load_settings", lambda path=None: AgentSystemConfig())
+    integration = AsyncMock()
+    integration.initialize.side_effect = initialize
+    monkeypatch.setattr(hooks_cmd, "ToolServerIntegration", lambda config: integration)
+    monkeypatch.setattr("sys.argv", ["agent-cli", "hooks", "list"])
+    cli.main()
+
+    first, last = capsys.readouterr().out.splitlines()[2:]
+    assert [cell.strip() for cell in first.strip("|").split("|")] == [
+        "first", "pre_llm_call", "✓", "30.0s", "-", "d" * 50 + "..."]
+    assert [cell.strip() for cell in last.strip("|").split("|")] == [
+        "last", "pre_llm_call", "✗", "5.0s", "after:first,b... before:z", ""]
+
+
+def test_the_reference_names_every_subcommand():
+    from agent_system.cli_utils.cli_parser import main_parser
+
+    commands = main_parser()[0]._subparsers._group_actions[0].choices
+    reference = (Path(__file__).parents[2] / "docs" / "cli_reference.md").read_text(encoding="utf-8")
+    overview = reference.split("## Commands Overview")[1].split("\n## ")[0]
+    assert [name for name in commands if f"| `{name}` |" not in overview] == []

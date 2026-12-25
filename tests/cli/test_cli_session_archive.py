@@ -10,14 +10,17 @@ than a traceback.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+import agent_system.agent_cli as agent_cli
 from agent_system.cli_utils.session_archive_cli import (
     build_archive,
     print_archived,
@@ -29,7 +32,10 @@ from agent_system.config.models import (
     SessionArchiveConfig,
     SessionPresenceConfig,
 )
+from agent_system.services.session_archive import ArchiveError, ArchiveReport, SessionArchive
 from agent_system.services.session_manager import SessionManager
+from agent_system.utils.text import display_width
+from test_cli_ctrl_c_is_a_stop import cli, exit_code  # noqa: F401 - the harness: a real main() on a store
 
 USER = "cli_user"
 
@@ -159,10 +165,10 @@ async def test_an_archive_index_that_cannot_be_read_is_a_line_not_an_empty_archi
     index.parent.mkdir(parents=True)
     index.write_text('{"cut o', encoding="utf-8")
 
-    await print_archived(build_archive(sm, config), USER)
+    assert not await print_archived(build_archive(sm, config), USER)
 
-    out = capsys.readouterr().out
-    assert "cannot be read" in out and "No archived sessions" not in out
+    said = capsys.readouterr()
+    assert "cannot be read" in said.err and "No archived sessions" not in said.out
 
 
 async def test_a_dry_sweep_reports_without_archiving(sm, config, capsys):
@@ -203,11 +209,11 @@ async def test_a_sweep_that_is_already_running_is_a_line_not_a_traceback(
         raise ArchiveError(f"a sweep for {user_id} is already running")
 
     monkeypatch.setattr(archive, "archive_user", refuse)
-    await run_sweep(archive, USER)
+    assert await run_sweep(archive, USER) is False
 
-    out = capsys.readouterr().out
-    assert "Nothing done" in out and "already running" in out
-    assert "Traceback" not in out
+    said = capsys.readouterr()
+    assert "Nothing done" in said.err and "already running" in said.err
+    assert "Traceback" not in said.err and said.out == ""
 
 
 @pytest.mark.asyncio
@@ -258,7 +264,94 @@ async def test_restoring_prints_how_to_continue(sm, config, capsys):
 async def test_a_refused_restore_is_a_line_not_a_traceback(sm, config, capsys):
     archive = build_archive(sm, config)
 
-    await run_restore(archive, USER, "never_existed")
+    assert await run_restore(archive, USER, "never_existed") is False
 
-    out = capsys.readouterr().out
-    assert out.startswith("Not restored: No archived session never_existed")
+    said = capsys.readouterr()
+    assert said.err.startswith("Not restored: No archived session never_existed") and said.out == ""
+
+
+class TestTheTable:
+    """Read to copy an id out of it, whatever the titles hold."""
+
+    @pytest.fixture
+    def lines(self, capsys):
+        def listed(*entries):
+            class Archive:
+                retention_days = 30
+
+                async def list_archived(self, user_id):
+                    return [{"session_count": 1, "bytes": 0, "updated_at": "2026-01-02", "archived_at": "2026-02-03",
+                             **entry} for entry in entries]
+
+            asyncio.run(print_archived(Archive(), USER))
+            return capsys.readouterr().out.splitlines()[2:-1]   # between the two headings and the footer
+
+        return listed
+
+    def test_the_id_is_whole(self, lines):
+        """--restore-session wants all of it."""
+        line, = lines({"session_id": "looptest-1788301000", "title": "x" * 80})
+        assert line.startswith("looptest-1788301000  x")
+
+    def test_the_columns_stand_below_each_other(self, lines):
+        rows = lines({"session_id": "a1b2c3d4e5", "title": "short"},
+                     {"session_id": "looptest-1788301000", "title": "x" * 80},
+                     {"session_id": "b1b2c3d4e5", "title": "日本語" * 20})
+        assert len({display_width(row) for row in rows}) == 1, rows
+
+    def test_a_title_cannot_drive_the_terminal(self, lines):
+        line, = lines({"session_id": "a1b2c3d4e5", "title": "\x1b]0;owned\x07 a\n\u202eb"})
+        assert "a b" in line and not set("\x1b\x07\u202e") & set(line)
+
+
+class TestTheExitCode:
+    """What `a && b` goes by: `--restore-session typo && run --session typo` would start a new session else."""
+
+    @pytest.fixture
+    def run(self, cli, monkeypatch, capsys):  # noqa: F811 - the harness
+        def main(*options):
+            monkeypatch.setattr(sys, "argv", ["agent-cli", "run", *options])
+            code = exit_code(agent_cli.main)
+            return code, capsys.readouterr()
+
+        return main
+
+    def test_a_failed_restore(self, run):
+        code, said = run("--restore-session", "typo")
+        assert code == 1 and "No archived session typo" in said.err
+
+    def test_an_archive_that_cannot_be_read(self, run, monkeypatch):
+        async def unreadable(self, user_id):
+            raise ArchiveError("the manifest cannot be read")
+
+        monkeypatch.setattr(SessionArchive, "list_archived", unreadable)
+        code, said = run("--list-archived")
+        assert code == 1 and "the manifest cannot be read" in said.err
+
+    def test_a_sweep_that_left_errors(self, run, monkeypatch):
+        async def swept(self, user_id, **kwargs):
+            return ArchiveReport(user_id=user_id, trees=1, sessions=1, errors=["s2: the disk is full"])
+
+        monkeypatch.setattr(SessionArchive, "archive_user", swept)
+        code, said = run("--archive-sessions")
+        assert code == 1 and "the disk is full" in said.err
+
+    def test_a_restore_that_worked(self, cli, run, config):  # noqa: F811 - the harness
+        manager = cli.manager
+        asyncio.run(_tree(manager, "root_g", [], days=90))
+        asyncio.run(build_archive(manager, cli.config).archive_user(USER))
+        assert not (manager.storage_path / USER / "root_g.json").exists(), "fixture: nothing was archived"
+
+        assert run("--restore-session", "root_g")[0] == 0
+        assert (manager.storage_path / USER / "root_g.json").exists()
+
+    @pytest.mark.parametrize("age, code, said", [("9O", 2, "9O"), ("0", 1, "would archive live sessions"),
+                                                 ("-1", 1, "would archive live sessions")])
+    def test_an_age_that_is_none_archives_nothing(self, cli, run, age, code, said):  # noqa: F811 - the harness
+        """Read as "no age given", it would move everything older than the configured one."""
+        asyncio.run(_tree(cli.manager, "root_h", [], days=900))
+
+        left, output = run(f"--archive-sessions={age}")
+
+        assert left == code and said in output.err
+        assert (cli.manager.storage_path / USER / "root_h.json").exists()

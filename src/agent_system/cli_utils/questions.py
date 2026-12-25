@@ -1,11 +1,8 @@
-"""The questions a run puts to the person at ``agent-cli chat``: drawn from the
-form every client draws (``core.run_questions.Question.form``), answered with
-the next line typed while one is open, in the form every client sends.
+"""The questions a run puts to the person at ``agent-cli chat``: drawn from the form every client draws
+(``core.run_questions.Question.form``), answered with the next line typed while one is open.
 
-Pure but for ``TurnQuestions``, which the chat turn owns: it sees the turn's
-status events, shows each question once (the asker sends its line again every
-few seconds), and hands a typed line to ``answer_question`` in this process --
-the person at the terminal started the run, so they may answer it.
+Pure but for ``TurnQuestions``, which the chat turn owns: it reads the turn's status events, shows each question once
+(the asker sends its line again every few seconds) and hands a typed line to ``answer_question``.
 """
 from __future__ import annotations
 
@@ -21,6 +18,8 @@ _NUMBERS = re.compile(r"\d+(?:(?:\s*,\s*|\s+)\d+)*")
 _LEADING_NUMBERS = re.compile(r"\d+(?:\s*,\s*\d+)*(?=$|[\s:])")
 #: Picks, a colon (or a dash between spaces), then words: "3: too wide".
 _AFTER_COLON = re.compile(r"^([0-9a-z]+(?:(?:\s*,\s*|\s+)[0-9a-z]+)*)(?:\s*:|\s+-)\s*(.*)$", re.I | re.S)
+#: ... unless they are a time or a range, an answer of its own: "1:30", "1 - 2 hours".
+_TIME_OR_RANGE = re.compile(r"\d+(?:\s*:|\s+-\s*)\d")
 #: Picks, a space, then words: "3 too wide" -- read so only where words cannot answer alone.
 _AFTER_SPACE = re.compile(r"^([0-9a-z]+(?:\s*,\s*[0-9a-z]+)*)\s+(.*)$", re.I | re.S)
 
@@ -136,7 +135,8 @@ def parse_answer(form: Dict[str, Any], line: str) -> Tuple[List[str], str]:
         named = [c["value"] for c in choices if str(c.get("label", "")).casefold() == typed.casefold()]
         if named:
             return named[:1], ""
-        for split in (_AFTER_COLON.match(typed), None if alone else _AFTER_SPACE.match(typed)):
+        for split in (None if alone and _TIME_OR_RANGE.match(typed) else _AFTER_COLON.match(typed),
+                      None if alone else _AFTER_SPACE.match(typed)):
             if split and _only_marks(split.group(1), shown):
                 words = split.group(2).strip()
                 if words and not text:

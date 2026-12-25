@@ -16,6 +16,7 @@ from agent_system.cli_utils.cli_parser import main_parser, main_parser_args, pre
 from agent_system.cli_utils.commands import runs as runs_command
 from agent_system.run_events import RunEventBus, RunEventStore, RunReporter
 from agent_system.run_tree import ended, render, says, since, waiting, working
+from agent_system.utils.text import display_width
 
 NOW = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
 
@@ -209,3 +210,29 @@ def test_runs_is_a_command_of_the_terminal_chat():
         assert parse_chat_command(line)[0] == "runs", line
     assert "runs" in {command.name for command in commands_for("cli")}
     assert "runs" in {command.name for command in commands_for("web")}, "a command is built for both or not at all"
+
+
+FOREIGN = "\x1b]0;owned\x07ab\n\x1b[2K\u202ec"
+
+
+@pytest.mark.parametrize("fields", [
+    {"title": FOREIGN}, {"agent": FOREIGN}, {"step_label": FOREIGN},
+    {"state": "needs_input", "needs_you": True, "asked": "2026-11-18T11:00:00Z", "question": {"question": FOREIGN}},
+    {"state": "failed", "needs_you": True, "ended": "2026-11-18T11:30:00Z", "reason": FOREIGN},
+], ids=["title", "agent", "step", "question", "reason"])
+def test_a_runs_text_cannot_drive_the_terminal(fields):
+    """Whoever sits at the machine sees every user's runs, and a title is the first line of a request."""
+    lines = render([run("c1", **fields)], now=NOW)
+
+    assert "ab [2Kc" in "\n".join(lines)
+    assert not set("\x1b\x07\u202e") & set("".join(lines))
+
+
+@pytest.mark.parametrize("plain", [False, True])
+def test_wide_characters_stay_within_the_line(plain):
+    lines = render([run("c1", title="日本語" * 30, step_label="日本語" * 30), run("c2", title="short")],
+                   now=NOW, width=60, plain=plain)
+
+    assert "日本語" in lines[1], "fixture: no wide title in the list"
+    assert max(map(display_width, lines)) <= 60, lines
+    assert display_width(lines[1]) == display_width(lines[3]), "the times stand below each other"

@@ -78,6 +78,9 @@ def test_a_woken_agent_cli_run_tells_its_turn_what_rang(monkeypatch):
     sentence while the marker named what rang for it."""
     from types import SimpleNamespace
 
+    import pytest
+
+    from agent_system.cli_utils.cli_parser import main_parser
     from agent_system.cli_utils.commands import run as run_command
 
     class _Presence:
@@ -94,21 +97,19 @@ def test_a_woken_agent_cli_run_tells_its_turn_what_rang(monkeypatch):
             pass
 
     async def _opened(*args, **kwargs):
-        return True, False, {}
+        return True
 
     told = []
     monkeypatch.setattr(run_command, "presence_for", lambda config: _Presence())
     monkeypatch.setattr(run_command, "open_session", _opened)
     monkeypatch.setattr(run_command, "run_one_shot", lambda agent, task, *a, **k: told.append(task) or {"cancelled": True})
-    monkeypatch.setattr(run_command, "shut_down_runtime", lambda vprint: None)
     monkeypatch.setattr(run_command, "print_result", lambda *a, **k: None)
-    monkeypatch.setattr(run_command, "profile_for_record", lambda *a: None)
-    args = SimpleNamespace(session_id="s1", session_user="alice", subcommand="run", woken=True, verbose=False)
+    args = main_parser()[0].parse_args(["run", "--woken", "--session", "s1", "--session-user", "alice"])
     agent = SimpleNamespace(agent_config=SimpleNamespace(default_llm_profile=None))
-    llm = run_command.LLMChoice(profile=None)
-    boot = SimpleNamespace(session_service=None, session_manager=None, init_service=None)
 
-    run_command.run_in_session(args, None, boot, agent, "coder", llm, wake_message(), {}, lambda *a, **k: None)
+    with pytest.raises(SystemExit):   # as a stopped run
+        run_command.run_in_session(args, None, SimpleNamespace(), None, agent, "coder", run_command.LLMChoice(),
+                                   wake_message(), {})
 
     assert [message.content for message in told] == [
         "You were woken for: your wait of 600 s (the build). Look at it and act on it."]

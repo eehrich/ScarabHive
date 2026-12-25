@@ -19,8 +19,9 @@ from typing import TYPE_CHECKING, Any, Optional
 from ...core.session_presence import note_stop
 from ...llm.model_tiers import run_tiers
 from ...llm.pricing import normalize_usage
-from ..common import show_answer
-from . import context, interruptible, token_usage, typeahead
+from ..common import show_answer, status_lines
+from ..event_loop import drain
+from . import context, token_usage, typeahead
 
 if TYPE_CHECKING:
     from .context import _ChatContext
@@ -52,8 +53,6 @@ async def run_chat_turn(
     as the start event arrives, so a Ctrl-C handler outside this coroutine can
     cancel the in-flight request even though this coroutine never returned.
     """
-    from ...tools.status import status_bus
-
     result: dict[str, Any] = {"summary": None, "cancelled": False, "errors": [],
                               "usage": {}}
     last_call_usage: Any = None  # to spot the final event repeating it
@@ -64,123 +63,97 @@ async def run_chat_turn(
     # its calls cost has to reach the session total anyway.
     state["usage"] = result["usage"]
 
-    queue = await status_bus.subscribe() if show_status else None
-    consumer: Optional[asyncio.Task] = None
-
-    if queue is not None:
-        async def _consume() -> None:
-            while True:
-                event = await queue.get()
-                try:
-                    renderer.handle_status(event)
-                    # what the run asks the person at the terminal (_execute_turn says whether it may)
-                    questions = state.get("questions")
-                    if questions is not None:
-                        questions.see(event)
-                except Exception:
-                    logger.debug("Renderer failed on status event", exc_info=True)
-
-        consumer = asyncio.create_task(_consume())
+    def on_status(event: Any) -> None:
+        renderer.handle_status(event)
+        # what the run asks the person at the terminal (_execute_turn says whether it may)
+        questions = state.get("questions")
+        if questions is not None:
+            questions.see(event)
 
     try:
-        async for ev in agent.run_events(
-            task,
-            request_id=state.get("request_id"),
-            session_id=session_id,
-            llm_override=llm_override,
-            llm_profile_info_override=llm_profile_info,
-            llm_tiers=llm_tiers or {},
-        ):
-            t = ev.get("type")
-            if t == "start":
-                state["request_id"] = ev.get("request_id")
-            elif t in ("thinking_delta", "reasoning_delta"):
-                # Gated like the one-shot's token stream: --no-status means
-                # stdout carries answers only.
-                if show_status:
-                    renderer.thinking_delta()
-            elif t == "thinking_complete":
-                renderer.thinking_done()
-                assistant = ev.get("assistant") or {}
-                content = assistant.get("content")
-                # Only intermediate steps (with tool calls) are narrated here;
-                # the last step's content arrives again as the final event and
-                # would show twice otherwise.
-                if show_status and assistant.get("tool_calls") and isinstance(content, str):
-                    renderer.narration(content)
-                # Usage rides on thinking_complete per LLM call; sum them so a
-                # multi-step turn reports the whole turn, not just the last call.
-                call_usage = ev.get("usage")
-                if call_usage is not None:
-                    # Only a call that REPORTED usage may set the key: the
-                    # server also emits thinking_complete without usage (and
-                    # with its own model on it), and a later step back on the
-                    # base model would then re-label the escalated call's
-                    # tokens -- and size the context bar with the wrong window.
-                    call_key = token_usage._call_pricing_key(agent, llm_override, ev)
-                    token_usage._accumulate_usage(result["usage"], call_usage, *call_key)
-                # Only a call that REPORTED usage becomes the reference. The
-                # server emits thinking_complete without it (server.py: the
-                # empty-assistant branch, and both `if usage` guards), and
-                # letting that reset the reference to None cost twice: the
-                # context fill fell back to nothing, and the final event no
-                # longer recognized itself as a repeat -- so the last call
-                # was billed a second time.
-                if call_usage is not None:
-                    last_call_usage = call_usage
-            elif t == "heartbeat":
-                if show_status:
-                    renderer.thinking_tick()
-            elif t == "final":
-                result["summary"] = ev.get("summary") or ""
-                # The reply the agent suggests to its user: the next prompt offers it.
-                result["reply_suggestion"] = ev.get("reply_suggestion")
-                # The final event usually REPEATS the last LLM call's usage
-                # (server.py: final_event["usage"] = llm_out["usage"]), which
-                # already arrived as thinking_complete -- summing both counted
-                # that call twice and inflated every turn.
-                # A final whose usage no thinking_complete reported is a call of
-                # its own and must count (the max-steps call was one, before it
-                # became a regular step). Same payload => the repeat; anything
-                # else => a real extra call.
-                final_usage = ev.get("usage")
-                if final_usage is not None and final_usage != last_call_usage:
-                    # The final event names no model; the last call's does.
-                    token_usage._accumulate_usage(result["usage"], final_usage, *(
-                        call_key or token_usage._call_pricing_key(agent, llm_override, ev)))
-                    last_call_usage = final_usage
-            elif t == "error":
-                message = str(ev.get("message") or "unknown error")
-                result["errors"].append(message)
-                renderer.error_line(f"ERROR: {message}")
-                from ...servers.agent.server import refused_before_the_run
+        async with status_lines(show_status, on_status):
+            async for ev in agent.run_events(
+                task,
+                request_id=state.get("request_id"),
+                session_id=session_id,
+                llm_override=llm_override,
+                llm_profile_info_override=llm_profile_info,
+                llm_tiers=llm_tiers or {},
+            ):
+                t = ev.get("type")
+                if t == "start":
+                    state["request_id"] = ev.get("request_id")
+                elif t in ("thinking_delta", "reasoning_delta"):
+                    # Gated like the one-shot's token stream: --no-status means
+                    # stdout carries answers only.
+                    if show_status:
+                        renderer.thinking_delta()
+                elif t == "thinking_complete":
+                    renderer.thinking_done()
+                    assistant = ev.get("assistant") or {}
+                    content = assistant.get("content")
+                    # Only intermediate steps (with tool calls) are narrated here;
+                    # the last step's content arrives again as the final event and
+                    # would show twice otherwise.
+                    if show_status and assistant.get("tool_calls") and isinstance(content, str):
+                        renderer.narration(content)
+                    # Usage rides on thinking_complete per LLM call; sum them so a
+                    # multi-step turn reports the whole turn, not just the last call.
+                    call_usage = ev.get("usage")
+                    if call_usage is not None:
+                        # Only a call that REPORTED usage may set the key: the
+                        # server also emits thinking_complete without usage (and
+                        # with its own model on it), and a later step back on the
+                        # base model would then re-label the escalated call's
+                        # tokens -- and size the context bar with the wrong window.
+                        call_key = token_usage._call_pricing_key(agent, llm_override, ev)
+                        token_usage._accumulate_usage(result["usage"], call_usage, *call_key)
+                    # Only a call that REPORTED usage becomes the reference. The
+                    # server emits thinking_complete without it (server.py: the
+                    # empty-assistant branch, and both `if usage` guards), and
+                    # letting that reset the reference to None cost twice: the
+                    # context fill fell back to nothing, and the final event no
+                    # longer recognized itself as a repeat -- so the last call
+                    # was billed a second time.
+                    if call_usage is not None:
+                        last_call_usage = call_usage
+                elif t == "heartbeat":
+                    if show_status:
+                        renderer.thinking_tick()
+                elif t == "final":
+                    result["summary"] = ev.get("summary") or ""
+                    # The reply the agent suggests to its user: the next prompt offers it.
+                    result["reply_suggestion"] = ev.get("reply_suggestion")
+                    # The final event usually REPEATS the last LLM call's usage
+                    # (server.py: final_event["usage"] = llm_out["usage"]), which
+                    # already arrived as thinking_complete -- summing both counted
+                    # that call twice and inflated every turn.
+                    # A final whose usage no thinking_complete reported is a call of
+                    # its own and must count (the max-steps call was one, before it
+                    # became a regular step). Same payload => the repeat; anything
+                    # else => a real extra call.
+                    final_usage = ev.get("usage")
+                    if final_usage is not None and final_usage != last_call_usage:
+                        # The final event names no model; the last call's does.
+                        token_usage._accumulate_usage(result["usage"], final_usage, *(
+                            call_key or token_usage._call_pricing_key(agent, llm_override, ev)))
+                        last_call_usage = final_usage
+                elif t == "error":
+                    message = str(ev.get("message") or "unknown error")
+                    result["errors"].append(message)
+                    renderer.error_line(f"ERROR: {message}")
+                    from ...servers.agent.server import refused_before_the_run
 
-                if refused_before_the_run(ev):  # it ran nothing: the chat saves nothing after it
-                    # in the state too: a Ctrl-C that cancels the turn drops this result (_cancel_turn)
-                    result["refused"] = state["refused"] = ev["error_type"]
-            elif t == "cancelled":
-                result["cancelled"] = True
-            elif t == "end":
-                break
-            # Everything else (thinking step markers, continuation, ...) is
-            # progress bookkeeping without display value in this mode.
+                    if refused_before_the_run(ev):  # it ran nothing: the chat saves nothing after it
+                        # in the state too: a Ctrl-C that cancels the turn drops this result (_cancel_turn)
+                        result["refused"] = state["refused"] = ev["error_type"]
+                elif t == "cancelled":
+                    result["cancelled"] = True
+                elif t == "end":
+                    break
+                # Everything else (thinking step markers, continuation, ...) is
+                # progress bookkeeping without display value in this mode.
     finally:
-        if queue is not None:
-            # Drain deterministically: the final PHASE_END may be queued but
-            # not yet consumed when run_events finishes (same race the
-            # one-shot path guards against).
-            try:
-                while not queue.empty():
-                    renderer.handle_status(queue.get_nowait())
-            except Exception:
-                logger.debug("Error draining status queue", exc_info=True)
-            if consumer is not None:
-                consumer.cancel()
-                await asyncio.gather(consumer, return_exceptions=True)
-            try:
-                status_bus.unsubscribe(queue)
-            except Exception:
-                logger.debug("Failed to unsubscribe status queue", exc_info=True)
         renderer.close()
 
     # How full the window is after this turn: the LAST call's prompt (the whole
@@ -319,7 +292,7 @@ def _cancel_turn(loop: asyncio.AbstractEventLoop, ctx: _ChatContext,
         # pending: its unwinding drains the status queue, unsubscribes and
         # closes the renderer -- inside whatever run_until_complete comes
         # next, drawing into the region the next prompt owns by then.
-        interruptible._drain(loop, turn, "the turn")
+        drain(loop, turn, "the turn")
     except Exception:
         logger.debug("Turn unwind failed", exc_info=True)
     renderer.close()
@@ -361,7 +334,7 @@ def _run_waiter(loop: asyncio.AbstractEventLoop, coro: Any, *, again: Any = None
             except KeyboardInterrupt:
                 logger.debug("another Ctrl-C while the cancel was being delivered")
         if not waiter.done():
-            interruptible._drain(loop, waiter, "the cancel wait")
+            drain(loop, waiter, "the cancel wait")
         elif not waiter.cancelled():
             waiter.exception()  # retrieved: it is the one being raised
         raise

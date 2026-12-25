@@ -1005,6 +1005,29 @@ def test_child_records_a_run_that_raised(tmp_path, data_dir, monkeypatch):
     assert result["exception"] == "RuntimeError: provider down", result
 
 
+def test_child_exits_1_for_a_run_that_ended_in_an_error(tmp_path, data_dir, monkeypatch):
+    from agent_system import agent_run
+    from plugins.agent_eval import child
+
+    async def failed(*args, **kwargs):
+        return {"calls": [], "errors": ["the model is gone"]}
+    monkeypatch.setattr(agent_run, "run_agent_request", failed)
+    env = runner.child_env(runner.load_suite(Path(runner.__file__).parent / "evals" / "hello" / "suite.yaml"), data_dir)
+    for key in set(os.environ) - set(env):
+        monkeypatch.delenv(key)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    result_path = tmp_path / "result.json"
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"agent": "file_ops_test_agent", "overlays": [], "input": "hi",
+                               "request_id": "ev-test-3", "session_user": runner.SESSION_USER,
+                               "result_path": str(result_path)}), encoding="utf-8")
+    with pytest.raises(SystemExit) as ended:
+        child.main(str(job))
+    assert ended.value.code == 1
+    assert json.loads(result_path.read_text(encoding="utf-8"))["errors"] == ["the model is gone"]
+
+
 def test_a_tasks_tool_bindings_hold_the_run_of_its_agent(tmp_path, data_dir, monkeypatch):
     """A task's tool_bindings go from the suite into the job and from the job into the run: the agent's LLM call
     runs inside them, as a sub-agent's does inside its caller's (a workdir that pins them refuses a run without)."""

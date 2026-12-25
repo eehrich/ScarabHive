@@ -218,9 +218,10 @@ class TestTheCliWiring:
         import sys
 
         import agent_system.agent_run as runner
+        from agent_system.cli_utils import agent_runner
 
         entered: list[bool] = []
-        monkeypatch.setattr(runner, "enter_project", lambda: entered.append(True))
+        monkeypatch.setattr(agent_runner, "enter_project", lambda: entered.append(True))
         # No request: argparse stops right after the entry, which is all this
         # needs to see.
         monkeypatch.setattr(sys, "argv", ["agent-run"])

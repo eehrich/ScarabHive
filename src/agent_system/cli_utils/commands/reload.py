@@ -1,10 +1,5 @@
-"""`agent-cli reload`: tell the running server to re-read its config.
-
-Nothing of the system starts here -- the command is one ``POST
-/admin/reload-config`` to the server (admin key required) and the report of
-what it refreshed. Its own module because it shares nothing with the other
-commands but the event loop it posts on.
-"""
+"""`agent-cli reload`: tell the running server to re-read its config -- one ``POST /admin/reload-config`` (admin key
+required) and the report of what it refreshed. Nothing of the system starts here."""
 from __future__ import annotations
 
 import json
@@ -45,7 +40,7 @@ def run_reload_command(args: Any, config: Any) -> None:
                           "hint": "is the server running? set --url / AGENT_SERVER_URL"}, indent=2))
         sys.exit(1)
     except Exception as e:
-        print(json.dumps({"error": str(e), "url": url}, indent=2))
+        print(json.dumps({"error": str(e) or type(e).__name__, "url": url}, indent=2))
         sys.exit(1)
 
     if resp.status_code in (401, 403):
@@ -58,10 +53,16 @@ def run_reload_command(args: Any, config: Any) -> None:
                           "body": resp.text[:500]}, indent=2))
         sys.exit(1)
 
-    data = resp.json()
-    report = data.get("report", {})
-    # A server that failed to refresh makes the reload a failure (exit 1)
-    # -- in both formats, so a script sees it.
+    try:
+        data = resp.json()
+        report = data["report"]
+        if not isinstance(report, dict):
+            raise TypeError("the report is no object")
+    except (ValueError, KeyError, TypeError):
+        print(json.dumps({"error": "the answer is no reload report -- not a ScarabHive server?", "url": url,
+                          "body": resp.text[:500]}, indent=2))
+        sys.exit(1)
+    # One server that failed to refresh makes the reload a failure, in both formats.
     failed = bool(report.get("errors"))
     if args.out_format == "json":
         print(json.dumps(data, indent=2, ensure_ascii=False))
@@ -77,7 +78,7 @@ def run_reload_command(args: Any, config: Any) -> None:
         changes = item.get("changes", {})
         print(f"  [ok] {item.get('server')}: {', '.join(sorted(changes.keys()))}")
         for field, ch in changes.items():
-            print(f"       {field}: {ch.get('old')!r} -> {ch.get('new')!r}")
+            print(f"       {field}: " + (f"{ch['old']!r} -> {ch['new']!r}" if "new" in ch else "changed"))
     unsupported = report.get("unsupported", [])
     if unsupported:
         print(f"  ({len(unsupported)} server(s) without hot-reload support — a new/changed "

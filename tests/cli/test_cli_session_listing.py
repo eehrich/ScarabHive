@@ -23,6 +23,7 @@ from agent_system.cli_utils.session_listing import (
     print_sessions,
 )
 from agent_system.services.session_manager import SessionManager
+from agent_system.utils.text import display_width
 
 USER = "cli_user"
 
@@ -141,8 +142,9 @@ class TestTheListing:
             async def list_root_sessions(self, user_id):
                 raise RuntimeError("index gone")
 
-        asyncio.run(print_sessions(Exploding(), USER))
-        assert "Could not list sessions: index gone" in capsys.readouterr().out
+        assert asyncio.run(print_sessions(Exploding(), USER)) is None
+        said = capsys.readouterr()
+        assert "Could not list sessions: index gone" in said.err and said.out == ""
 
     def test_no_session_manager_is_not_a_crash(self, capsys):
         asyncio.run(print_sessions(None, USER))
@@ -193,6 +195,28 @@ class TestTheLine:
     def test_an_unreadable_timestamp_does_not_take_the_line_down(self, stamp):
         line = format_session_line({"session_id": "x", "updated_at": stamp})
         assert "x" in line and "\n" not in line
+
+    def test_a_stamp_without_a_zone_is_utc(self):
+        now = datetime.now(timezone.utc)
+        line = format_session_line({"session_id": "x", "updated_at": now.replace(tzinfo=None).isoformat()})
+
+        assert now.astimezone().strftime("%Y-%m-%d %H:%M") in line
+
+    @pytest.mark.parametrize("field", ["title", "agent_name"])
+    def test_wide_characters_count_twice(self, field):
+        record = {"session_id": "a1b2c3d4e5", "agent_name": "a", "title": "t" * 80, "message_count": 1}
+        line = format_session_line({**record, field: "日本語" * 20})
+
+        assert display_width(line) <= 100, line
+        assert "日本語" in line
+
+    @pytest.mark.parametrize("field", ["session_id", "title", "agent_name"])
+    def test_stored_text_cannot_drive_the_terminal(self, field):
+        """A title comes from whoever wrote the session: a window title, a line that is erased or reversed."""
+        line = format_session_line({"session_id": "x", field: "\x1b]0;owned\x07ab\x1b[2K\u202ec"})
+
+        assert "ab[2Kc" in line
+        assert not set("\x1b\x07\u202e") & set(line)
 
     def test_a_listing_survives_a_record_with_an_impossible_timestamp(self,
                                                                       capsys):
@@ -327,6 +351,7 @@ class TestAgentRunWiring:
         async def fake_print(manager, user_id, **kwargs):
             calls.update(kwargs)
             calls["user_id"] = user_id
+            return []   # None is a store that could not be read
 
         monkeypatch.setattr(no_config_load, "print_sessions", fake_print)
         return calls

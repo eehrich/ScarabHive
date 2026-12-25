@@ -34,6 +34,8 @@ def _check_password_bytes(password: str) -> str:
 
 
 Password = Annotated[str, Field(min_length=8), AfterValidator(_check_password_bytes)]
+#: Checked where a name is given, not in UserBase: an account whose name is longer must stay readable.
+FullName = Annotated[str, Field(max_length=200)]
 
 
 class UserRole(str, Enum):
@@ -54,6 +56,7 @@ class UserBase(BaseModel):
 
 class UserCreate(UserBase):
     """Schema for user creation with password."""
+    full_name: Optional[FullName] = None
     password: Password
 
 
@@ -68,14 +71,14 @@ class UserRegister(BaseModel):
 
     username: str = Field(..., min_length=3, max_length=50, pattern=USERNAME_PATTERN)
     email: EmailStr
-    full_name: Optional[str] = None
+    full_name: Optional[FullName] = None
     password: Password
 
 
 class UserUpdate(BaseModel):
     """Schema for user updates (all fields optional)."""
     email: Optional[EmailStr] = None
-    full_name: Optional[str] = None
+    full_name: Optional[FullName] = None
     is_active: Optional[bool] = None
     role: Optional[UserRole] = None
     password: Optional[Password] = None
@@ -91,7 +94,7 @@ class UserSelfUpdate(BaseModel):
     model_config = {"extra": "forbid"}
 
     email: Optional[EmailStr] = None
-    full_name: Optional[str] = None
+    full_name: Optional[FullName] = None
     password: Optional[Password] = None
     current_password: Optional[str] = None
 

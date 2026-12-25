@@ -5,7 +5,7 @@ listing, a resume, a save, a rewind. ``run_until_complete`` leaves a task
 PENDING when a KeyboardInterrupt lands in it, and a task left pending there
 runs on inside the next ``run_until_complete`` -- after the person was told
 it had stopped. So such work is run as a task and, on Ctrl-C, cancelled and
-waited out (_run_interruptible, _drain), or, where stopping halfway would be
+waited out (_run_interruptible, drain), or, where stopping halfway would be
 a lie about the disk, waited for (_run_to_the_end).
 
 Its own module because the commands, the save and the turn's cancel path all
@@ -14,11 +14,10 @@ lean on it, and none of them is where it belongs more than the others.
 from __future__ import annotations
 
 import asyncio
-import logging
 import sys
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from ..event_loop import drain
 
 
 def _through_before_the_interrupt(task: "asyncio.Task") -> bool:
@@ -30,32 +29,6 @@ def _through_before_the_interrupt(task: "asyncio.Task") -> bool:
     result that already changed the world.
     """
     return task.done() and not task.cancelled() and task.exception() is None
-
-
-def _drain(loop: asyncio.AbstractEventLoop, task: "asyncio.Task", what: str) -> None:
-    """Cancel *task* and wait it out -- it must not finish LATER.
-
-    Three attempts, because every further Ctrl-C interrupts the wait: a task
-    left pending on the shared loop runs on inside the next
-    ``run_until_complete``. That is the bug this whole path exists for -- a
-    compaction rewriting the message list of the turn after it, a save
-    writing while a woken process has taken the session up.
-    """
-    task.cancel()
-    for _ in range(3):
-        if task.done():
-            break
-        try:
-            loop.run_until_complete(asyncio.gather(task, return_exceptions=True))
-        except KeyboardInterrupt:
-            logger.debug("another Ctrl-C while %s unwound", what)
-    else:
-        logger.warning("%s did not unwind and is still pending", what)
-        return
-    if not task.cancelled() and task.exception() is not None:
-        # Read once: an exception nobody retrieves is reported by asyncio at
-        # garbage collection, long after the command it belonged to.
-        logger.debug("%s ended with %r", what, task.exception())
 
 
 def _run_interruptible(loop: asyncio.AbstractEventLoop, coro: Any,
@@ -79,7 +52,7 @@ def _run_interruptible(loop: asyncio.AbstractEventLoop, coro: Any,
             # the session the chat was now writing to -- and keep the one on
             # the session it had left.
             return True, task.result()
-        _drain(loop, task, what)
+        drain(loop, task, what)
         print(f"\n({what} cancelled)", file=sys.stderr)
         return False, None
 

@@ -92,6 +92,10 @@ def cli_env(tmp_path, monkeypatch):
         return ToolServerRegistry(), service
 
     monkeypatch.setattr(InitializationService, "initialize_for_cli", fake_init)
+    # What the store commands read, which start no system: the same store, and a runtime that offers every agent.
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path / "sessions"))
+    monkeypatch.setattr("agent_system.runtime.Runtime", lambda config: SimpleNamespace(
+        describe=lambda name: SimpleNamespace(visibility="ui")))
     stand_in_for_agent(monkeypatch, _DummyAgent)
 
     saved = {}
@@ -711,6 +715,7 @@ class TestListingLeavesPipelineRunsOut:
 
         runtime = _Runtime()
         monkeypatch.setattr(InitializationService, "runtime", property(lambda self: runtime))
+        monkeypatch.setattr("agent_system.runtime.Runtime", lambda config: runtime)   # the listing's own
         loop = asyncio.new_event_loop()
         try:
             for i in range(3):

@@ -1,9 +1,7 @@
 """`agent-cli mcp`: inspect the external MCP servers -- list, status, test, tools.
 
-Read-only, and nothing that holds state: a connection opened here dies with
-this process. The command starts ``ToolServerIntegration``, runs one action
-through the services the API serves as well (``ToolServerService``,
-``ToolService.list_tools``) and shuts the integration down again.
+Read-only. The command starts ``ToolServerIntegration``, runs one action through the services the API uses as well
+(``ToolServerService``, ``ToolService.list_tools``) and shuts the integration down again.
 """
 from __future__ import annotations
 
@@ -14,11 +12,13 @@ from typing import Any
 
 from ...services import ToolServerService, ToolService
 from ...tools.integration import ToolServerIntegration
-from ..common import colorize, supports_color
+from ..common import colorize
 from ..event_loop import run_async
 from .table import print_table
 
 logger = logging.getLogger(__name__)
+
+_STATUS_COLOURS = {"connected": "32", "disconnected": "31"}
 
 
 async def _mcp_list_servers(tool_server_service: ToolServerService, args: Any) -> bool:
@@ -29,7 +29,6 @@ async def _mcp_list_servers(tool_server_service: ToolServerService, args: Any) -
         if args.out_format == "json":
             print(json.dumps(servers, indent=2, ensure_ascii=False))
         else:
-            # Table format
             if not servers:
                 print("No external MCP servers configured.")
                 return True
@@ -37,19 +36,10 @@ async def _mcp_list_servers(tool_server_service: ToolServerService, args: Any) -
             rows = []
             for server in servers:
                 status = server.get("status", "unknown")
-
-                if supports_color():
-                    if status == "connected":
-                        status = colorize("Connected", "32")  # green
-                    elif status == "disconnected":
-                        status = colorize("Disconnected", "31")  # red
-                    else:
-                        status = colorize("Disabled", "90")  # gray
-
                 rows.append((
                     server["name"],
                     server.get("address", ""),
-                    status,
+                    colorize(status, _STATUS_COLOURS.get(status, "90")),
                     server.get("description", "")
                 ))
 
@@ -62,20 +52,16 @@ async def _mcp_list_servers(tool_server_service: ToolServerService, args: Any) -
     return True
 
 
-# The _mcp_* helpers answer whether the action succeeded; the caller turns a
-# failure into exit code 1. They printed their error and exited 0, so a
-# script could not tell `mcp test` of a dead server from a live one.
+# The _mcp_* helpers print their error and answer whether the action succeeded; a failure becomes exit code 1.
 async def _mcp_status_servers(tool_server_service: ToolServerService, server_name: str | None, args: Any) -> bool:
     """Show status of external MCP servers using ToolServerService."""
     try:
         if server_name:
             status_info = await tool_server_service.get_server_status(server_name)
             if status_info is None:
-                # The service answers None for an unknown name; this printed `null`
                 status_info = {"error": f"Server '{server_name}' not found in configuration"}
             print(json.dumps(status_info, indent=2, ensure_ascii=False))
             return "error" not in status_info
-        # Status for all servers - just list them
         return await _mcp_list_servers(tool_server_service, args)
     except Exception as e:
         logger.exception("Failed to get server status: server=%s, error=%s", server_name, e)
@@ -83,7 +69,7 @@ async def _mcp_status_servers(tool_server_service: ToolServerService, server_nam
         return False
 
 
-async def _mcp_test_server(tool_server_service: ToolServerService, server_name: str, args: Any) -> bool:
+async def _mcp_test_server(tool_server_service: ToolServerService, server_name: str) -> bool:
     """Test connectivity and basic functionality of an external MCP server using ToolServerService."""
     try:
         result = await tool_server_service.test_server(server_name)
@@ -100,14 +86,11 @@ async def _list_server_tools_via_service(tool_service: ToolService, server_name:
     try:
         result = await tool_service.list_tools(server_name, include_filtering=True)
 
-        # An error has no tools to tabulate; the table used to report it as
-        # "No tools available".
+        # An error is printed as it is: a table of it would read "No tools available".
         if args.out_format == "table" and "error" not in result:
             print(f"\nServer: {server_name}")
             print("=" * (len(server_name) + 8))
 
-            # ToolService names the key available_tools. Reading "tools" made
-            # every server look empty in the table.
             available_tools = result.get("available_tools", [])
             if not available_tools:
                 print("No tools available")
@@ -126,7 +109,6 @@ async def _list_server_tools_via_service(tool_service: ToolService, server_name:
                 for tool in effective:
                     print(f"  {tool}")
         else:
-            # JSON format output
             print(json.dumps(result, indent=2, ensure_ascii=False))
         return "error" not in result
 
@@ -152,12 +134,11 @@ async def _run_mcp_action(args: Any, config: Any) -> bool:
         if args.action == "status":
             return await _mcp_status_servers(tool_server_service, args.server, args)
         if args.action == "test":
-            return await _mcp_test_server(tool_server_service, args.server, args)
+            return await _mcp_test_server(tool_server_service, args.server)
         return await _list_server_tools_via_service(
             ToolService(tool_integration, config), args.server, args)
     finally:
-        # Close the aiohttp sessions and stdio children the
-        # initialization opened, however the action ended.
+        # Closes the HTTP sessions and stdio children the start opened.
         try:
             await tool_integration.shutdown()
         except Exception as e:

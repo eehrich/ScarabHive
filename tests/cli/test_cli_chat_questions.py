@@ -43,7 +43,17 @@ def _options(*labels):
     (PICKS, "1, 2", (["pg", "lite"], "")),
     (PICKS, "1 2", (["pg", "lite"], "")),
     (PICKS, "2: small is enough", (["lite"], "small is enough")),
-    # words that may answer alone are the person's answer: "2 days" is not the second choice with a remark
+    # words that may answer alone are the person's answer: "2 days" is not the second choice with a remark --
+    # nor is a time or a range
+    (PICKS, "1:30", ([], "1:30")),
+    (PICKS, "2:15 pm", ([], "2:15 pm")),
+    (PICKS, "1 - 2 hours", ([], "1 - 2 hours")),
+    (PICKS, "2:too small", (["lite"], "too small")),
+    (PICKS, "2 - but later", (["lite"], "but later")),
+    (PICKS, "2 : 4 of them", (["lite"], "4 of them")),
+    (PICKS, "2:", (["lite"], "")),
+    (_options("1 day", "3 days", "a week"), "b:2 of them", (["3 days"], "2 of them")),   # a letter tells no time
+    (APPROVAL, "3:30 is too late", (["deny"], "30 is too late")),   # words alone answer nothing here
     (PICKS, "2 small is enough", ([], "2 small is enough")),
     (_options("1 day", "3 days", "a week"), "2 days", ([], "2 days")),
     (PICKS, "neither, use files", ([], "neither, use files")),
@@ -423,7 +433,9 @@ async def test_a_line_answers_the_question_shown_when_its_typing_began():
                        was_new_session=False, llm_profile="p", llm_override=None, llm_profile_info=None,
                        show_status=True)
     task = asyncio.create_task(_poll_typed_input(_Keys(), renderer, ctx, {"request_id": "q", "questions": questions}))
-    await asyncio.sleep(0.6)
+    async with asyncio.timeout(30):
+        while questions.at < len(ticks):
+            await asyncio.sleep(0.01)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
 

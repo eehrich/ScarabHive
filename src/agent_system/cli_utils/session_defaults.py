@@ -1,15 +1,7 @@
-"""Which agent and which LLM a continued session runs on.
+"""Which agent and which LLM a continued session runs on: what was typed, else what its record names, else the default.
 
-Both CLI entry points ask the same question -- ``agent-cli`` at the prompt and
-``agent-run`` for a one-shot task -- and they used to answer it differently:
-whatever the config named that day. A session record carries the agent and the
-profile it was started with, so continuing one is a matter of reading them
-back and deciding what outranks what.
-
-The decision is here, in one place, for a reason: the two entry points also
-WRITE that record, and when the reader and the writer disagree the record
-degrades a little on every run. agent-run used to overwrite a session's own
-settings with its defaults, which is exactly what this module exists to stop.
+One place for both CLI entry points and the chat, because they also write that record: where they decided differently,
+each would overwrite what the other had stored.
 """
 from __future__ import annotations
 
@@ -26,10 +18,8 @@ async def load_session_settings(session_manager: Any, session_user: str,
                                 ) -> tuple[Optional[str], Optional[str]]:
     """The agent and LLM profile stored in a session record, or (None, None).
 
-    A session that cannot be read is not an error here -- ``--session`` also
-    NAMES a new session, and reading a foreign one is refused on purpose. The
-    load further down reports a real problem with the message that belongs to
-    it.
+    A session that cannot be read is no error here: ``--session`` may name a new one, and opening it later says what
+    is wrong with the others.
     """
     if not session_id or session_manager is None:
         return None, None
@@ -40,9 +30,8 @@ async def load_session_settings(session_manager: Any, session_user: str,
         return None, None
     if not isinstance(data, dict):
         return None, None
-    # The profile somebody picked: llm_profile names the one that RAN, picked or not -- continuing on it
-    # froze the agent's own profile of that day, and a save then recorded it as a pick. A record from
-    # before llm_profile_override has nothing else, and keeps what it always meant here.
+    # The profile somebody picked. llm_profile names the one that ran, picked or not: continued on it, a session would
+    # keep the agent's own profile of that day. A record without llm_profile_override has nothing else.
     stored = data["llm_profile_override"] if "llm_profile_override" in data else data.get("llm_profile")
     return (data.get("agent_name") or None), (stored or None)
 
@@ -116,8 +105,7 @@ async def load_top_session_tiers(session_manager: Any, session_user: str, sessio
 def config_defines_agent(config: Any, name: str) -> bool:
     """Whether *name* is an agent of this config.
 
-    The RAW entry, the same gate the agent factory uses: the merged config
-    gives every tool server an agent_config.
+    Asks the raw entry, as the agent factory does: the merged config gives every tool server an agent_config.
     """
     plugins = getattr(config, "plugins", None)
     raw = plugins.servers.get(name) if plugins else None
@@ -128,16 +116,8 @@ def usable_session_defaults(stored_agent: Optional[str], stored_llm: Optional[st
                             config: Any) -> tuple[Optional[str], Optional[str]]:
     """Drop stored values the current configuration no longer knows.
 
-    A session record is a memory, not an instruction. Sessions outlive the
-    config that made them -- agents get renamed or removed, profiles get
-    retired (measured on this repo: 707 of 2914 cli_user sessions name an
-    agent that no longer exists) -- and the gates further down were written
-    for names a PERSON typed, so they abort. Turning "continue this
-    conversation" into a hard exit over a name the user never mentioned would
-    be a worse bug than the one this whole feature fixes.
-
-    An explicitly typed --agent/--llm is untouched by this: it still has to
-    exist, and still aborts loudly when it does not.
+    Sessions outlive the config that made them: a renamed agent or a retired profile must not end "continue this
+    conversation" over a name nobody typed. A typed --agent or --llm does have to exist.
     """
     agent = stored_agent
     if agent:
@@ -170,12 +150,7 @@ async def session_defaults(session_manager: Any, session_user: str,
 
 def choose_agent_name(override: Optional[str], stored: Optional[str],
                       default: str) -> str:
-    """Which agent runs: what was asked for, what the session used, the default.
-
-    The stored name only outranks the CONFIG DEFAULT, never an explicit
-    --agent. Without it, continuing a session with a bare --session handed the
-    conversation to whatever agent the config happens to name today.
-    """
+    """Which agent runs: what was asked for, what the session used, the default."""
     return override or stored or default
 
 
@@ -184,11 +159,8 @@ def choose_llm_profile(override: Optional[str], stored_llm: Optional[str],
                        agent_default: Optional[str]) -> Optional[str]:
     """Which LLM profile to force, or None to leave the agent on its own.
 
-    Three conditions before a stored profile is used, and each one has a
-    reason. An explicit --llm wins. The agent must be the one the profile was
-    stored for -- a profile picked for another agent has no business being
-    forced onto this one. And a profile that IS the agent's default is not an
-    override at all; returning it would build a second client for nothing.
+    An explicit --llm wins. A stored profile counts only for the agent it was picked for, and not when it is the
+    agent's own: that would build a second client for nothing.
     """
     if override:
         return override
@@ -203,9 +175,7 @@ def profile_for_record(used_profile: Optional[str],
                        agent_default: Optional[str]) -> Optional[str]:
     """What to write back as the session's LLM profile after a run.
 
-    The profile that actually RAN, never the raw flag. session_service
-    overwrites the record unconditionally, so reading the flag here wrote the
-    agent's default over the session's own choice on every bare resume -- the
-    choice then survived exactly one continuation.
+    The profile that ran, not the typed one: the save overwrites the record, and without a flag it would write the
+    agent's own over the session's choice.
     """
     return used_profile or agent_default

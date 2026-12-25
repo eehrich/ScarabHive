@@ -14,7 +14,7 @@ import pytest
 
 from agent_system.auth import agent_access, database
 from agent_system.auth.enforcement import has_role, meets_role, role_rank
-from agent_system.auth.models import USERNAME_RE, UserCreate, UserRole
+from agent_system.auth.models import USERNAME_RE, UserCreate, UserRegister, UserRole, UserSelfUpdate, UserUpdate
 from agent_system.config.models import AuthConfig
 from agent_system.paths import DATA_DIR_ENV
 
@@ -155,3 +155,26 @@ def test_the_account_name_pattern_is_what_creating_one_accepts(name, ok):
         created = False
     if name != "alice\n":
         assert created is ok
+
+
+# -- full names ------------------------------------------------------------------
+
+@pytest.mark.parametrize("model, more", [
+    (UserCreate, {"username": "eve", "email": "e@example.com", "password": "correct-horse"}),
+    (UserRegister, {"username": "eve", "email": "e@example.com", "password": "correct-horse"}),
+    (UserUpdate, {}), (UserSelfUpdate, {}),
+])
+def test_a_new_full_name_has_a_limit(model, more):
+    assert model(full_name="Eve " * 10, **more).full_name
+    with pytest.raises(ValueError, match="full_name"):
+        model(full_name="x" * 5000, **more)
+
+
+def test_an_account_with_a_longer_full_name_stays_readable(tmp_path):
+    users = database.UserDatabase(tmp_path / "users.db")
+    eve = users.create_user(_new("eve", "e@example.com"))
+    with closing(sqlite3.connect(users.db_path)) as conn:
+        conn.execute("UPDATE users SET full_name = ?", ("x" * 5000,))
+        conn.commit()
+
+    assert len(users.get_user_by_id(eve.id).full_name) == 5000

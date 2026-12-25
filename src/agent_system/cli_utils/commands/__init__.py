@@ -1,10 +1,5 @@
-"""agent-cli's commands, one module per command family; agent_cli dispatches.
+"""agent-cli's commands, one module per command family; agent_cli dispatches and imports a module when it is asked for.
 
-run.py (with one_shot.py) is `run` and `chat`; plugins.py, mcp.py, hooks.py
-and reload.py are the commands that inspect or post without an agent.
+run.py (with one_shot.py) is `run` and `chat`; runs.py, plugins.py, mcp.py, hooks.py, reload.py and sandbox.py need no
+agent; table.py is the table they print. `users` is cli_utils/users.py.
 """
-
-# Earlier `mcp`, `agent` and `plugins` modules here were dead copies with no
-# importer, written against APIs removed long before (server_config.servers,
-# config.mcp.enabled_servers, an Agent(config) signature that never existed).
-# The live commands moved here from agent_cli.py's one long _main().

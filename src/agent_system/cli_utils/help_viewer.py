@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable, Iterable
 
 from ..ui.amigaguide import BULLETS
 from ..ui.help import MANUAL, PLUGIN_INDEX, Library
-from .chat import display_width
+from ..utils.text import display_width
 
 logger = logging.getLogger(__name__)
 

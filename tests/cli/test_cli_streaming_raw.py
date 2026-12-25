@@ -256,10 +256,9 @@ def test_a_run_that_ends_in_errors_shows_them(stubbed_cli, monkeypatch, capsys, 
 
 
 def test_the_answer_and_an_error_show_as_they_arrive(stubbed_cli, monkeypatch, capsys):
-    """A Ctrl-C mostly lands out of the event loop (on Windows every time), and
-    then only the stop is printed after the run: the answer and an error have
-    to be out once their events have passed, as when the stream printed them
-    itself. An error shows once, not again after the run."""
+    """After a stopped run only the stop is printed: the answer and an error
+    have to be out once their events have passed. An error shows once, not
+    again after the run."""
     shown = []
 
     async def run_events(self, task, **kwargs):
@@ -273,13 +272,15 @@ def test_the_answer_and_an_error_show_as_they_arrive(stubbed_cli, monkeypatch, c
     monkeypatch.setattr(AgentStub, "run_events", run_events)
     monkeypatch.setattr("sys.argv", ["agent-cli", "--no-status", "run", "do it"])
 
-    cli.main()
+    with pytest.raises(SystemExit) as left:
+        cli.main()
 
+    assert left.value.code == 130
     assert "the model said no" in shown[0], "the error waited for the end of the run"
     assert "the answer" in shown[1], "the answer waited for the end of the run"
-    after = capsys.readouterr().out
-    assert "Cancelled by user" in after
-    assert "the model said no" not in after, "the error was shown twice"
+    after = capsys.readouterr()
+    assert "Cancelled by user" in after.err
+    assert "the model said no" not in after.out + after.err, "the error was shown twice"
 
 
 def test_a_name_that_is_no_agent_lists_the_agents_and_exits_1(stubbed_cli, monkeypatch, capsys):

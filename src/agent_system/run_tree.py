@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from agent_system.run_events import ACTIVE, FINAL
+from agent_system.utils.text import fit_to_width, pad_to_width, printable
 from agent_system.utils.timeutil import parse_iso_utc
 
 #: The ended runs listed, the newest -- and only those that ended within this many seconds: "just".
@@ -85,6 +86,10 @@ def since(iso: Optional[str], now: Optional[datetime] = None) -> str:
 def says(run: dict[str, Any], lang: str = "en") -> str:
     """What a run says of itself in a line: the step it is on, what it asks, why it failed -- and nothing where its
     mark says it all (done, stopped)."""
+    return printable(_said(run, lang))
+
+
+def _said(run: dict[str, Any], lang: str) -> str:
     state = run["state"]
     if state in ACTIVE:
         step = (run.get("step_labels") or {}).get(lang) or run.get("step_label") or (
@@ -118,16 +123,16 @@ def render(runs: list[dict[str, Any]], *, now: Optional[datetime] = None, width:
     def row(run: dict[str, Any], depth: int = 0) -> None:
         indent = "  " * (depth + 1)
         time = since(run.get("ended") if run["state"] in FINAL else run.get("started"), now)
-        head = f"{indent}{_mark(run, marks)} {run.get('agent') or 'agent'}"
-        if run.get("title"):
-            head += f"{dot}{run['title']}"
+        head = f"{indent}{_mark(run, marks)} {printable(run.get('agent') or 'agent')}"
+        title = printable(run.get("title") or "")
+        if title:
+            head += f"{dot}{title}"
         room = max(10, width - len(time) - 2)
-        head = head if len(head) <= room else head[: room - len(cut)] + cut
-        lines.append(f"{head:<{room}}  {time}".rstrip())
+        head = pad_to_width(fit_to_width(head, room, ellipsis=cut), room)
+        lines.append(f"{head}  {time}".rstrip())
         said = says(run, lang)
         if said:
-            said = f"{indent}    {said}"
-            lines.append(said if len(said) <= width else said[: width - len(cut)] + cut)
+            lines.append(fit_to_width(f"{indent}    {said}", width, ellipsis=cut))
 
     def group(title: str, rows: list[tuple[dict[str, Any], int]]) -> None:
         if rows:

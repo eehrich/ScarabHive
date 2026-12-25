@@ -49,12 +49,12 @@ from agent_system.cli_utils.chat import (
     _show_last,
     _restore_logging,
     _silence_stdout_logging,
-    display_width,
     run_chat_turn,
     suggest_command,
 )
 from agent_system.chat_commands import parse_chat_command
 from agent_system.tools.status import StatusEvent, StatusPhase, status_bus
+from agent_system.utils.text import display_width
 
 
 def _bus_queue_count() -> int:
@@ -4514,7 +4514,7 @@ class TestWorkThatGotThroughAsTheInterruptLanded:
     def test_an_abandoned_task_is_never_left_pending(self):
         """Every further Ctrl-C interrupts the wait, and a cancelled task left
         pending on the shared loop runs on inside the NEXT command."""
-        import agent_system.cli_utils.chat as chat
+        from agent_system.cli_utils.event_loop import drain
 
         loop = asyncio.new_event_loop()
 
@@ -4529,7 +4529,7 @@ class TestWorkThatGotThroughAsTheInterruptLanded:
         try:
             task = loop.create_task(unwinds_through_a_ctrl_c())
             loop.run_until_complete(asyncio.sleep(0))  # let it reach the sleep
-            chat._drain(loop, task, "the save")
+            drain(loop, task, "the save")
 
             assert task.done(), "it is still pending on the loop"
         finally:

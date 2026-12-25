@@ -229,8 +229,8 @@ def rotating_file_handler(path: "str | Path", formatter: logging.Formatter, *, m
     return handler
 
 
-def _console_handler() -> logging.StreamHandler:
-    handler = logging.StreamHandler(sys.stdout)
+def _console_handler(stream: Any) -> logging.StreamHandler:
+    handler = logging.StreamHandler(stream)
     # On a terminal; whether it colours there: console_colours
     handler.setFormatter(ColorizedFormatter("%(asctime)s %(levelname)s %(name)s %(message)s") if stdout_is_terminal()
                          else SafeUnicodeFormatter("%(asctime)s %(levelname)s %(message)s"))
@@ -266,12 +266,15 @@ def setup_logging(
     file_path: str,
     rotation_enabled: bool = True,
     max_bytes: int = 10485760,  # 10 MB
-    backup_count: int = 5
+    backup_count: int = 5,
+    console: Any = None,
+    console_level: Optional[int] = None,
 ) -> Optional[str]:
     """Give the root logger a file handler and a console handler of ``level``, in place of whatever it had.
 
-    The file rotates at ``max_bytes`` (``rotating_file_handler``); without rotation it starts afresh. The CLI sets the
-    console's level afterwards. Returns the file's path; None when logging is not ``enabled``.
+    The file rotates at ``max_bytes`` (``rotating_file_handler``); without rotation it starts afresh. The console
+    is stdout unless ``console`` names a stream, and shows ``console_level`` where that is given. Returns the file's
+    path; None when logging is not ``enabled``.
     """
     # On the server's own loggers: started as `uvicorn ... --factory`, uvicorn writes the access log (and a refused
     # WebSocket's path) through handlers of its own, which the root's never see -- also with logging switched off.
@@ -299,12 +302,12 @@ def setup_logging(
         file_handler = logging.FileHandler(file_path, mode="w", encoding="utf-8")
         file_handler.setFormatter(file_formatter)
         _mask_keys(file_handler)
-    console_handler = _console_handler()
+    console_handler = _console_handler(console or sys.stdout)
 
     _drop_handlers(root)  # not before there are new ones: a log that cannot be opened leaves the old handlers
     root.setLevel(logging.DEBUG)  # everything reaches the handlers, which filter by their levels
-    for handler in (file_handler, console_handler):
-        handler.setLevel(lvl)
+    for handler, its_level in ((file_handler, lvl), (console_handler, lvl if console_level is None else console_level)):
+        handler.setLevel(its_level)
         handler.filters.insert(0, LibraryDebugFilter())  # first: what it drops need not be searched for keys
         root.addHandler(handler)
 
@@ -462,8 +465,8 @@ def unblock_console() -> None:
     _unblocked = True
 
 
-def setup_role_logging(logging_config: Any, role: str) -> Optional[str]:
-    """setup_logging for one process role ("api", "cli") from the logging config.
+def setup_role_logging(logging_config: Any, role: str, **console: Any) -> Optional[str]:
+    """setup_logging for one process role ("api", "cli") from the logging config, with its ``console`` arguments.
 
     The file is the role's ``file_<role>`` setting, else the shared ``file`` with the role in its name (logs/agent.log:
     logs/agent-cli.log), so that the API and a CLI beside it do not write into one.
@@ -475,7 +478,8 @@ def setup_role_logging(logging_config: Any, role: str) -> Optional[str]:
     written = setup_logging(logging_config.enabled, logging_config.level, path,
                             rotation_enabled=logging_config.rotation_enabled,
                             max_bytes=logging_config.max_bytes,
-                            backup_count=logging_config.backup_count)
+                            backup_count=logging_config.backup_count,
+                            **console)
     days = int(getattr(logging_config, "retention_days", 0) or 0)
     if written and days > 0:
         from .log_retention import keep_logs_within

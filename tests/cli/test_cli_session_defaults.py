@@ -10,13 +10,18 @@ from __future__ import annotations
 import pytest
 from types import SimpleNamespace
 
-from agent_system.cli_utils.commands.run import stored_session_settings
+from agent_system.cli_utils.event_loop import run_async
 from agent_system.cli_utils.session_defaults import (
     choose_agent_name,
     choose_llm_profile,
+    load_session_settings,
     usable_session_defaults,
 )
 from agent_system.services.session_manager import SessionManager
+
+
+def _stored(manager, user, session_id):
+    return run_async(load_session_settings(manager, user, session_id))
 
 
 class TestChooseAgentName:
@@ -115,7 +120,7 @@ class TestStoredSessionSettings:
         # the writing manager caches the record it just created, and reading
         # it back out of that cache would prove nothing about what was stored.
         reader = SessionManager(storage_path=str(manager.storage_path))
-        assert stored_session_settings(reader, "u", "s1") == (
+        assert _stored(reader, "u", "s1") == (
             "draft_writer", "llm_creative")
 
     def _with(self, manager, **fields):
@@ -135,19 +140,19 @@ class TestStoredSessionSettings:
         """llm_profile names what RAN: continuing on it froze the agent's profile of that day, and the
         save after it recorded that as a pick the browser then held on to."""
         reader = self._with(manager, llm_profile_override=None)
-        assert stored_session_settings(reader, "u", "s3") == ("coder", None)
+        assert _stored(reader, "u", "s3") == ("coder", None)
 
     def test_a_picked_profile_comes_back(self, manager):
         reader = self._with(manager, llm_profile_override="picked")
-        assert stored_session_settings(reader, "u", "s3") == ("coder", "picked")
+        assert _stored(reader, "u", "s3") == ("coder", "picked")
 
     def test_an_unknown_session_is_not_an_error(self, manager):
         # --session also NAMES a new session; the load further down is what
         # reports a real problem.
-        assert stored_session_settings(manager, "u", "never-existed") == (None, None)
+        assert _stored(manager, "u", "never-existed") == (None, None)
 
     def test_without_a_session_id_nothing_is_read(self, manager):
-        assert stored_session_settings(manager, "u", None) == (None, None)
+        assert _stored(manager, "u", None) == (None, None)
 
     def test_a_session_of_another_user_is_not_read(self, manager):
         import asyncio
@@ -158,4 +163,4 @@ class TestStoredSessionSettings:
         finally:
             loop.close()
 
-        assert stored_session_settings(manager, "someone-else", "s2") == (None, None)
+        assert _stored(manager, "someone-else", "s2") == (None, None)

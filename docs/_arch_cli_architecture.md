@@ -4,19 +4,26 @@ How `agent-cli` and `agent-run` are built. The commands themselves are in the
 [CLI Reference](cli_reference.md); this document covers what happens behind
 them and which pitfalls the code already knows.
 
-As of: 2026-09-14 (cleanup round: dead commands, config writers and
-duplicate implementations removed).
-
 ---
 
 ## 1. Entry Points
 
 | Command | Module | Purpose |
 |--------|-------|-------|
-| `agent-cli` | `src/agent_system/agent_cli.py:main` | Agent runs (`run`, `chat`) and inspection (`plugins`, `mcp`, `hooks`), users (`users`), `reload` of the server |
-| `agent-run` | `src/agent_system/agent_run.py:main` | lean one-shot run with the default agent; shares session logic and attachments with `agent-cli` |
+| `agent-cli` | `src/agent_system/agent_cli.py:main` | Agent runs (`run`, `chat`) and inspection (`runs`, `plugins`, `mcp`, `hooks`), users (`users`), `reload` of the server, the Windows sandbox (`sandbox`) |
+| `agent-run` | `src/agent_system/agent_run.py:main` | one request, one answer, for scripts; takes the steps of a run from the same place as `agent-cli` (`cli_utils/run_steps.py`) |
 
 Both are listed in `console_scripts.cfg`, which `pyproject.toml` reads.
+
+**One frame around both** (`cli_utils/agent_runner.py:run_as_local_operator`): it goes to the project
+directory, lets the agent role gate take the default user for the operator, and
+makes the console streams take any text -- a pipe or a file gets UTF-8, a
+terminal keeps its encoding and gets `?` for what it lacks. A Ctrl-C ends the
+process with 130 and one line on stderr, wherever it lands; a reader of stdout
+that leaves early (`| head`) ends it with 1 and no traceback. The event loop is
+closed in the frame, not at the interpreter's exit: no thread starts any more
+there, and a job that is cancelled could not save its session. The gate still
+takes the job for the operator's then.
 
 **Principle: the CLI does not write configuration.** A plugin or tool server
 is enabled by editing the YAML — `enabled` alone is not enough either, the
@@ -64,16 +71,21 @@ subcommands.
 ## 3. Subcommands and What They Start Up
 
 Each command lives in `cli_utils/commands/`: `run.py` (`run` and `chat`),
-`plugins.py`, `mcp.py`, `hooks.py`, `reload.py`; `users` is the Typer app in
-`cli_utils/users.py`.
+`runs.py`, `plugins.py`, `mcp.py`, `hooks.py`, `reload.py`, `sandbox.py`;
+`users` is the Typer app in `cli_utils/users.py`. A command's module is imported
+in its branch of the dispatch: the agent's own modules take seconds, which
+`--help` and `users` need not wait for.
 
 | Subcommand | Bootstrap | Note |
 |------------|-----------|---------|
 | `plugins` | only `discover_all_plugins` over `plugins.plugin_dirs` | `enabled` raw from `plugins.servers` — as `ToolServerIntegration` does when registering; the type follows the `type:` chain down to the plugin. A plugin counts as enabled if one of its instances is |
 | `mcp` | `ToolServerIntegration.initialize` → action → `shutdown` | read-only; a connection does not survive the process, hence no `connect`/`disconnect` |
 | `hooks` | `ToolServerIntegration.initialize` → read registry → `shutdown` (~2 s plus connection setup of external servers) | Hooks register themselves when the plugins are loaded; without that the registry was always empty. If `initialize` fails as a whole → exit 1; a single broken plugin is missing (error on stderr), as on the server. No statistics: they live in the memory of the executing process |
+| `runs` | nothing; reads the run events' store | every process writes its runs there; a run is ended by nobody here |
 | `users` | only the user database (`auth.database_path`) | no login needed, direct DB access |
 | `reload` | nothing; `POST /admin/reload-config` on the running server | admin key required |
+| `sandbox` | nothing | a parser of its own, dispatched before the main parser like `users` |
+| `run`, `chat` with `--list-sessions` or an archive option | the session store, for the listing also the declared agents | what keeps the system from starting must not hide the sessions |
 | `run`, `chat` | full: logging, `InitializationService.initialize_for_cli`, `initialize_tools`, `init_batch_system` | see 4 |
 
 `mcp` uses `ToolServerService` (`list_servers`, `get_server_status`, `test_server`)
@@ -83,27 +95,32 @@ and `ToolService.list_tools`; the API serves both services as well.
 
 ## 4. Flow of `run` and `chat`
 
-In this order, in `cli_utils/commands/run.py`: `run_agent_command` calls one
-function per step, each with what it reads and what it hands on.
+In this order, in `cli_utils/commands/run.py`. The steps `agent-run` takes the
+same way are functions in `cli_utils/run_steps.py`; the order is each entry
+point's own, because `agent-run` is one coroutine and `agent-cli` a sequence on
+a loop that stays open.
 
 1. **Logging** into a role-specific file (`logging.file_cli`, otherwise
    `<logfile>-cli.log`), so that CLI and API do not write to the same file.
-   Without `-v` the console shows only warnings.
-2. **Bootstrap** (registry, session service, MCP, batch system).
+   On the console it goes to stderr, without `-v` only warnings.
+   **Session-store commands** (`--list-sessions`, the archive options) run
+   here and end the process: nothing of the system is started for them.
+2. **Start of the system** (`start_system`: registry and session service; then
+   MCP and the batch system). A system that does not start ends the run with
+   exit 1: without its tools and sessions the agent would answer all the same.
+   Typed profiles that do not exist are refused before it, it is slow.
 3. **Session defaults**: if `--session` is resumed, the agent and
    LLM profile it was started with apply — `--agent`/`--llm` override them
    (`cli_utils/session_defaults.py`).
-   **Session-store commands** (`--list-sessions`, the archive commands) run
-   here and end the process: they need the store, not the runtime or an
-   agent, so a default agent that cannot be built no longer hides them.
-   From the next step on, everything runs inside `try/finally:
-   shut_down_runtime` (idempotent), so every `exit 1` closes stdio children
-   and HTTP sessions too.
+   From the start of the tool servers on, everything runs inside `try/finally:
+   shut_down_runtime`, so every `exit 1` and every Ctrl-C closes stdio children
+   and HTTP sessions too -- also when the batch system, which goes first, fails
+   or a Ctrl-C lands in it.
 4. **Entry agent**: from the registry or built from the *resolved*
    config (`get_tool_server_config`); the raw entry would carry Pydantic defaults
    instead of inherited values. One factory for all: `servers/agent/entry.py`
    (`entry_agent`) — the API, `/agent` in the chat and `create_and_register_agent`
-   (agent-run, audio in a further plugin root) build there. If the name is not an agent → the list
+   (agent-run, plugins' own commands) build there. If the name is not an agent → the list
    of agents, exit 1.
 5. `--max-steps` (copy of the `agent_config`, this process only).
 6. **LLM override** from `--llm`/`--llm-params` — before the attachments, so that
@@ -160,26 +177,36 @@ function per step, each with what it reads and what it hands on.
    the message the user is currently writing.
 9. **Open the session** via `SessionService.open_for_run`, like `/run` and
    agent-run: a saved one is restored, a new one starts with
-   the `template_vars` of the agent config; `--vars` on top.
+   the `template_vars` of the agent config; `--vars` on top. The LLM choice is
+   written into the record here, not only at the end: a run that is killed is
+   continued on the model it ran on.
 10. **Run**: `chat` hands over to `cli_utils/chat/repl.py:run_chat_loop`. The
     one-shot run is `cli_utils/commands/one_shot.py`: `--raw` and
     stream mode both collect via `collect_final_result`. In
     stream mode, `on_event` shows tool calls (`--show-tools`),
-    the thinking (gray), errors (`ERROR:`) and the answer as soon as they arrive —
-    a Ctrl+C usually lands outside the event loop, and after the run
-    only the abort line appears. The status lines come via
-    `status_bus`.
-11. Save the session (not on abort), release the hold in the `finally` and
-    shut down the batch system and MCP.
+    the thinking (gray), errors (`ERROR:`) and the answer as soon as they arrive.
+    The status lines come via `status_bus` (`common.status_lines`).
+    A Ctrl+C usually lands outside the run's frames, in the event loop:
+    `run_until_complete` leaves the run pending then, so `RunControl` cancels
+    its request and waits it out (`event_loop.drain`) — unwinding, it saves
+    what it has.
+11. Print the result, then save the session (a stopped run did so itself, a
+    refused one ran nothing): in this order, so that neither a Ctrl-C in the save
+    costs the answer nor a reader that left the save. A save that fails becomes
+    an error of the result. Then release the hold in the `finally` and shut down
+    the batch system and MCP. The exit code comes from the result, in one place
+    for both entry points (`run_steps.exit_for`).
 
-**One event loop for the whole process** (`run_async`, `get_cli_loop`).
-`asyncio.run` per step closed the loop afterwards — and with it the tasks of the
-external MCP connections from the bootstrap. The agent silently got zero
-external tools while `mcp test` worked (measured 2026-09-01). The chat
-borrows the same loop; `close_cli_loop` cleans it up at process end.
+**One event loop for the whole `agent-cli` process** (`run_async`, `get_cli_loop`).
+With `asyncio.run` per step the loop is closed after each — and with it the tasks of the
+external MCP connections from the start: their pool reports no connected
+server, and the agent silently gets no external tools. The chat
+borrows the same loop; `close_cli_loop` cleans it up at the end. `agent-run`
+needs none of it: it is one coroutine under `asyncio.run`.
 
-**stdout carries the result.** Meta lines ("Session saved", warnings)
-go to stderr. Status lines and streamed thinking are on stdout for `agent-cli`;
+**stdout carries the result.** Meta lines ("Session saved", warnings, log
+lines, the progress lines of `-v`, "Cancelled by user") go to stderr, so
+`--raw` prints JSON and nothing else. Status lines and streamed thinking are on stdout for `agent-cli`;
 `--no-status` keeps stdout clean. `agent-run` writes status to
 stderr.
 
@@ -189,39 +216,41 @@ stderr.
 
 | Module | Contents |
 |-------|--------|
-| `common.py` | color mode (`set_color_mode`, `supports_color`), Windows VT mode, status lines, `show_answer` (answer as Markdown with colors, raw into a pipe), `render_with_rich` |
+| `common.py` | color mode (`set_color_mode`, `supports_color`), Windows VT mode, status lines (`status_lines`), `local_time`, `show_answer` (answer as Markdown with colors, raw into a pipe), `render_with_rich` |
 | `chat/` | the REPL, a package (below) |
 | `cli_parser.py` | agent-cli's preliminary and main parser, `parse_llm_params_args` |
-| `commands/run.py` | `run` and `chat`: the steps of section 4 up to the run, the session hold, open and save |
+| `run_steps.py` | the steps of section 4 that `agent-cli` and `agent-run` share: start, model choice, attachments, hold, open and save of the session, the shutdown, the exit code |
+| `commands/run.py` | `run` and `chat`: the order of the steps, the session-store options |
 | `commands/one_shot.py` | the one-shot run: its stop (`RunControl`), the streamed display, the result printed after |
 | `commands/plugins.py` | `plugins list` / `info` / `search` |
 | `commands/mcp.py` | `mcp list` / `status` / `test` / `tools` |
 | `commands/reload.py` | `reload` |
+| `commands/runs.py` | `runs`: the runs of every process, drawn by `agent_system/run_tree.py` |
 | `commands/sandbox.py` | `sandbox setup` / `status` / `remove`: the optional Windows sandbox; dispatched before the main parser, `setup` and `status` load the configuration themselves |
-| `commands/table.py` | the table `plugins list` and `mcp list` print (tabulate, or a plain fallback) |
+| `commands/table.py` | the table of the listing commands |
 | `session_defaults.py` | agent/LLM of a resumed session |
 | `session_listing.py` | `--list-sessions` |
 | `attachments.py` | sort attachments by file kind |
-| `agent_runner.py` | what both entry points share: running as the local operator, agent creation for `agent-run`, the woken run's task, the busy-session and cancelled lines |
+| `agent_runner.py` | the frame both entry points run in (section 1), agent creation for `agent-run`, the woken run's task |
 | `users.py` | Typer app for `agent-cli users` |
-| `event_loop.py` | the one event loop of an `agent-cli`/`agent-run` process (coroutine steps with sync code between them) and its teardown `shut_down_loop` |
+| `event_loop.py` | the one event loop of an `agent-cli` process (coroutine steps with sync code between them), `drain` for a step a Ctrl-C left pending, the teardown `shut_down_loop` |
 | `help_viewer.py` | `/help <topic>` in the chat: draws the Help library's nodes in the terminal |
 | `questions.py` | a run's questions (ask_user, tool approval) at `agent-cli chat`: drawn, answered with the next typed line |
 | `session_archive_cli.py` | the session archive from the command line: listing, archiving, restoring (`SessionArchive`) |
 | `commands/hooks.py` | `hooks list` / `hooks inspect`, with the plugins loaded |
 
 `chat/` is cut by responsibility; `chat/__init__.py` re-exports
-`run_chat_loop`, `run_chat_turn`, `ChatRenderer` and `display_width`:
+`run_chat_loop`, `run_chat_turn` and `ChatRenderer`:
 
 | Module | Contents |
 |-------|--------|
 | `repl.py` | `run_chat_loop`: reads a line, resolves it, hands a built-in command to its handler through one table (`_COMMANDS`) or runs a turn; what Tab completion offers |
 | `turn.py` | `run_chat_turn`, `_execute_turn` on the REPL's loop, the two-stage Ctrl-C (`_cancel_turn`) |
-| `display.py` | `ChatRenderer` (the live region), `display_width`, muting console logging while the region is drawn |
+| `display.py` | `ChatRenderer` (the live region), muting console logging while the region is drawn |
 | `prompt_input.py` | the prompt: `"""` and a trailing `\` for several lines, `_PromptEditor` (prompt_toolkit, history, completion), piped stdin, `/edit` in `$EDITOR` |
 | `typeahead.py` | what is typed while a turn runs (`_KeyReader`, `_poll_typed_input`) |
 | `context.py` | `_ChatContext` and the open session: its messages and the history seed, hold/release/claim (session presence), the wake watch, a fresh session, `_save_now` |
-| `interruptible.py` | work on the REPL's loop that Ctrl-C cancels instead of the chat (`_run_interruptible`, `_drain`) |
+| `interruptible.py` | work on the REPL's loop that Ctrl-C cancels instead of the chat (`_run_interruptible`) |
 | `token_usage.py` | tokens and cost per call and per chat, the footer line, `/costs` |
 | `sessions.py` | `/new`, `/session`, `/sessions`, `/resume`, `/title`, `/vars`, `/attach` |
 | `agent_setup.py` | `/agent`, `/model`, `/think`, `/tools`, `/skills`, `/context`, running a skill |
@@ -234,29 +263,35 @@ The commands themselves are declared elsewhere: `agent_system/chat_commands.py`
 `agent_system/plugin_commands.py` (declared by plugins, always run via
 `dispatch_tool_call`).
 
+Text of somebody else -- a session's title, a run's request, a full name -- goes
+through `utils/text.printable` before it is printed: a terminal acts on control
+characters instead of showing them. Its width is counted in columns there too
+(`display_width`, `fit_to_width`): a CJK character takes two.
+
 ---
 
 ## 6. Output
 
 - `--color auto` (default) writes ANSI only where it is rendered;
   `always`/`ansi` force it, `never`/`text` switch it off, `html` for
-  embedded display. Windows consoles get encoding errors replaced,
-  pipes get UTF-8.
+  embedded display.
 - `--format table|json` exists per subcommand (`plugins`, `mcp` actions,
   `hooks`, `reload`).
 - Exit codes: 0 success, 1 error (including functional ones from `plugins`, `mcp`,
-  `hooks`, `reload`, `users`), 2 invalid invocation. Errors the agent
-  reports during a run (`error` events) do not change the code. The `_mcp_*` helpers and
-  `handle_hooks_command` report success as `bool` for this.
+  `hooks`, `reload`, `users`, and a run that ended with an error), 2 invalid
+  invocation, 130 stopped by its user. A session-store command, the `_mcp_*`
+  helpers and `handle_hooks_command` report success as `bool` for this.
 
 ---
 
 ## 7. Tests
 
 `tests/cli/` — run them in a targeted way, the group takes a good minute.
-Entry points: `test_cli_subcommands.py` (hooks, users, removed commands),
-`test_cli_mcp.py`, `test_cli_plugins_*.py`, `test_cli_event_loop.py`
-(one loop), `test_cli_session_resume_end_to_end.py`, `test_cli_chat.py`.
+Entry points: `test_cli_entry_frame.py` and `test_cli_ctrl_c_is_a_stop.py`
+(both real `main()`s), `test_cli_subcommands.py` (hooks, users, removed
+commands), `test_cli_users.py`, `test_cli_reload.py`, `test_cli_mcp.py`,
+`test_cli_plugins_*.py`, `test_cli_event_loop.py` (one loop),
+`test_cli_session_resume_end_to_end.py`, `test_cli_chat.py`.
 
 ---
 

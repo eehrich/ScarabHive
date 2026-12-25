@@ -96,10 +96,10 @@ def main(job_path: str) -> None:
     def entry() -> None:
         enter_project()
         agent_run.setup_basic_logging(verbose=False)
-        asyncio.run(agent_run.main_async(
+        agent_run.exit_for(asyncio.run(agent_run.main_async(
             request=job["input"], agent_name=job["agent"], show_status=False,
             session_id=job.get("session_id"), session_user=job["session_user"],
-            request_id=job["request_id"]))
+            request_id=job["request_id"])))
 
     # Put back afterwards: in the child it makes no difference, in-process (a test) it would outlive the run.
     agent_run.create_agent, agent_run.run_agent_request, agent_run.load_settings = (

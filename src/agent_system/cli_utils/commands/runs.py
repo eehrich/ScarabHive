@@ -1,11 +1,8 @@
-"""`agent-cli runs`: what the agents are doing now -- the runs at work as a tree, each with the step it is on, what
-waits for its person, what just ended. With ``--watch`` it stays and follows.
+"""`agent-cli runs`: what the agents are doing now, drawn by ``agent_system.run_tree`` from the run events every
+process writes into one store. With ``--watch`` it stays and follows.
 
-The terminal's reading of the list the web shell shows above its sessions, from the same run events
-(``agent_system.run_events``, ``agent_system.run_tree``): every process writes them into one store, so a turn in
-the browser shows here and a turn of this terminal there. Read-only: nothing is started, no agent is built, and
-no run is ended for a process this one does not see. Whoever sits at the machine sees every user's runs, as they
-can read any user's sessions (``--session-user``).
+Read-only: nothing is started, and no run is ended for a process this one does not see. Whoever sits at the machine
+sees every user's runs, as they can read any user's sessions (``--session-user``).
 """
 from __future__ import annotations
 
@@ -45,11 +42,11 @@ def run_runs_command(args: Any, config: Any) -> None:
     if not getattr(args, "watch", False):
         print(runs_text())
         return
-    # home and clear where the terminal does that; else (a file, a console that prints the codes) a line between
+    # Home and clear where the terminal does that; else (a file, a console that prints the codes) a line between.
     clear = "\x1b[H\x1b[2J" if ansi_capable_stdout() else "-" * 40 + "\n"
     try:
         while True:
-            # one write, so the screen does not flicker between the clearing and the list
+            # One write: the screen does not flicker between the clearing and the list.
             sys.stdout.write(clear + runs_text() + "\n")
             sys.stdout.flush()
             time.sleep(WATCH_S)
