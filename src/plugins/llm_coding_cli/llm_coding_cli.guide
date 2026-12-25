@@ -203,7 +203,7 @@ stops the run too. The calls a cancelled run made stay in the agent's
 history. The next message in that session resumes a cancelled run whose model
 had answered at least once, so the CLI also keeps what its model said between
 the calls. Not resumed: a run stopped before that, an agy run that left
-outsourced task parts unread (they are kept for hours only), and a run that
+outsourced task parts unread (they are kept for some hours beyond the run only), and a run that
 cannot be resumed at all (see above: a restart, another model) -- the next
 run starts afresh with the history, the calls included. A resume that failed
 before its model answered for want of the network, the login or the

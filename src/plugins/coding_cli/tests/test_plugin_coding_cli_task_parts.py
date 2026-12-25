@@ -365,12 +365,25 @@ def test_parts_an_earlier_run_left_unread_come_first_and_stay_readable():
     assert parts.unread_count() == 0
 
 
+def test_parts_are_kept_for_as_long_as_their_run_may_take(monkeypatch):
+    """Gone before the run's end they count as read, and an answer given without them passes."""
+    start = task_parts.time.monotonic()
+    clock = [start]
+    monkeypatch.setattr(task_parts, "time", type("Clock", (), {"monotonic": staticmethod(lambda: clock[0])}))
+    day, parts = 24 * 3600, task_parts.TaskParts([("t", "x")])
+    task_parts.keep("r1", parts, day)
+    clock[0] = start + day + task_parts.TTL_S - 1
+    assert task_parts.get("r1") is parts
+    clock[0] += 2
+    assert task_parts.get("r1") is None
+
+
 def test_keeping_parts_for_a_resume_starts_their_time_anew(monkeypatch):
     """The TTL counts from the run that holds them: a resume of an old run must not lose them mid-run."""
     task_parts.clear_store()
     parts = task_parts.TaskParts([("t", "x")])
-    parts.created -= task_parts.TTL_S + 60          # made long ago, by the earlier run
-    task_parts.keep("resume1", parts)
+    parts.expires -= 2 * task_parts.TTL_S          # made long ago, by the earlier run
+    task_parts.keep("resume1", parts, 60)
     try:
         assert task_parts.get("resume1") is parts
     finally:

@@ -100,6 +100,10 @@ STALE_LEASE_S = 10
 SWEEP_S = 30
 
 
+# How often an instance with keep_runs_days deletes its old runs.
+CLEAN_S = 24 * 3600
+
+
 SAVE_ATTEMPTS = 40
 
 

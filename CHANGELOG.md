@@ -765,6 +765,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a guess.
 - A request to Claude leaves the session as it was: its cache markers stayed in a native tool result, and a document lost
   the marker its caller had set. A Chat Completions request without tools holds at most four of them, too.
+- `coding_cli`: `keep_runs_days` deletes the files of runs that ended longer ago (off by default); a run whose worktree is
+  still there stays. The outsourced parts of a long task are kept as long as their run may take; they went after six
+  hours, and the run answered without them.
 - A coding CLI as a model (`provider: claude_code`, `antigravity`):
   - It may call the agent's deferred tools too, without the `tool_search` it cannot use.
   - The one resume after a refused step brings the images again; agy had lost them.

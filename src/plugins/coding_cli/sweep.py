@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import secrets
 import time
+from pathlib import Path
 
 from agent_system.core.session_presence import alive
 
@@ -12,6 +14,8 @@ from . import constants, files
 from .common import _instance_alive
 from .constants import (
     _RUN_ID,
+    _SESSION,
+    FINAL_STATES,
 )
 from .files import _run_folder_listing
 
@@ -22,7 +26,14 @@ class RunSweep:
     """A part of CodingCliServer."""
 
     async def _sweep_loop(self) -> None:
+        cleaned = None
         while True:
+            if self.keep_runs_s and (cleaned is None or time.monotonic() - cleaned >= constants.CLEAN_S):
+                cleaned = time.monotonic()
+                try:
+                    await asyncio.to_thread(self._clean)
+                except Exception:  # noqa: BLE001 - the sweeping goes on
+                    logger.exception("coding_cli: deleting the old runs failed")
             await asyncio.sleep(constants.SWEEP_S)
             await self._sweep_guarded()
 
@@ -50,6 +61,48 @@ class RunSweep:
         for name in listing.views:
             if _RUN_ID.fullmatch(name[:-len(".view")]) and name[:-len(".view")] not in going:
                 await self._end_view(name[:-len(".view")])
+
+    def _clean(self) -> int:
+        """Delete the files of this instance's runs that ended more than keep_runs_days ago; returns how many runs.
+
+        A run whose worktree is still there stays: its branch may hold work nobody merged. So does one that a
+        remaining run goes on from.
+        """
+        cut = time.time() - self.keep_runs_s
+        records = {record["run_id"]: record for record in self._records()}
+
+        def old(record: dict) -> bool:
+            return (self._mine(record) and record.get("state") in FINAL_STATES
+                    and float(record.get("ended_at") or record.get("started_at") or time.time()) < cut
+                    and (bool(record.get("room")) or not record.get("worktree") or not Path(record["worktree"]).exists()))
+
+        gone = {run_id for run_id, record in records.items() if old(record)}
+        for run_id in records.keys() - gone:
+            prior = records[run_id].get("prior")
+            while prior in gone:
+                gone.discard(prior)
+                prior = records[prior].get("prior")
+        if not gone:
+            return 0
+        stuck = set()
+        # The record last: a run deleted in part is found again. One listing, for the folder holds many thousand files.
+        for name in sorted(os.listdir(self._root() / "runs"), key=lambda name: name.partition(".")[2] == "json"):
+            run_id, _, suffix = name.partition(".")
+            if run_id in gone and not (suffix == "json" and run_id in stuck):
+                try:
+                    (self._root() / "runs" / name).unlink(missing_ok=True)
+                except OSError:  # open in another process
+                    stuck.add(run_id)
+        sessions = {str(records[run_id].get("claude_session")) for run_id in gone - stuck} - {
+            str(records[run_id].get("claude_session")) for run_id in (records.keys() - gone) | stuck}
+        for session in sessions:
+            if _SESSION.fullmatch(session):
+                try:
+                    (self._root() / "conversations" / f"{session}.json").unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("coding_cli: the totals of conversation %s were not deleted (%s)", session, exc)
+        logger.info("coding_cli: %s: %d old runs deleted", self.name, len(gone - stuck))
+        return len(gone - stuck)
 
     async def _adopt(self, record: dict) -> None:
         """Becomes the owner of an orphaned run -- one instance per dead owner."""

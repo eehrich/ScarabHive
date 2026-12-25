@@ -37,7 +37,7 @@ _TITLE_CHARS = 200
 _UNREAD_CAP = 140
 #: Beyond this many outsourced sections, omit the per-section bullet list in the top notice.
 _MAX_LISTING_ITEMS = 40
-#: How long unfinished TaskParts are retained for a follow-up resume before sweeping.
+#: How long unread TaskParts are kept for a resume, beyond the time their run may take.
 TTL_S = 6 * 3600
 
 _SECTION = re.compile(r"(?m)^## [^\n]*$")
@@ -128,7 +128,7 @@ class TaskParts:
     def __init__(self, chunks: list[tuple[str, str]], tool_name: str = TASK_TOOL_NAME) -> None:
         self.chunks = chunks
         self.tool_name = tool_name
-        self.created = time.monotonic()
+        self.expires = time.monotonic() + TTL_S
         self._read: set[int] = set()
         self._lock = threading.Lock()
 
@@ -393,16 +393,16 @@ _store_lock = threading.Lock()
 
 
 def _sweep_locked() -> None:
-    cut = time.monotonic() - TTL_S
-    for key in [k for k, entry in _store.items() if entry.created < cut]:
+    now = time.monotonic()
+    for key in [k for k, entry in _store.items() if entry.expires < now]:
         del _store[key]
 
 
-def keep(run_id: str, parts: TaskParts) -> None:
-    """Hold ``parts`` for ``run_id`` -- TTL_S from now: a resume that takes over an earlier run's parts must not
-    lose them mid-run to the age of the run that made them."""
+def keep(run_id: str, parts: TaskParts, run_s: float) -> None:
+    """Hold ``parts`` for ``run_id``, which may take ``run_s`` seconds, and TTL_S beyond. Counted from now: a resume
+    may take over the parts of an earlier run."""
     with _store_lock:
-        parts.created = time.monotonic()
+        parts.expires = time.monotonic() + run_s + TTL_S
         _sweep_locked()
         _store[run_id] = parts
 

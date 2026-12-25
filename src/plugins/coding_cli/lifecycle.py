@@ -355,7 +355,7 @@ class RunLifecycle:
                 raise OSError(f"mcp gateway: {exc}") from None
             _GRANTS[run_id] = token
             if run_parts is not None:
-                task_parts.keep(run_id, run_parts)
+                task_parts.keep(run_id, run_parts, max_run_s)
             url = gateway_url
         return token, url
 

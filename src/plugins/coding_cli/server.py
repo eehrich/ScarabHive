@@ -105,6 +105,8 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         self.wait_s = _bounded(getattr(server_config, "wait_s", None), 300, 0, 3600)
         self.wait_s = 300.0 if self.wait_s is None else self.wait_s
         self.max_run_s = 60 * (_bounded(getattr(server_config, "max_run_minutes", None), 60, 1, 7 * 24 * 60) or 60)
+        # Off by default: what it deletes, no resume and no reader gets back.
+        self.keep_runs_s = 86_400 * (_bounded(getattr(server_config, "keep_runs_days", None), 0, 0, 3650) or 0)
         self.max_parallel = int(_bounded(getattr(server_config, "max_parallel", None), 1, 1, 50) or 1)
         self.max_task_chars = int(_bounded(getattr(server_config, "max_task_chars", None), MAX_TASK_CHARS, 1_000,
                                            MAX_TASK_CHARS_CAP) or MAX_TASK_CHARS)
