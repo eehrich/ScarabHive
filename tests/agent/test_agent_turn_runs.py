@@ -62,8 +62,35 @@ def _types(store, session):
     return [event["type"] for event in store.events(session)]
 
 
+async def _flush_steps(session: str) -> None:
+    """Wait for fire-and-forget ``run.step`` writes of *session* to land in SQLite.
+
+    A real LLM call takes far longer than a local SQLite append, so ``Thinking`` always lands
+    before the turn ends; a 0 ms scripted model can finish before the ``to_thread`` step write
+    is even scheduled under heavy parallel test load, letting ``Turn.end()`` cancel it.
+    """
+    turn = turn_runs._TURNS.get(session)
+    if turn is not None and turn._steps:
+        await asyncio.gather(*list(turn._steps), return_exceptions=True)
+
+
+class _StepModel(_Model):
+    """Scripted model that lets in-flight ``run.step`` writes finish before answering."""
+
+    def __init__(self, session: str = "turn-1", **kwargs):
+        super().__init__(**kwargs)
+        self._session = session
+
+    async def chat_tools_streaming(self, messages, tools, cancellation_token=None, status_scope=None):
+        await _flush_steps(self._session)
+        async for ev in super().chat_tools_streaming(
+            messages, tools, cancellation_token=cancellation_token, status_scope=status_scope
+        ):
+            yield ev
+
+
 async def test_a_turn_is_a_run_of_its_session_with_its_steps_and_its_end(store):
-    await _run(_agent(), _Model())
+    await _run(_agent(), _StepModel("turn-1"))
 
     run = store.run("turn-1")
     assert (run["state"], run["agent"], run["source"], run["task"]) == ("done", "test_agent", "chat", "turn")
@@ -312,9 +339,9 @@ async def test_the_next_turn_waits_for_the_end_of_the_one_before(store, monkeypa
 
     monkeypatch.setattr(store, "append", slow_end)
     with _attended("rq-a"):
-        [_ async for _ in _agent().run_events("first", session_id="quick", llm_override=_Model(), request_id="rq-a")]
+        [_ async for _ in _agent().run_events("first", session_id="quick", llm_override=_StepModel("quick"), request_id="rq-a")]
     with _attended("rq-b"):
-        [_ async for _ in _agent().run_events("second", session_id="quick", llm_override=_Model(), request_id="rq-b")]
+        [_ async for _ in _agent().run_events("second", session_id="quick", llm_override=_StepModel("quick"), request_id="rq-b")]
     turn_runs.settle()
     assert _types(store, "quick") == ["run.started", "run.step", "run.done"] * 2, _types(store, "quick")
 
@@ -373,6 +400,14 @@ async def test_an_agent_called_by_a_turn_runs_below_it(store, world):  # noqa: F
     session."""
     world.called()
     caller = world.called(name="caller", first_call=("helper", {"task": "look it up"}), allowed=["helper"])
+    orig_stream = caller.llm.chat_tools_streaming
+
+    async def _settling_stream(*args, **kwargs):
+        await _flush_steps("top")
+        async for ev in orig_stream(*args, **kwargs):
+            yield ev
+
+    caller.llm.chat_tools_streaming = _settling_stream
     register_request_user("rq-top", "alice")
     try:
         with _attended("rq-top"):
@@ -421,7 +456,7 @@ async def test_calls_side_by_side_are_one_step(store):
     turn_runs.tool_step("s1", [("fs", "fs_read", {"path": "a"}), ("fs", "fs_read", {"path": "b"}),
                                ("web", "web_get", {"url": "c"})])
     turn_runs.tool_step("unknown", [("fs", "fs_read", {"path": "a"})])
-    await asyncio.sleep(0.2)
+    await _flush_steps("s1")
     turn_runs.ended(turn, "s1", {"summary": "ok"}, False)
     turn_runs.settle()
     assert [e["step"]["label"] for e in store.events("s1") if e["type"] == "run.step"] == ["fs: read · a (+2)"]
