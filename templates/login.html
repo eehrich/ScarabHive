@@ -8,19 +8,31 @@
   <link rel="icon" href="/static/kit/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/kit/kit.css">
   <style>
-    body { min-height: 100vh; display: grid; place-items: center; padding: var(--space-4); }
-    .login { width: min(380px, 100%); display: flex; flex-direction: column; gap: var(--space-5); }
-    .login-brand { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); color: var(--brand); text-align: center; }
-    .login-brand h1 { color: var(--text-primary); font-size: 22px; }
-    .login-brand p { margin: 0; color: var(--text-secondary); }
-    .login .pk-card { padding: var(--space-5); display: flex; flex-direction: column; gap: var(--space-4); }
+    body {
+      min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: var(--space-4);
+      background:
+        radial-gradient(640px 360px at 50% 0%, var(--accent-subtle), transparent 70%),
+        var(--surface-0);
+    }
+    .login { width: min(400px, 100%); display: flex; flex-direction: column; gap: var(--space-5); }
+    .login-brand { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); color: var(--brand); text-align: center; }
+    .login-brand h1 { color: var(--text-primary); font-size: 22px; letter-spacing: -0.02em; }
+    .login-brand p { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); }
+    .login .pk-card { padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow-overlay); }
     .login .pk-form { max-width: none; }
     .login-error, .login-notice { display: flex; gap: var(--space-2); align-items: flex-start; padding: var(--space-2) var(--space-3);
       font-size: var(--text-sm); border-radius: var(--radius-md); }
     .login-error { color: var(--danger); background: var(--danger-subtle); }
     .login-notice { color: var(--ok); background: var(--ok-subtle); }
+    .login-password { position: relative; display: flex; align-items: center; }
+    .login-password .pk-input { padding-right: calc(var(--control-h-md) + var(--space-2)); }
+    .login-password .pk-input::-ms-reveal, .login-password .pk-input::-ms-clear { display: none; }
+    .login-password-toggle {
+      position: absolute; right: 2px; inset-block: 0; margin-block: auto;
+      width: var(--control-h-sm); height: var(--control-h-sm);
+    }
     .login button[type="submit"] { width: 100%; }
-    .login-link { align-self: center; background: none; border: 0; padding: 0; color: var(--accent); font: inherit;
+    .login-link { align-self: center; background: none; border: 0; padding: 0; color: var(--accent-text); font: inherit;
       font-size: var(--text-sm); cursor: pointer; }
     .login-link:hover { text-decoration: underline; }
   </style>
@@ -38,8 +50,11 @@
       <form id="loginForm" class="pk-form">
         <label class="pk-field"><span class="pk-label">Username or email</span>
           <input id="username" name="username" class="pk-input" required autocomplete="username" autofocus></label>
-        <label class="pk-field"><span class="pk-label">Password</span>
-          <input id="password" name="password" class="pk-input" type="password" required autocomplete="current-password"></label>
+        <div class="pk-field"><label class="pk-label" for="password">Password</label>
+          <div class="login-password">
+            <input id="password" name="password" class="pk-input" type="password" required autocomplete="current-password">
+            <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm login-password-toggle" data-toggle-password="password" aria-label="Show password" aria-pressed="false" title="Show password">{{ icon('eye', size='sm') }}</button>
+          </div></div>
         <button id="loginButton" type="submit" class="pk-btn pk-btn--primary pk-btn--lg">Sign in</button>
         {% if password_reset %}<button id="forgotLink" type="button" class="login-link">Forgot password?</button>{% endif %}
       </form>
@@ -52,8 +67,11 @@
       </form>
       {% endif %}
       <form id="resetForm" class="pk-form" hidden>
-        <label class="pk-field"><span class="pk-label">New password</span>
-          <input id="newPassword" name="new_password" class="pk-input" type="password" required minlength="8" autocomplete="new-password"></label>
+        <div class="pk-field"><label class="pk-label" for="newPassword">New password</label>
+          <div class="login-password">
+            <input id="newPassword" name="new_password" class="pk-input" type="password" required minlength="8" autocomplete="new-password">
+            <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm login-password-toggle" data-toggle-password="newPassword" aria-label="Show password" aria-pressed="false" title="Show password">{{ icon('eye', size='sm') }}</button>
+          </div></div>
         <label class="pk-field"><span class="pk-label">The same again</span>
           <input id="newPasswordAgain" class="pk-input" type="password" required minlength="8" autocomplete="new-password"></label>
         <button id="resetButton" type="submit" class="pk-btn pk-btn--primary pk-btn--lg">Set password</button>
@@ -104,7 +122,17 @@
     const showNotice = (message) => { error.hidden = true; say(notice, message); };
 
     const leads = { loginForm: 'Sign in to continue', forgotForm: 'Get a link to set a new password', resetForm: 'Set a new password' };
+    function hidePasswords() {
+      for (const toggle of document.querySelectorAll('[data-toggle-password]')) {
+        const field = $(toggle.dataset.togglePassword);
+        if (field) field.type = 'password';
+        toggle.setAttribute('aria-pressed', 'false');
+        toggle.title = 'Show password';
+        toggle.querySelector('use')?.setAttribute('href', '/static/kit/icons.svg#eye');
+      }
+    }
     function show(id) {
+      hidePasswords();
       for (const each of forms) each.hidden = each.id !== id;
       $('loginLead').textContent = leads[id];
       error.hidden = true;
@@ -137,6 +165,19 @@
       submit.textContent = idle;
     }
 
+    for (const toggle of document.querySelectorAll('[data-toggle-password]')) {
+      toggle.addEventListener('click', (event) => {
+        event.preventDefault();
+        const field = $(toggle.dataset.togglePassword);
+        if (!field) return;
+        const showing = field.type === 'password';
+        field.type = showing ? 'text' : 'password';
+        toggle.setAttribute('aria-pressed', String(showing));
+        toggle.title = showing ? 'Hide password' : 'Show password';
+        toggle.querySelector('use')?.setAttribute('href', showing ? '/static/kit/icons.svg#eye-off' : '/static/kit/icons.svg#eye');
+      });
+    }
+
     for (const each of forms) each.addEventListener('input', () => { error.hidden = true; });
     for (const back of document.querySelectorAll('[data-back]')) back.addEventListener('click', () => show('loginForm'));
     $('forgotLink')?.addEventListener('click', () => {
@@ -155,6 +196,7 @@
         }
         showError(answer.detail || 'Incorrect username or password');
         form.password.value = '';
+        hidePasswords();
         form.password.focus();
       });
     });

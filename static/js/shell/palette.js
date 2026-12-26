@@ -64,7 +64,11 @@ export class Palette {
     const query = this.input.value.trim();
     this.shown = this.entries()
       .filter((e) => (query ? !e.refine : !e.instance))
-      .filter((e) => !query || matches({ title: e.label, description: e.hint, keywords: e.keywords }, query))
+      .filter((e) => !query || matches({
+        title: e.label,
+        description: e.hint,
+        keywords: e.shortcut ? [...(e.keywords || []), e.shortcut] : e.keywords,
+      }, query))
       .slice(0, 60);
     if (!this.shown.length) {
       render(this.list, html`<div class="pk-empty">${icon('search')}<div>Nothing matches "${query}"</div></div>`);
@@ -75,7 +79,9 @@ export class Palette {
       const heading = entry.group !== group ? html`<div class="palette-group">${entry.group}</div>` : '';
       group = entry.group;
       return html`${heading}<div class="palette-item" role="option" data-index="${index}" aria-selected="${String(index === this.selected)}">
-        ${icon(entry.icon)}<span class="palette-label pk-truncate">${entry.label}</span><span class="palette-hint pk-truncate">${entry.hint || ''}</span></div>`;
+        ${icon(entry.icon)}<span class="palette-label pk-truncate">${entry.label}</span>${
+          entry.shortcut ? html`<kbd class="pk-kbd palette-shortcut">${entry.shortcut}</kbd>`
+            : html`<span class="palette-hint pk-truncate">${entry.hint || ''}</span>`}</div>`;
     }));
     this.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }

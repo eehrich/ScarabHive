@@ -307,14 +307,24 @@ export class Workspace {
     });
   }
 
+  promoteTopFloating() {
+    const top = [...this.items.values()]
+      .filter((other) => other.place === 'float' && other.element)
+      .sort((a, b) => Number(b.element.style.zIndex || 0) - Number(a.element.style.zIndex || 0))[0];
+    if (top) top.element.dataset.focused = 'true';
+  }
+
   async close(key) {
     const item = this.items.get(key);
     if (!item || (item.dirty && !(await this.mayDiscard(item)))) return;
+    const wasFloating = item.place === 'float';
+    const wasFocused = item.element?.dataset.focused === 'true';
     item.frame.remove();
     if (item.element) item.element.remove();
     if (item.rect) this.windowRects[item.panelId] = { ...item.rect };
     this.items.delete(key);
     if (this.active === key) this.active = this.docked().at(-1)?.key || null;
+    if (wasFloating && wasFocused) this.promoteTopFloating();
     this.renderDock();
     this.renderFloatingList();
     this.save();
@@ -324,10 +334,16 @@ export class Workspace {
   async move(key, place) {
     const item = this.items.get(key);
     if (!item || item.place === place || (item.dirty && !(await this.mayDiscard(item)))) return;
+    const wasFloating = item.place === 'float';
+    const wasFocused = item.element?.dataset.focused === 'true';
     item.place = place;
     item.collapsed = false;  // a window docked and detached again comes back open
     if (place === 'dock') this.active = key;
     this.mount(item);
+    if (wasFloating && wasFocused && place === 'dock') {
+      this.promoteTopFloating();
+      this.renderFloatingList();
+    }
     this.focus(key);
     this.save();
   }
@@ -374,6 +390,7 @@ export class Workspace {
     } else {
       item.element.style.zIndex = String(++this.zTop);
       this.layer.querySelectorAll('.app-window').forEach((w) => { w.dataset.focused = String(w === item.element); });
+      this.renderFloatingList();
     }
     this.renderDock();
     // kept: the tab in front comes back in front on the next visit (the restore's last focus included)
@@ -535,14 +552,14 @@ export class Workspace {
     element.className = 'app-window';
     render(element, html`
       <header class="app-window-bar">
-        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm app-back" data-act="aside" title="Back to the chat">${icon('arrow-left', { size: 'sm' })}</button>
+        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm app-back" data-act="aside" title="Back to the chat" aria-label="Back to the chat">${icon('arrow-left', { size: 'sm' })}</button>
         ${icon(panel.icon, { size: 'sm' })}
         <span class="app-window-title pk-truncate"></span>
-        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm app-window-fold" data-act="fold"></button>
-        ${panel.help && html`<button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="help" title="Help for this panel">${icon('circle-help', { size: 'sm' })}</button>`}
-        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="tab" title="Open in a new browser tab">${icon('external-link', { size: 'sm' })}</button>
-        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="dock" title="Dock beside the chat">${icon('dock-in', { size: 'sm' })}</button>
-        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="close" title="Close">${icon('x', { size: 'sm' })}</button>
+        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm app-window-fold" data-act="fold" aria-label="Fold window"></button>
+        ${panel.help && html`<button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="help" title="Help for this panel" aria-label="Help for this panel">${icon('circle-help', { size: 'sm' })}</button>`}
+        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="tab" title="Open in a new browser tab" aria-label="Open in a new browser tab">${icon('external-link', { size: 'sm' })}</button>
+        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="dock" title="Dock beside the chat" aria-label="Dock beside the chat">${icon('dock-in', { size: 'sm' })}</button>
+        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="close" title="Close" aria-label="Close">${icon('x', { size: 'sm' })}</button>
       </header>
       <div class="app-window-body"></div>
       <div class="app-window-resize" aria-hidden="true"></div>`);
@@ -565,7 +582,11 @@ export class Workspace {
     this.showFold(item);
     this.dragging(element.querySelector('.app-window-bar'), item, (rect, dx, dy) => ({ ...rect, x: rect.x + dx, y: rect.y + dy }));
     this.dragging(element.querySelector('.app-window-resize'), item,
-      (rect, dx, dy) => ({ ...rect, w: Math.max(MIN_WIDTH, rect.w + dx), h: Math.max(MIN_HEIGHT, rect.h + dy) }));
+      (rect, dx, dy, bounds) => ({
+        ...rect,
+        w: Math.min(Math.max(MIN_WIDTH, rect.w + dx), Math.max(MIN_WIDTH, bounds.width - rect.x)),
+        h: Math.min(Math.max(MIN_HEIGHT, rect.h + dy), Math.max(MIN_HEIGHT, bounds.height - rect.y)),
+      }), { contain: true });
   }
 
   /** Folded to its bar on a wide screen; a narrow one has a window fill the screen, folded or not. */
@@ -588,6 +609,7 @@ export class Workspace {
     item.element.toggleAttribute('data-collapsed', Boolean(item.collapsed));
     button.setAttribute('aria-expanded', String(!item.collapsed));
     button.title = item.collapsed ? 'Expand the window' : 'Fold to the title bar';
+    button.setAttribute('aria-label', button.title);
     render(button, icon(item.collapsed ? 'chevron-down' : 'chevron-up', { size: 'sm' }));
   }
 
@@ -602,14 +624,14 @@ export class Workspace {
    * A window gets its first rectangle on the first wide screen that shows it --
    * on a narrow one it fills the screen and takes none.
    */
-  place(item) {
+  place(item, { contain = true } = {}) {
     if (!item.rect) {
       if (this.narrow()) return;
       // decided as it becomes a window, against the windows open now -- a panel opened docked becomes one later
       const kept = storedRect(this.windowRects[item.panelId]);
       item.rect = kept ? this.keptRect(item, kept) : this.firstRect(item);
     }
-    const { x, y, w, h } = this.clamp(item.rect, this.layer.getBoundingClientRect());
+    const { x, y, w, h } = this.clamp(item.rect, this.layer.getBoundingClientRect(), { contain });
     Object.assign(item.element.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
   }
 
@@ -653,33 +675,40 @@ export class Workspace {
     return this.firstRect(item, { width: kept.w, height: kept.h });
   }
 
-  /** Keep a window reachable: its bar stays inside the layer. */
-  clamp(rect, bounds) {
+  /** Keep a window reachable: on layout/resize (`contain`), keep the whole title bar and its close/dock buttons
+   * inside the viewport; during an explicit drag, allow tucking partway past the right edge while keeping the bar grabbable. */
+  clamp(rect, bounds, { contain = false } = {}) {
     const w = Math.min(Math.max(rect.w, MIN_WIDTH), bounds.width);
     const h = Math.min(Math.max(rect.h, MIN_HEIGHT), bounds.height);
+    const maxX = Math.max(0, contain ? bounds.width - w : bounds.width - 140);
     return {
       w, h,
-      x: Math.min(Math.max(rect.x, 0), Math.max(0, bounds.width - 80)),
+      x: Math.min(Math.max(rect.x, 0), maxX),
       y: Math.min(Math.max(rect.y, 0), Math.max(0, bounds.height - 36)),
     };
   }
 
   fitWindows() {
-    this.items.forEach((item) => { if (item.place === 'float') this.place(item); });
+    this.items.forEach((item) => { if (item.place === 'float') this.place(item, { contain: true }); });
   }
 
   /**
    * Moving or resizing starts from where the window is shown and leaves it there.
    * On a narrow screen a window fills the screen: nothing to move, and its own rectangle stays.
    */
-  dragging(handle, item, apply) {
+  dragging(handle, item, apply, { contain = false } = {}) {
     handle.addEventListener('pointerdown', (event) => {
       if (event.button !== 0 || event.target.closest('button') || this.narrow()) return;
       const bounds = this.layer.getBoundingClientRect();
-      const start = { x: event.clientX, y: event.clientY, rect: this.clamp(item.rect, bounds) };
+      // Start from the actually rendered rectangle so a window pulled inward by fitWindows() never teleports on drag.
+      const style = item.element.style;
+      const rendered = ['left', 'top', 'width', 'height'].every((prop) => Number.isFinite(parseFloat(style[prop])))
+        ? { x: parseFloat(style.left), y: parseFloat(style.top), w: parseFloat(style.width), h: parseFloat(style.height) }
+        : this.clamp(item.rect, bounds, { contain: true });
+      const start = { x: event.clientX, y: event.clientY, rect: rendered };
       this.track(handle, event, (e) => {
-        item.rect = this.clamp(apply(start.rect, e.clientX - start.x, e.clientY - start.y), bounds);
-        this.place(item);
+        item.rect = this.clamp(apply(start.rect, e.clientX - start.x, e.clientY - start.y, bounds), bounds, { contain });
+        this.place(item, { contain });
       }, () => this.save());
     });
   }
@@ -687,7 +716,8 @@ export class Workspace {
   renderFloatingList() {
     const floating = [...this.items.values()].filter((item) => item.place === 'float');
     render(this.floatingList, floating.map((item) => html`
-      <button type="button" class="floating-chip" data-key="${item.key}" title="Bring to front">
+      <button type="button" class="floating-chip" data-key="${item.key}"
+              data-focused="${String(item.element?.dataset.focused === 'true')}" title="Bring to front">
         ${icon(this.panel(item.panelId).icon, { size: 'sm' })} ${item.title}</button>`));
   }
 

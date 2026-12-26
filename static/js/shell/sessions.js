@@ -190,16 +190,21 @@ export class SessionManager {
     this.view = storedView();
     render(this.pane, html`
       <div class="sessions-head">
-        <h2 class="pk-grow">Sessions</h2>
-        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="new-folder"
-                title="New folder" aria-label="New folder">${icon('folder-plus', { size: 'sm' })}</button>
-        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="refresh"
-                title="Reload the session list" aria-label="Reload the session list">${icon('refresh-cw', { size: 'sm' })}</button>
-        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm sessions-view" data-act="view"
-                title="Group, sort and filter" aria-label="Group, sort and filter" aria-haspopup="menu">${icon('filter', { size: 'sm' })}</button>
-        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="collapse-all"
-                title="Collapse all sub-sessions">${icon('chevrons-down-up', { size: 'sm' })}</button>
-        <button type="button" class="pk-btn pk-btn--sm" data-act="new" title="New session">${icon('plus', { size: 'sm' })} New</button>
+        <div class="sessions-head-top">
+          <h2 class="pk-grow pk-truncate">Sessions</h2>
+          <button type="button" class="pk-btn pk-btn--primary pk-btn--sm" data-act="new" title="New session">${icon('plus', { size: 'sm' })} New</button>
+        </div>
+        <div class="sessions-head-tools">
+          <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="new-folder"
+                  title="New folder" aria-label="New folder">${icon('folder-plus', { size: 'sm' })}</button>
+          <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm sessions-view" data-act="view"
+                  title="Group, sort and filter" aria-label="Group, sort and filter" aria-haspopup="menu">${icon('filter', { size: 'sm' })}</button>
+          <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="collapse-all"
+                  title="Collapse all sub-sessions" aria-label="Collapse all sub-sessions">${icon('chevrons-down-up', { size: 'sm' })}</button>
+          <span class="pk-grow"></span>
+          <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="refresh"
+                  title="Reload the session list" aria-label="Reload the session list">${icon('refresh-cw', { size: 'sm' })}</button>
+        </div>
       </div>
       <div class="sessions-activity" hidden></div>
       <button type="button" class="sessions-archive" data-act="archive" aria-expanded="true"
@@ -880,8 +885,9 @@ export class SessionManager {
     });
   }
 
-  /** Write the viewer's folders; false when the server refused (api() said why). */
-  async saveFolders(folders) {
+  /** Write the viewer's folders; false when the server refused (api() said why). Calls `onSaved` once the PUT
+   * succeeds and the list is drawn, before the background reload, so a modal closes in lockstep with the list. */
+  async saveFolders(folders, onSaved = () => {}) {
     try {
       const saved = await api('/api/sessions/folders', { method: 'PUT', json: { folders } });
       this.folders = saved.folders || [];
@@ -889,6 +895,7 @@ export class SessionManager {
       return false;
     }
     this.render();
+    onSaved();
     await this.loadSessions();  // a reload asked before the save would put the old folders back (the newest wins)
     return true;
   }
@@ -933,7 +940,7 @@ export class SessionManager {
       dialog.querySelector('[data-delete]')?.addEventListener('click', async () => {
         const ok = await confirm(`"${folder.name}" goes; its sessions stay, back in the list or in the folder of their group.`,
           { title: 'Delete folder', confirmLabel: 'Delete', danger: true });
-        if (ok && await this.saveFolders(this.folders.filter((one) => one.id !== id))) dialog.close();
+        if (ok) await this.saveFolders(this.folders.filter((one) => one.id !== id), () => dialog.close());
       });
       dialog.querySelector('form').addEventListener('submit', async (event) => {
         event.preventDefault();
@@ -949,10 +956,10 @@ export class SessionManager {
         const others = this.folders.map((one) => (one.id === made.id ? made
           : { ...one, groups: one.groups.filter((group) => !chosen.includes(group)) }));
         if (!folder) others.push(made);
-        if (await this.saveFolders(others)) {
+        await this.saveFolders(others, () => {
           dialog.returnValue = made.id;
           dialog.close();
-        }
+        });
       });
       dialog.addEventListener('close', () => {
         dialog.remove();

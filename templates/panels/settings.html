@@ -1,23 +1,40 @@
 {% extends "kit/panel_base.html" %}
 {% from "kit/macros.html" import icon %}
 {% block title %}Settings{% endblock %}
+{% block head %}
+<style>
+  .settings-layout { display: flex; flex-direction: column; gap: var(--space-4); max-width: 780px; width: 100%; }
+  .settings-layout .pk-card.pk-stack { gap: 0; }
+  .settings-layout .pk-card.pk-stack > .pk-card-head { margin-bottom: var(--space-2); }
+  .settings-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); padding: var(--space-3) 0; }
+  .settings-row + .settings-row { border-top: 1px solid var(--border-subtle); }
+  .pk-card-head + .settings-row { padding-top: var(--space-1); }
+  .settings-row:last-of-type { padding-bottom: 0; }
+  .settings-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 14rem; }
+  #yourData.pk-card.pk-stack { gap: var(--space-3); }
+</style>
+{% endblock %}
 {% block content %}
+<div class="settings-layout">
 <section class="pk-card pk-stack">
   <div class="pk-card-head"><h3 class="pk-card-title">Appearance</h3></div>
-  <div class="pk-field"><span class="pk-label">Theme</span>
-    <div class="pk-row" role="radiogroup" aria-label="Theme">
-      <label class="pk-radio"><input type="radio" name="theme" value="system"> {{ icon('monitor') }} System</label>
-      <label class="pk-radio"><input type="radio" name="theme" value="light"> {{ icon('sun') }} Light</label>
-      <label class="pk-radio"><input type="radio" name="theme" value="dark"> {{ icon('moon') }} Dark</label>
-    </div></div>
-  <div class="pk-field"><span class="pk-label">Style</span>
-    <div class="pk-row" role="radiogroup" aria-label="Style">
-      <label class="pk-radio"><input type="radio" name="style" value="classic"> Classic</label>
-      <label class="pk-radio"><input type="radio" name="style" value="apple"> Apple</label>
-      <label class="pk-radio"><input type="radio" name="style" value="petrol"> Petrol</label>
+  <div class="settings-row">
+    <div class="settings-row-text"><span class="pk-label">Theme</span><span class="pk-help">Match your system or pick light or dark.</span></div>
+    <div class="pk-segmented" role="radiogroup" aria-label="Theme">
+      <label><input type="radio" name="theme" value="system"> {{ icon('monitor', size='sm') }} System</label>
+      <label><input type="radio" name="theme" value="light"> {{ icon('sun', size='sm') }} Light</label>
+      <label><input type="radio" name="theme" value="dark"> {{ icon('moon', size='sm') }} Dark</label>
     </div>
-    <span class="pk-help">Apple: system font, translucent bars, larger rounded controls and spring motion.
-      Petrol: flat and calm -- cool greys, a petrol accent, lines instead of shadows.</span></div>
+  </div>
+  <div class="settings-row">
+    <div class="settings-row-text"><span class="pk-label">Style</span>
+      <span class="pk-help">Apple: translucent chrome, larger radii and spring motion. Petrol: flat cool greys with petrol accents.</span></div>
+    <div class="pk-segmented" role="radiogroup" aria-label="Style">
+      <label><input type="radio" name="style" value="classic"> Classic</label>
+      <label><input type="radio" name="style" value="apple"> Apple</label>
+      <label><input type="radio" name="style" value="petrol"> Petrol</label>
+    </div>
+  </div>
 </section>
 
 <div id="noAccounts" class="pk-empty" hidden>{{ icon('user') }}<div class="pk-empty-title">No accounts</div>
@@ -26,43 +43,55 @@
 <div id="account" class="pk-stack">
 <section class="pk-card pk-stack" id="chatPreferences">
   <div class="pk-card-head"><h3 class="pk-card-title">Chat</h3></div>
-  <div class="pk-field"><span class="pk-label">Fold a run's steps</span>
-    <div class="pk-row" role="radiogroup" aria-label="Fold a run's steps">
-      <label class="pk-radio"><input type="radio" name="fold_steps" value="at_end"> When it has answered</label>
-      <label class="pk-radio"><input type="radio" name="fold_steps" value="at_next_step"> When the next step starts</label>
-      <label class="pk-radio"><input type="radio" name="fold_steps" value="never"> Never</label>
-    </div></div>
-  <div class="pk-field"><span class="pk-label">Thinking</span>
-    <div class="pk-row" role="radiogroup" aria-label="Thinking">
-      <label class="pk-radio"><input type="radio" name="thinking" value="collapsed"> Folded</label>
-      <label class="pk-radio"><input type="radio" name="thinking" value="expanded"> Open</label>
-    </div></div>
-  <div class="pk-field"><span class="pk-label">Sub-agents</span>
-    <div class="pk-row" role="radiogroup" aria-label="Sub-agents">
-      <label class="pk-radio"><input type="radio" name="sub_agents" value="expanded"> Open</label>
-      <label class="pk-radio"><input type="radio" name="sub_agents" value="collapsed"> Folded</label>
-    </div></div>
-  <div class="pk-field"><span class="pk-label">Sub-agent answers</span>
-    <div class="pk-row" role="radiogroup" aria-label="Sub-agent answers">
-      <label class="pk-radio"><input type="radio" name="sub_agent_output" value="collapsed"> Folded</label>
-      <label class="pk-radio"><input type="radio" name="sub_agent_output" value="expanded"> Open</label>
-    </div></div>
-  <div class="pk-field"><span class="pk-label">Request ids</span>
-    <div class="pk-row" role="radiogroup" aria-label="Request ids">
-      <label class="pk-radio"><input type="radio" name="request_ids" value="hidden"> Hidden</label>
-      <label class="pk-radio"><input type="radio" name="request_ids" value="shown"> Shown</label>
+  <div class="settings-row">
+    <div class="settings-row-text"><span class="pk-label">Fold a run's steps</span></div>
+    <div class="pk-segmented" role="radiogroup" aria-label="Fold a run's steps">
+      <label><input type="radio" name="fold_steps" value="at_end"> When it has answered</label>
+      <label><input type="radio" name="fold_steps" value="at_next_step"> When the next step starts</label>
+      <label><input type="radio" name="fold_steps" value="never"> Never</label>
     </div>
-    <span class="pk-help">Hidden, a tool line's time names its request id on hover and copies it on a click, and the bug under an answer names its id and opens it in a panel.</span></div>
+  </div>
+  <div class="settings-row">
+    <div class="settings-row-text"><span class="pk-label">Thinking</span></div>
+    <div class="pk-segmented" role="radiogroup" aria-label="Thinking">
+      <label><input type="radio" name="thinking" value="collapsed"> Folded</label>
+      <label><input type="radio" name="thinking" value="expanded"> Open</label>
+    </div>
+  </div>
+  <div class="settings-row">
+    <div class="settings-row-text"><span class="pk-label">Sub-agents</span></div>
+    <div class="pk-segmented" role="radiogroup" aria-label="Sub-agents">
+      <label><input type="radio" name="sub_agents" value="expanded"> Open</label>
+      <label><input type="radio" name="sub_agents" value="collapsed"> Folded</label>
+    </div>
+  </div>
+  <div class="settings-row">
+    <div class="settings-row-text"><span class="pk-label">Sub-agent answers</span></div>
+    <div class="pk-segmented" role="radiogroup" aria-label="Sub-agent answers">
+      <label><input type="radio" name="sub_agent_output" value="collapsed"> Folded</label>
+      <label><input type="radio" name="sub_agent_output" value="expanded"> Open</label>
+    </div>
+  </div>
+  <div class="settings-row">
+    <div class="settings-row-text"><span class="pk-label">Request ids</span>
+      <span class="pk-help">Hidden, a tool line's time names its request id on hover and copies it on a click, and the bug under an answer names its id and opens it in a panel.</span></div>
+    <div class="pk-segmented" role="radiogroup" aria-label="Request ids">
+      <label><input type="radio" name="request_ids" value="hidden"> Hidden</label>
+      <label><input type="radio" name="request_ids" value="shown"> Shown</label>
+    </div>
+  </div>
 </section>
 
 <section class="pk-card pk-stack" id="panelPreferences">
   <div class="pk-card-head"><h3 class="pk-card-title">Panels</h3></div>
-  <div class="pk-field"><span class="pk-label">Open a panel</span>
-    <div class="pk-row" role="radiogroup" aria-label="Open a panel">
-      <label class="pk-radio"><input type="radio" name="open_as" value="docked"> Docked beside the chat</label>
-      <label class="pk-radio"><input type="radio" name="open_as" value="window"> As a window</label>
+  <div class="settings-row">
+    <div class="settings-row-text"><span class="pk-label">Open a panel</span>
+      <span class="pk-help">A panel opened from another one opens where that one is.</span></div>
+    <div class="pk-segmented" role="radiogroup" aria-label="Open a panel">
+      <label><input type="radio" name="open_as" value="docked"> Docked beside the chat</label>
+      <label><input type="radio" name="open_as" value="window"> As a window</label>
     </div>
-    <span class="pk-help">A panel opened from another one opens where that one is.</span></div>
+  </div>
 </section>
 
 <section class="pk-card">
@@ -95,6 +124,7 @@
     markdown), the archive, the files agents handed you and what plugins keep for you.</span>
   <div class="pk-form-actions"><a class="pk-btn" href="/auth/me/export" download>{{ icon('download') }} Download my data</a></div>
 </section>
+</div>
 </div>
 {% endblock %}
 {% block scripts %}<script type="module" src="/static/js/panels/settings.js"></script>{% endblock %}

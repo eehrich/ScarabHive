@@ -24,6 +24,13 @@
   // whole chat fits the window, `following` cannot say so -- there the chat is always at its end.
   let handOpened = false;
 
+  function syncJumpButton(el) {
+    const btn = document.getElementById('scrollBottomBtn');
+    if (!btn || !el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    btn.hidden = distance < 220;
+  }
+
   // Content growing never moves scrollTop, and content shrinking clamps it at the end:
   // a position that came back from further up is somebody moving the chat.
   // byViewer: the chat was scrolled, not asked where it stands (pinEnd).
@@ -39,6 +46,7 @@
       }
     } else if (el.scrollTop < lastTop) following = false;
     lastTop = el.scrollTop;
+    syncJumpButton(el);
   }
 
   // Opened by hand: the viewer said what they want to look at, and the end is not it.
@@ -64,6 +72,7 @@
     // what their IntersectionObserver never saw stays unread.
     el.scrollTop = el.scrollHeight;
     lastTop = el.scrollTop;
+    syncJumpButton(el);
   }
 
   // force=true: the viewer expects the end (sent a message, opened a session) and
@@ -83,9 +92,14 @@
     watching = true;
     lastTop = el.scrollTop;
     el.addEventListener('scroll', () => noteScroll(true), { passive: true });
+    document.getElementById('scrollBottomBtn')?.addEventListener('click', (event) => {
+      resumeFollowing();
+      scrollBottom(true);
+      if (event.detail === 0) document.getElementById('task')?.focus();
+    });
     // The content growing, and the chat's own box shrinking -- a widget appearing or growing below it (the shell's
     // .app-widgets) moves neither scrollTop nor the content, and the end would slip out of view unseen.
-    const follow = new ResizeObserver(() => pinEnd());
+    const follow = new ResizeObserver(() => { pinEnd(); syncJumpButton(el); });
     follow.observe(content);
     follow.observe(el);
   }

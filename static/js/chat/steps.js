@@ -353,11 +353,52 @@
     });
   }
 
+  /** Wrap each code block in a non-scrolling shell with a quiet language label (data-lang) and one-click copy button. */
+  function enhanceCodeBlocks(root) {
+    root.querySelectorAll('.response-text pre').forEach((pre) => {
+      const code = pre.querySelector('code');
+      if (!code || pre.parentElement?.classList.contains('chat-code-block')) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'chat-code-block';
+      const lang = /language-([\w+#.-]+)/.exec(code.className)?.[1];
+      if (lang) wrap.dataset.lang = lang;
+      pre.replaceWith(wrap);
+      wrap.appendChild(pre);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm chat-code-copy';
+      button.title = 'Copy code';
+      button.setAttribute('aria-label', 'Copy code');
+      button.innerHTML = kitIcon('copy');
+      let reset = 0;
+      button.addEventListener('click', async () => {
+        const refused = await C.copyText(code.textContent || '');
+        if (refused) {
+          button.title = `Could not copy: ${refused}`;
+          return;
+        }
+        clearTimeout(reset);
+        button.classList.add('is-copied');
+        button.title = 'Copied';
+        button.setAttribute('aria-label', 'Copied');
+        button.innerHTML = kitIcon('check');
+        reset = setTimeout(() => {
+          button.classList.remove('is-copied');
+          button.title = 'Copy code';
+          button.setAttribute('aria-label', 'Copy code');
+          button.innerHTML = kitIcon('copy');
+        }, 1600);
+      });
+      wrap.appendChild(button);
+    });
+  }
+
   /** A run's answer in its Response box, drawn from its Markdown, its code coloured. */
   function showAnswer(view, content) {
     showSection(view.t);
     view.t.innerHTML = `<div class="response-text">${formatContent(content)}</div>`;
     if (typeof Prism !== 'undefined') Prism.highlightAllUnder(view.t);
+    enhanceCodeBlocks(view.t);
   }
 
   // Where a failure puts its reason, the answer's own place: shown AND open. The setting

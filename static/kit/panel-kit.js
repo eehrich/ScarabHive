@@ -525,7 +525,7 @@ export function dialog({ title, message = '', actions, input = null }) {
 // The kit's own words, in the language the page declares (<html lang>; panels that declare lang=de get German).
 const WORDS = {
   en: {
-    notice: 'Notice', confirm: 'Confirm', input: 'Input', cancel: 'Cancel',
+    notice: 'Notice', confirm: 'Confirm', input: 'Input', cancel: 'Cancel', dismiss: 'Dismiss',
     refresh: 'Refresh', refreshInterval: 'Refresh interval', refreshEvery: 'Refresh every', off: 'Off',
     refreshingEvery: (s) => `Refreshing every ${s} -- click to pause`, refreshEveryTitle: (s) => `Refresh every ${s}`,
     copied: 'Copied', copyFailed: 'Could not copy', previous: 'Previous', next: 'Next',
@@ -550,7 +550,7 @@ const WORDS = {
       fileEmpty: 'Nothing in here', fileTruncated: (count) => `Only the first ${count} entries are shown` },
   },
   de: {
-    notice: 'Hinweis', confirm: 'Bestätigen', input: 'Eingabe', cancel: 'Abbrechen',
+    notice: 'Hinweis', confirm: 'Bestätigen', input: 'Eingabe', cancel: 'Abbrechen', dismiss: 'Schließen',
     refresh: 'Neu laden', refreshInterval: 'Takt', refreshEvery: 'Neu laden alle', off: 'Aus',
     refreshingEvery: (s) => `Lädt alle ${s} neu -- klicken zum Anhalten`, refreshEveryTitle: (s) => `Alle ${s} neu laden`,
     copied: 'Kopiert', copyFailed: 'Kopieren fehlgeschlagen', previous: 'Zurück', next: 'Weiter',
@@ -649,9 +649,37 @@ export function showToast(doc, message, kind = 'info') {
   const known = Object.hasOwn(icons, kind) ? kind : 'info';
   const item = doc.createElement('div');
   item.className = `pk-toast pk-toast--${known}`;
-  render(item, html`${icon(icons[known])}<div class="pk-grow">${message}</div>`);
+  render(item, html`${icon(icons[known])}<div class="pk-grow">${message}</div><button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm pk-toast-close" aria-label="${word('dismiss')}">${icon('x', { size: 'sm' })}</button>`);
   region.appendChild(item);
-  setTimeout(() => item.remove(), kind === 'error' ? 8000 : 4000);
+  // Pause auto-dismiss while the viewer hovers or focuses inside the toast, so errors can be read or dismissed at leisure.
+  let remaining = kind === 'error' ? 8000 : 4000;
+  let startedAt = Date.now();
+  let hovered = false;
+  let focused = false;
+  let timer = setTimeout(() => item.remove(), remaining);
+  const pause = () => {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = 0;
+    remaining = Math.max(800, remaining - (Date.now() - startedAt));
+  };
+  const resume = () => {
+    if (hovered || focused || timer || !item.isConnected) return;
+    startedAt = Date.now();
+    timer = setTimeout(() => item.remove(), remaining);
+  };
+  item.addEventListener('pointerenter', () => { hovered = true; pause(); });
+  item.addEventListener('pointerleave', () => { hovered = false; resume(); });
+  item.addEventListener('focusin', () => { focused = true; pause(); });
+  item.addEventListener('focusout', (event) => {
+    if (item.contains(event.relatedTarget)) return;
+    focused = false;
+    resume();
+  });
+  item.querySelector('.pk-toast-close').addEventListener('click', () => {
+    clearTimeout(timer);
+    item.remove();
+  });
 }
 
 /** Shared dialog renderer: returns a promise for the chosen value. */
@@ -893,7 +921,7 @@ class RefreshControl extends HTMLElement {
     // detail.auto: the timer fired, not the viewer -- a costly reload may skip that. detail.live: a run event fired
     // it -- something changed, so it is not skipped for a load already on its way (that may predate the change)
     const fire = (auto, live = false) => this.dispatchEvent(new CustomEvent('refresh', { bubbles: true, detail: { auto, live } }));
-    const now = html`<button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="now" title="${word('refresh')}">${icon('refresh-cw')}</button>`;
+    const now = html`<button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="now" title="${word('refresh')}" aria-label="${word('refresh')}">${icon('refresh-cw')}</button>`;
     if (this.hasAttribute('live') || this.hasAttribute('mark')) {
       // live: run events refresh it, the page's interval is only the fallback for writers that say nothing -- an
       // interval to pick would only suggest a poll; what is left to the viewer is reloading now. mark="name": the

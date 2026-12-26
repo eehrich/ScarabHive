@@ -1,5 +1,5 @@
 // ScarabHive shell entry: wires header, sessions, chat, panels, launcher and palette.
-import { api, ApiError, copyText, html, render, icon, placeMenu, setTheme, currentTheme, THEMES, setStyle, currentStyle, STYLES, showToast } from '/static/kit/panel-kit.js';
+import { api, ApiError, copyText, html, render, icon, localTime, placeMenu, setTheme, currentTheme, THEMES, setStyle, currentStyle, STYLES, showToast } from '/static/kit/panel-kit.js';
 import { Workspace } from './workspace.js';
 import { SessionManager } from './sessions.js';
 import { Launcher } from './launcher.js';
@@ -60,10 +60,16 @@ function showUser() {
 
 let workspace;
 
-/** The account menu marks the theme in use. */
+/** The account menu marks the theme and style in use. */
 function markTheme(theme) {
   document.querySelectorAll('[data-theme-choice]').forEach((button) => {
     button.setAttribute('aria-pressed', String(button.dataset.themeChoice === theme));
+  });
+}
+
+function markStyle(style) {
+  document.querySelectorAll('[data-style-choice]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.styleChoice === style));
   });
 }
 
@@ -75,6 +81,7 @@ function applyTheme(theme) {
 
 function applyStyle(style) {
   setStyle(style);
+  markStyle(style);
   workspace.broadcast('pk:style', { style });
 }
 
@@ -98,15 +105,25 @@ function showWelcome(sessions) {
   const recent = sessions.slice(0, 6);
   render(chat, html`
     <section class="chat-welcome" id="chatWelcome">
-      <div class="chat-welcome-brand">
-        <svg class="pk-logo" width="36" height="36" role="img" aria-label="ScarabHive"><use href="/static/kit/logo.svg#mark"/></svg>
-        <h1>What should the agents work on?</h1>
+      <div class="chat-welcome-hero">
+        <div class="chat-welcome-brand">
+          <svg class="pk-logo" width="38" height="38" role="img" aria-label="ScarabHive"><use href="/static/kit/logo.svg#mark"/></svg>
+          <h1>What should the agents work on?</h1>
+        </div>
+        <p class="chat-welcome-lead">Pick an agent below and write a message, or continue a recent session.</p>
       </div>
-      <p>Pick an agent below and write a message, or continue a recent session. Panels live behind ${icon('layout-grid', { size: 'sm' })} and <kbd class="pk-kbd">Ctrl K</kbd>.</p>
-      ${recent.length ? html`<div class="chat-welcome-recent">${recent.map((s) => html`
-        <button type="button" class="chat-welcome-card" data-session="${s.session_id}">
-          <strong class="pk-truncate">${s.title || 'Untitled'}</strong><span>${s.agent_name} · ${new Date(s.updated_at).toLocaleString()}</span>
-        </button>`)}</div>` : ''}
+      <div class="chat-welcome-actions">
+        <button type="button" class="chat-welcome-action" data-welcome-act="launcher">${icon('layout-grid', { size: 'sm' })} Open panels</button>
+        <button type="button" class="chat-welcome-action" data-welcome-act="palette">${icon('search', { size: 'sm' })} Command palette <kbd class="pk-kbd">Ctrl K</kbd></button>
+        <button type="button" class="chat-welcome-action" data-welcome-act="help">${icon('circle-help', { size: 'sm' })} Manual &amp; guides</button>
+      </div>
+      ${recent.length ? html`
+        <div class="chat-welcome-section">Recent sessions</div>
+        <div class="chat-welcome-recent">${recent.map((s) => html`
+          <button type="button" class="chat-welcome-card" data-session="${s.session_id}">
+            <strong class="pk-truncate">${s.title || 'Untitled'}</strong>
+            <span class="chat-welcome-meta">${icon('workflow', { size: 'sm' })}<span class="pk-truncate">${s.agent_name}</span><span>·</span><span title="${localTime(s.updated_at)}">${localTime(s.updated_at, { relative: true })}</span></span>
+          </button>`)}</div>` : ''}
     </section>`);
 }
 
@@ -268,22 +285,13 @@ async function contextMenu(anchor, context, values) {
 // ---------------------------------------------------------------- palette
 
 function paletteEntries(sessions) {
+  // High-frequency workspace actions, Panels, Agents, Appearance, Server and Account come before
+  // the unbounded Sessions list so many sessions can never starve built-in actions out of the 60-item cap.
   const entries = [
-    { group: 'Actions', icon: 'plus', label: 'New session', run: () => sessions.newConversation() },
-    { group: 'Actions', icon: 'sidebar-left', label: 'Toggle sessions', hint: 'Ctrl B', run: () => setSessionsOpen(!sessionsOpen()) },
-    { group: 'Actions', icon: 'sidebar-right', label: 'Toggle panels', hint: 'Ctrl Alt B', run: () => workspace.toggleDock() },
-    ...THEMES.map((theme) => ({ group: 'Actions', icon: THEME_ICONS[theme], label: `Theme: ${theme}`, keywords: ['appearance'], run: () => applyTheme(theme) })),
-    ...STYLES.map((style) => ({ group: 'Actions', icon: 'layers', label: `Style: ${style}`, keywords: ['appearance', 'look', 'design'], run: () => applyStyle(style) })),
+    { group: 'Quick actions', icon: 'plus', label: 'New session', run: () => sessions.newConversation() },
+    { group: 'Quick actions', icon: 'sidebar-left', label: 'Toggle sessions', shortcut: 'Ctrl B', run: () => setSessionsOpen(!sessionsOpen()) },
+    { group: 'Quick actions', icon: 'sidebar-right', label: 'Toggle panels', shortcut: 'Ctrl Alt B', run: () => workspace.toggleDock() },
   ];
-  if (user?.role === 'admin') {
-    // the power button's three, in its order; "reload" names the config reload only -- a restart ends the running requests
-    entries.push({ group: 'Actions', icon: 'power', label: 'Power off server', keywords: ['stop', 'shutdown', 'quit'], run: () => server.stop() });
-    entries.push({ group: 'Actions', icon: 'refresh-cw', label: 'Reload config', hint: 'Re-reads the config files into the running server',
-      keywords: ['config', 'settings', 'yaml'], run: () => server.reload() });
-    entries.push({ group: 'Actions', icon: 'rotate-ccw', label: 'Restart server', hint: 'Loads plugins, agents and skills anew',
-      keywords: ['plugins', 'agents', 'skills'], run: () => server.restart() });
-  }
-  if (user) entries.push({ group: 'Actions', icon: 'log-out', label: 'Log out', run: logout });
   const groups = new Set();
   const listed = shownPanels(catalog, view);
   listed.forEach((p) => {
@@ -303,6 +311,19 @@ function paletteEntries(sessions) {
     keywords: ['agent', agent.category, ...(agent.tags || [])].filter(Boolean),
     run: () => window.selectorModule.setAgent(agent.name),
   }));
+  entries.push(
+    ...THEMES.map((theme) => ({ group: 'Appearance', icon: THEME_ICONS[theme], label: `Theme: ${theme}`, keywords: ['appearance'], run: () => applyTheme(theme) })),
+    ...STYLES.map((style) => ({ group: 'Appearance', icon: 'layers', label: `Style: ${style}`, keywords: ['appearance', 'look', 'design'], run: () => applyStyle(style) })),
+  );
+  if (user?.role === 'admin') {
+    // the power button's three, in its order; "reload" names the config reload only -- a restart ends the running requests
+    entries.push({ group: 'Server', icon: 'power', label: 'Power off server', keywords: ['stop', 'shutdown', 'quit'], run: () => server.stop() });
+    entries.push({ group: 'Server', icon: 'refresh-cw', label: 'Reload config', hint: 'Re-reads the config files into the running server',
+      keywords: ['config', 'settings', 'yaml'], run: () => server.reload() });
+    entries.push({ group: 'Server', icon: 'rotate-ccw', label: 'Restart server', hint: 'Loads plugins, agents and skills anew',
+      keywords: ['plugins', 'agents', 'skills'], run: () => server.restart() });
+  }
+  if (user) entries.push({ group: 'Account', icon: 'log-out', label: 'Log out', run: logout });
   sessions.sessions.forEach((s) => entries.push({
     group: 'Sessions', icon: 'message-square', label: s.title || 'Untitled', hint: s.agent_name,
     run: () => sessions.loadSession(s.session_id),
@@ -340,6 +361,7 @@ async function start() {
     onShow: closeSheet,
   });
   markTheme(currentTheme());
+  markStyle(currentStyle());
 
   const sessions = new SessionManager({
     onChange: onSessionChange,
@@ -382,9 +404,11 @@ async function start() {
     });
   }
   $('userMenu').addEventListener('click', (event) => {
-    // a theme picked shows at once; the menu stays open, its choice marked
+    // a theme or style picked shows at once; the menu stays open, its choice marked
     const choice = event.target.closest('[data-theme-choice]');
     if (choice) return applyTheme(choice.dataset.themeChoice);
+    const styleChoice = event.target.closest('[data-style-choice]');
+    if (styleChoice) return applyStyle(styleChoice.dataset.styleChoice);
     const button = event.target.closest('[data-open-panel]');
     if (!button) return;
     $('userMenu').hidePopover();
@@ -455,6 +479,14 @@ async function start() {
 
   // the chat
   $('chat').addEventListener('click', (event) => {
+    const welcomeAct = event.target.closest('[data-welcome-act]');
+    if (welcomeAct) {
+      const act = welcomeAct.dataset.welcomeAct;
+      if (act === 'launcher') $('launcherButton').click();
+      else if (act === 'palette') palette.open();
+      else if (act === 'help') workspace.openManual();
+      return;
+    }
     const card = event.target.closest('[data-session]');
     if (card) {
       sessions.loadSession(card.dataset.session);

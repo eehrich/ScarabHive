@@ -12,25 +12,27 @@
 </head>
 <body class="app">
   <header class="app-header">
-    <button id="sessionsToggle" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" aria-controls="sessionsPane" aria-expanded="true" title="Sessions (Ctrl+B)">{{ icon('sidebar-left') }}</button>
-    <a class="app-brand" href="/" aria-label="ScarabHive">{{ logo(22) }}<span>ScarabHive</span></a>
-    <div class="app-session">
-      <button id="headerSessionId" type="button" class="app-session-title pk-truncate" title="Open the session in a panel" disabled>New session</button>
+    <div class="app-header-left">
+      <button id="sessionsToggle" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" aria-controls="sessionsPane" aria-expanded="true" title="Sessions (Ctrl+B)" aria-label="Toggle sessions">{{ icon('sidebar-left') }}</button>
+      <a class="app-brand" href="/" aria-label="ScarabHive">{{ logo(22) }}<span>ScarabHive</span></a>
+      <div class="app-session">
+        <button id="headerSessionId" type="button" class="app-session-title pk-truncate" title="Open the session in a panel" disabled>New session</button>
+      </div>
     </div>
-    <button id="paletteButton" type="button" class="app-search" title="Search panels, sessions and actions">
-      {{ icon('search') }}<span class="pk-grow">Search or run a command</span><kbd class="pk-kbd">Ctrl K</kbd>
+    <button id="paletteButton" type="button" class="app-search" title="Search panels, sessions and actions (Ctrl+K)" aria-label="Search or run a command">
+      {{ icon('search') }}<span class="pk-grow pk-truncate">Search or run a command</span><kbd class="pk-kbd">Ctrl K</kbd>
     </button>
     <div class="app-header-actions">
       <!-- the work area: a panel to open, the panel area beside the chat (mirrors the sessions toggle on the left) -->
-      <button id="launcherButton" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" popovertarget="launcher" title="Open a panel">{{ icon('layout-grid') }}</button>
-      <button id="dockToggle" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" aria-controls="dock" aria-expanded="false" title="Show or hide the panel area (Ctrl+Alt+B)" disabled>{{ icon('sidebar-right') }}</button>
+      <button id="launcherButton" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" popovertarget="launcher" title="Open a panel" aria-label="Open a panel">{{ icon('layout-grid') }}</button>
+      <button id="dockToggle" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" aria-controls="dock" aria-expanded="false" title="Show or hide the panel area (Ctrl+Alt+B)" aria-label="Toggle panel area" disabled>{{ icon('sidebar-right') }}</button>
       <span class="app-header-divider" aria-hidden="true"></span>
       <!-- the app: its manual, the account last -->
       <button id="agentRunsPill" type="button" class="pk-btn pk-btn--ghost pk-btn--sm app-runs" aria-live="polite" hidden></button>
       <button id="agentRunsBell" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" title="Tell me when an agent needs me, also while I look elsewhere" aria-label="Allow notifications about the agents" hidden>{{ icon('bell') }}</button>
       <button id="serverButton" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" title="Server: power off, reload config or restart" aria-label="Server: power off, reload config or restart" hidden>{{ icon('power') }}</button>
-      <button id="helpButton" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" title="Help: the ScarabHive manual">{{ icon('circle-help') }}</button>
-      <button id="userButton" type="button" class="app-avatar" popovertarget="userMenu" title="Account"><span id="userInitials"></span></button>
+      <button id="helpButton" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" title="Help: the ScarabHive manual" aria-label="Help: the ScarabHive manual">{{ icon('circle-help') }}</button>
+      <button id="userButton" type="button" class="app-avatar" popovertarget="userMenu" title="Account" aria-label="Account menu"><span id="userInitials"></span></button>
     </div>
   </header>
 
@@ -39,8 +41,11 @@
     <div id="sessionsResizer" class="app-sessions-resizer" role="separator" aria-orientation="vertical" aria-controls="sessionsPane" aria-label="Resize the sessions pane" tabindex="0"></div>
 
     <main class="app-main">
-      <div id="chatScroll" class="app-chat-scroll">
-        <div id="chat" class="chat" aria-live="polite"></div>
+      <div class="app-chat-stage">
+        <div id="chatScroll" class="app-chat-scroll">
+          <div id="chat" class="chat" aria-live="polite"></div>
+        </div>
+        <button id="scrollBottomBtn" type="button" class="pk-btn pk-btn--sm chat-jump-bottom" title="Jump to the latest message" aria-label="Jump to the latest message" hidden>{{ icon('arrow-down', size='sm') }}<span>Latest</span></button>
       </div>
 
       <!-- the plugins' widgets (web_ui.widget): a row above the input, at its right, each as tall as its page -->
@@ -54,16 +59,21 @@
             <textarea id="task" placeholder="Message the agent…" rows="1" aria-label="Message" autocomplete="off"></textarea>
           </div>
           <div class="composer-bar">
-            <button id="agentPicker" type="button" class="composer-select" title="Agent" aria-haspopup="dialog">{{ icon('workflow', size='sm') }}<span id="agentLabel" class="pk-truncate">Agent</span>{{ icon('chevron-down', size='sm') }}</button>
-            <button id="modelPicker" type="button" class="composer-select" title="Model profile" aria-haspopup="dialog">{{ icon('cpu', size='sm') }}<span id="modelLabel" class="pk-truncate">Model profile</span>{{ icon('chevron-down', size='sm') }}</button>
-            <button id="thinkButton" type="button" class="composer-select" title="Thinking level" aria-haspopup="true" popovertarget="thinkMenu" disabled>{{ icon('brain', size='sm') }}<span id="thinkLabel" class="pk-truncate">Thinking</span>{{ icon('chevron-down', size='sm') }}</button>
-            <div id="thinkMenu" class="pk-menu think-menu" popover role="group" aria-label="Thinking level"></div>
-            <span class="pk-grow"></span>
-            <button id="sessionPanelsButton" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" title="Open this session in a panel" aria-label="Open this session in a panel" aria-haspopup="menu" disabled>{{ icon('panel-right') }}</button>
-            <button id="attachButton" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" title="Attach files" aria-label="Attach files">{{ icon('paperclip') }}</button>
-            <input id="fileInput" type="file" multiple hidden data-extensions='{{ upload_extensions()|tojson }}'>
-            <button id="runBtn" type="submit" class="pk-btn pk-btn--primary pk-btn--icon run-btn" title="Run (Ctrl+Enter)" aria-label="Run">{{ icon('send-horizontal') }}</button>
-            <button id="stopBtn" type="button" class="pk-btn pk-btn--icon stop-btn" title="Stop" aria-label="Stop" style="display: none;">{{ icon('square') }}</button>
+            <div class="composer-pickers">
+              <button id="agentPicker" type="button" class="composer-select" title="Agent" aria-haspopup="dialog">{{ icon('workflow', size='sm') }}<span id="agentLabel" class="pk-truncate">Agent</span>{{ icon('chevron-down', size='sm') }}</button>
+              <button id="modelPicker" type="button" class="composer-select" title="Model profile" aria-haspopup="dialog">{{ icon('cpu', size='sm') }}<span id="modelLabel" class="pk-truncate">Model profile</span>{{ icon('chevron-down', size='sm') }}</button>
+              <button id="thinkButton" type="button" class="composer-select" title="Thinking level" aria-haspopup="true" popovertarget="thinkMenu" disabled>{{ icon('brain', size='sm') }}<span id="thinkLabel" class="pk-truncate">Thinking</span>{{ icon('chevron-down', size='sm') }}</button>
+              <div id="thinkMenu" class="pk-menu think-menu" popover role="group" aria-label="Thinking level"></div>
+            </div>
+            <div class="composer-actions">
+              <span class="composer-shortcut" aria-hidden="true"><kbd class="pk-kbd">Ctrl ↵</kbd></span>
+              <button id="sessionPanelsButton" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" title="Open this session in a panel" aria-label="Open this session in a panel" aria-haspopup="menu" disabled>{{ icon('panel-right') }}</button>
+              <span class="composer-divider" aria-hidden="true"></span>
+              <button id="attachButton" type="button" class="pk-btn pk-btn--ghost pk-btn--icon" title="Attach files" aria-label="Attach files">{{ icon('paperclip') }}</button>
+              <input id="fileInput" type="file" multiple hidden data-extensions='{{ upload_extensions()|tojson }}'>
+              <button id="runBtn" type="submit" class="pk-btn pk-btn--primary pk-btn--icon run-btn" title="Run (Ctrl+Enter)" aria-label="Run">{{ icon('send-horizontal') }}</button>
+              <button id="stopBtn" type="button" class="pk-btn pk-btn--icon stop-btn" title="Stop" aria-label="Stop" style="display: none;">{{ icon('square') }}</button>
+            </div>
           </div>
         </form>
       </div>
@@ -72,12 +82,12 @@
     <div id="dockResizer" class="app-dock-resizer" role="separator" aria-orientation="vertical" hidden></div>
     <section id="dock" class="app-dock" aria-label="Docked panels" hidden>
       <div class="app-dock-bar">
-        <button id="dockCollapse" type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm app-back" title="Back to the chat">{{ icon('arrow-left', size='sm') }}</button>
+        <button id="dockCollapse" type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm app-back" title="Back to the chat" aria-label="Back to the chat">{{ icon('arrow-left', size='sm') }}</button>
         <div class="app-dock-tabs" role="tablist"></div>
         <div class="app-dock-actions">
-          <button id="dockFloat" type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" title="Detach into a window">{{ icon('picture-in-picture-2', size='sm') }}</button>
-          <button id="dockOpenTab" type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" title="Open in a new browser tab">{{ icon('external-link', size='sm') }}</button>
-          <button id="dockHelp" type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm app-dock-help" title="Help for this panel" data-idle>{{ icon('circle-help', size='sm') }}</button>
+          <button id="dockFloat" type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" title="Detach into a window" aria-label="Detach into a window">{{ icon('picture-in-picture-2', size='sm') }}</button>
+          <button id="dockOpenTab" type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" title="Open in a new browser tab" aria-label="Open in a new browser tab">{{ icon('external-link', size='sm') }}</button>
+          <button id="dockHelp" type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm app-dock-help" title="Help for this panel" aria-label="Help for this panel" data-idle>{{ icon('circle-help', size='sm') }}</button>
         </div>
       </div>
       <div class="app-dock-frames"></div>
@@ -94,17 +104,24 @@
   <div id="floatingLayer" class="app-floating-layer"></div>
 
   <div id="launcher" class="app-launcher pk-menu" popover>
-    <div class="pk-search">{{ icon('search') }}<input id="launcherSearch" class="pk-input" type="search" placeholder="Find a panel" aria-label="Find a panel"></div>
-    <div id="launcherList" class="app-launcher-list"></div>
+    <div class="pk-search">{{ icon('search') }}<input id="launcherSearch" class="pk-input" type="search" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="launcherList" placeholder="Find a panel" aria-label="Find a panel"></div>
+    <div id="launcherList" class="app-launcher-list" role="listbox" aria-label="Panels"></div>
   </div>
 
   <div id="userMenu" class="pk-menu" popover>
     <div class="pk-menu-label" id="userMenuName"></div>
     <div id="viewMenu"></div>
+    <div class="app-menu-section-label">Theme</div>
     <div class="app-theme-choice" role="group" aria-label="Theme">
       <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm" data-theme-choice="light" aria-pressed="false">{{ icon('sun', size='sm') }} Light</button>
       <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm" data-theme-choice="dark" aria-pressed="false">{{ icon('moon', size='sm') }} Dark</button>
       <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm" data-theme-choice="system" aria-pressed="false">{{ icon('monitor', size='sm') }} System</button>
+    </div>
+    <div class="app-menu-section-label">Style</div>
+    <div class="app-theme-choice" role="group" aria-label="Style">
+      <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm" data-style-choice="classic" aria-pressed="false">Classic</button>
+      <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm" data-style-choice="apple" aria-pressed="false">Apple</button>
+      <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm" data-style-choice="petrol" aria-pressed="false">Petrol</button>
     </div>
     <hr class="pk-menu-separator">
     <button type="button" class="pk-menu-item" data-open-panel="settings">{{ icon('settings') }} Settings</button>
@@ -116,6 +133,11 @@
   <dialog id="palette" class="pk-dialog app-palette" aria-label="Command palette">
     <div class="pk-search">{{ icon('search') }}<input id="paletteInput" class="pk-input" placeholder="Panels, sessions, agents, actions" autocomplete="off"></div>
     <div id="paletteList" class="app-palette-list" role="listbox"></div>
+    <div class="palette-foot" aria-hidden="true">
+      <span><kbd class="pk-kbd">↑↓</kbd> Navigate</span>
+      <span><kbd class="pk-kbd">↵</kbd> Open</span>
+      <span><kbd class="pk-kbd">Esc</kbd> Close</span>
+    </div>
   </dialog>
 
   <dialog id="picker" class="pk-dialog app-palette" aria-labelledby="pickerTitle">

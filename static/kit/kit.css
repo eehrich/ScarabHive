@@ -56,6 +56,7 @@
   --surface-1: light-dark(#eef0f3, #141820);   /* sidebars, dock */
   --surface-2: light-dark(#ffffff, #1a1f28);   /* windows, cards */
   --surface-3: light-dark(#e4e7ec, #232935);   /* hover, inputs */
+  --panel-bg:  light-dark(#f6f7f9, #141820);   /* panel page body: separates cards from the ground */
   --overlay:   light-dark(rgb(15 23 42 / 0.32), rgb(0 0 0 / 0.55));
 
   --border-subtle:  light-dark(rgb(15 23 42 / 0.08), rgb(255 255 255 / 0.06));
@@ -163,7 +164,7 @@
  * The body, not a table box, is what scrolls sideways: a table box's scrollbar
  * sits at the table's end, often far below the view, so a panel pushed
  * narrow showed its content cut off with no scrollbar in reach. */
-.pk-panel { height: 100vh; height: 100dvh; display: flex; flex-direction: column; background: var(--surface-2); }
+.pk-panel { height: 100vh; height: 100dvh; display: flex; flex-direction: column; background: var(--panel-bg); }
 /* A widget document (kit/widget_base.html): as tall as its content, nothing at all while that is empty -- the shell
  * sizes and hides the frame by it. Its padding sits on content that is there, so an empty widget measures 0. */
 /* flow-root: the body's height holds its children's margins and floats, which would otherwise pass through it */
@@ -255,8 +256,8 @@
 }
 .pk-textarea { height: auto; min-height: 72px; padding: var(--space-2) var(--space-3); resize: vertical; }
 .pk-select { appearance: none; padding-right: var(--space-8);
-  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
-  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='rgb(122,132,146)' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 9px center; background-size: 14px 14px; background-repeat: no-repeat; }
 .pk-input::placeholder, .pk-textarea::placeholder { color: var(--text-muted); }
 .pk-input:hover, .pk-select:hover, .pk-textarea:hover { border-color: var(--border-strong); }
 .pk-input:focus, .pk-select:focus, .pk-textarea:focus { outline: none; border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--accent-subtle); }
@@ -288,16 +289,19 @@
 
 .pk-switch input {
   appearance: none; margin: 0; position: relative; flex: none;
-  width: 30px; height: 18px; border-radius: 9px;
+  width: 34px; height: 20px; border-radius: 999px;
   background: var(--surface-3); border: 1px solid var(--border-default);
-  transition: background var(--duration-fast);
+  cursor: pointer;
+  transition: background var(--duration-fast), border-color var(--duration-fast);
 }
+.pk-switch input:hover:not(:disabled) { border-color: var(--border-strong); }
 .pk-switch input::after {
-  content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%;
-  background: var(--text-secondary); transition: transform var(--duration-fast), background var(--duration-fast);
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--text-secondary); box-shadow: var(--shadow-sm);
+  transition: transform var(--duration-fast), background var(--duration-fast);
 }
 .pk-switch input:checked { background: var(--accent); border-color: transparent; }
-.pk-switch input:checked::after { transform: translateX(12px); background: var(--text-on-accent); }
+.pk-switch input:checked::after { transform: translateX(14px); background: var(--text-on-accent); }
 
 .pk-field { display: flex; flex-direction: column; gap: var(--space-1); }
 /* a switch in a field: as tall as an input in the field beside it, so their help lines start level */
@@ -445,6 +449,11 @@ kbd.pk-kbd {
   animation: pk-pop var(--duration-base) ease-out;
 }
 .pk-toast > .pk-icon { color: var(--toast-accent); margin-top: 2px; }
+.pk-btn.pk-toast-close {
+  flex: none; width: 22px; height: 22px; margin: -2px -4px -2px 0;
+  color: var(--text-muted); opacity: 0.7;
+}
+.pk-btn.pk-toast-close:hover, .pk-btn.pk-toast-close:focus-visible { opacity: 1; color: var(--text-primary); }
 .pk-toast--ok { --toast-accent: var(--ok); }
 .pk-toast--warn { --toast-accent: var(--warn); }
 .pk-toast--error { --toast-accent: var(--danger); }
@@ -507,7 +516,7 @@ button.pk-stat[aria-pressed="true"] { border-color: var(--accent); background: v
 
 /* As wide as the table needs (its cells still wrap first), never a scroll box of its own: the panel body
  * scrolls, and a sticky head sticks to it. clip only rounds the corners. */
-.pk-table-wrap { width: fit-content; min-width: 100%; overflow: clip; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); }
+.pk-table-wrap { width: fit-content; min-width: 100%; overflow: clip; background: var(--surface-2); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); }
 .pk-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
 .pk-table th {
   /* sticky holds at the scroller's content edge: pulled up by its padding, the head meets the top without a gap */
@@ -675,7 +684,7 @@ pk-session { display: inline-flex; align-items: center; gap: var(--space-2); }
 pk-refresh { display: inline-flex; align-items: center; gap: 2px; }
 pk-refresh .pk-refresh-auto { font-variant-numeric: tabular-nums; border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: var(--space-1); }
 /* the chevron joins the interval into one pill and wears its pressed colour */
-pk-refresh .pk-refresh-pick { width: 16px; padding: 0; margin-left: -2px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+pk-refresh .pk-refresh-pick { width: 22px; padding: 0; margin-left: -2px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
 pk-refresh:has(.pk-refresh-auto[aria-pressed="true"]) .pk-refresh-pick { --btn-bg: var(--accent-subtle); --btn-fg: var(--accent-text); }
 .pk-refresh-menu { min-width: 128px; }
 .pk-refresh-menu .pk-menu-item { height: var(--control-h-sm); font-variant-numeric: tabular-nums; }
@@ -728,14 +737,20 @@ pk-refresh:has(.pk-refresh-auto[aria-pressed="true"]) .pk-refresh-pick { --btn-b
 }
 
 /* a section that folds */
-.pk-details { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 0 var(--space-3); }
+.pk-details { background: var(--surface-2); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 0 var(--space-3); }
 .pk-details > summary {
   display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) 0;
   font-size: var(--text-sm); font-weight: 600; cursor: pointer; list-style: none;
+  color: var(--text-primary);
 }
 .pk-details > summary::-webkit-details-marker { display: none; }
-.pk-details > summary::before { content: "▸" / ""; color: var(--text-muted); }
-.pk-details[open] > summary::before { content: "▾" / ""; }
+.pk-details > summary::before {
+  content: ""; flex: none; width: 13px; height: 13px; background: var(--text-muted);
+  -webkit-mask: var(--pk-details-chevron) center / contain no-repeat; mask: var(--pk-details-chevron) center / contain no-repeat;
+  transition: transform var(--duration-fast);
+}
+.pk-details { --pk-details-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E"); }
+.pk-details[open] > summary::before { transform: rotate(90deg); }
 .pk-details[open] { padding-bottom: var(--space-3); }
 
 /* text to read: a comfortable measure, stored line breaks kept */
@@ -931,17 +946,22 @@ table[data-pk-select] > tbody > tr[data-id]:focus-visible { outline: 2px solid v
 /* One of a few, as a segmented control: <div class="pk-segmented" role="radiogroup" aria-label> of <label>s, each
    around its radio (hidden; the label is what is clicked and marked). */
 .pk-segmented {
-  display: inline-flex; flex-wrap: wrap; overflow: hidden; max-width: 100%;
+  display: inline-flex; flex-wrap: wrap; gap: 1px; overflow: hidden; max-width: 100%;
   align-self: flex-start; justify-self: start;  /* as wide as its options in a field's column, not the column */
-  background: var(--surface-2); border: 1px solid var(--border-default); border-radius: var(--radius-md);
+  background: var(--border-subtle); border: 1px solid var(--border-default); border-radius: var(--radius-md);
 }
 .pk-segmented > label {
-  position: relative; display: inline-flex; align-items: center; gap: var(--space-1);
-  padding: var(--space-1) var(--space-3); font-size: var(--text-sm); color: var(--text-secondary); cursor: pointer;
+  position: relative; flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1);
+  min-height: var(--control-h-sm); padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm); color: var(--text-secondary); background: var(--surface-1); cursor: pointer;
+  transition: background var(--duration-fast), color var(--duration-fast);
 }
-.pk-segmented > label + label { border-left: 1px solid var(--border-subtle); }
 .pk-segmented > label:hover { color: var(--text-primary); background: var(--surface-3); }
-.pk-segmented > label:has(input:checked) { color: var(--accent-text); background: var(--accent-subtle); font-weight: 600; }
+.pk-segmented > label:has(input:checked) {
+  color: var(--accent-text);
+  background: linear-gradient(var(--accent-subtle), var(--accent-subtle)), var(--surface-2);
+  font-weight: 600;
+}
 .pk-segmented > label:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
 .pk-segmented > label:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .pk-segmented input { position: absolute; inset: 0; margin: 0; opacity: 0; pointer-events: none; }
@@ -1301,6 +1321,7 @@ pk-guide .token:is(.deleted, .regex) { color: var(--danger); }
   --surface-1: light-dark(#efeff4, #161618);
   --surface-2: light-dark(#ffffff, #1c1c1e);
   --surface-3: light-dark(#e8e8ed, #2c2c2e);
+  --panel-bg:  light-dark(#f5f5f7, #0c0c0e);
   --overlay:   light-dark(rgb(0 0 0 / 0.22), rgb(0 0 0 / 0.5));
 
   --border-subtle:  light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
@@ -1392,13 +1413,28 @@ pk-guide .token:is(.deleted, .regex) { color: var(--danger); }
 [data-style="apple"] .pk-switch input:checked { background: var(--ok); box-shadow: none; }
 [data-style="apple"] .pk-switch input:checked::after { transform: translateX(16px); background: #fff; }
 
-/* tabs: a segmented row, the chosen one raised on a card */
+/* tabs and segmented controls: a segmented track, the chosen one raised on a card */
+[data-style="apple"] .pk-page-header {
+  background: var(--material-thin);
+  -webkit-backdrop-filter: var(--material-blur); backdrop-filter: var(--material-blur);
+}
 [data-style="apple"] .pk-tabs { gap: 2px; padding: 2px; box-shadow: none; background: var(--surface-3); border-radius: calc(var(--radius-md) - 1px); width: fit-content; max-width: 100%; }
 [data-style="apple"] .pk-tab { height: calc(var(--control-h-md) - 4px); line-height: calc(var(--control-h-md) - 4px); border-radius: calc(var(--radius-md) - 3px); transition: background 200ms var(--ease-spring), box-shadow 200ms var(--ease-spring); }
 [data-style="apple"] .pk-tab[aria-selected="true"], [data-style="apple"] .pk-tab[aria-current="page"] {
   background: var(--surface-2); box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
 }
 [data-style="apple"] .pk-tab[aria-selected="true"]::after, [data-style="apple"] .pk-tab[aria-current="page"]::after { content: none; }
+[data-style="apple"] .pk-segmented {
+  gap: 2px; padding: 2px; border-color: transparent; background: var(--surface-3); border-radius: var(--radius-md);
+}
+[data-style="apple"] .pk-segmented > label {
+  border-radius: calc(var(--radius-md) - 2px); background: transparent;
+  transition: background var(--duration-base) var(--ease-spring), box-shadow var(--duration-base) var(--ease-spring), color var(--duration-fast);
+}
+[data-style="apple"] .pk-segmented > label:hover { background: light-dark(rgb(0 0 0 / 0.04), rgb(255 255 255 / 0.06)); }
+[data-style="apple"] .pk-segmented > label:has(input:checked) {
+  color: var(--text-primary); background: var(--surface-2); box-shadow: 0 1px 3px rgb(0 0 0 / 0.14);
+}
 
 /* floating surfaces: the thick material, arriving as a material (blur and scale), not a plain fade */
 [data-style="apple"] :is(.pk-dialog, .pk-menu, .pk-toast) {
@@ -1422,7 +1458,7 @@ pk-guide .token:is(.deleted, .regex) { color: var(--danger); }
 
 /* the viewer asked for less: solid surfaces, no movement in place of a slide or a scale */
 @media (prefers-reduced-transparency: reduce) {
-  [data-style="apple"] :is(.pk-dialog, .pk-menu, .pk-toast) { background: var(--surface-2); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  [data-style="apple"] :is(.pk-dialog, .pk-menu, .pk-toast, .pk-page-header) { background: var(--surface-2); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   :root[data-style="apple"] { --duration-fast: 0ms; --duration-base: 0ms; }
@@ -1431,7 +1467,7 @@ pk-guide .token:is(.deleted, .regex) { color: var(--danger); }
 }
 @media (prefers-contrast: more) {
   :root[data-style="apple"] { --border-subtle: var(--border-strong); --border-default: var(--border-strong); }
-  [data-style="apple"] :is(.pk-input, .pk-select, .pk-textarea, .pk-card) { border-color: var(--border-strong); }
+  [data-style="apple"] :is(.pk-input, .pk-select, .pk-textarea, .pk-card, .pk-segmented) { border-color: var(--border-strong); }
 }
 
 /* ----------------------------------------------------------- style: petrol */
@@ -1445,6 +1481,7 @@ pk-guide .token:is(.deleted, .regex) { color: var(--danger); }
   --surface-1: light-dark(#e8eef0, #0f181c);
   --surface-2: light-dark(#ffffff, #142026);
   --surface-3: light-dark(#dde5e8, #1c2b32);
+  --panel-bg:  light-dark(#f2f5f6, #0f181c);
   --overlay:   light-dark(rgb(10 30 38 / 0.36), rgb(0 0 0 / 0.6));
 
   --border-subtle:  light-dark(rgb(16 42 52 / 0.09), rgb(190 225 235 / 0.07));

@@ -3,48 +3,67 @@
 {% block title %}UI Kit{% endblock %}
 {% block head %}
 <style>
-  .kit-section { display: flex; flex-direction: column; gap: var(--space-3); }
-  .kit-section > h2 { font-size: var(--text-sm); color: var(--text-muted); font-weight: 500; }
+  .kit-section { display: flex; flex-direction: column; gap: var(--space-3); scroll-margin-top: var(--space-4); }
+  .kit-section > h2 { font-size: var(--text-xs); font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
   .kit-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--space-2); }
-  .kit-swatch { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); overflow: hidden; font-size: var(--text-xs); }
+  .kit-swatch { background: var(--surface-2); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); overflow: hidden; font-size: var(--text-xs); box-shadow: var(--shadow-sm); }
   .kit-swatch > div:first-child { height: 40px; }
   .kit-swatch > div:last-child { padding: var(--space-2); font-family: var(--font-mono); }
-  .kit-icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--space-2); }
-  .kit-icons > div { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-xs); color: var(--text-secondary); }
+  .kit-icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: var(--space-2); }
+  .kit-icons > div { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); font-size: var(--text-xs); color: var(--text-secondary); background: var(--surface-2); border: 1px solid var(--border-subtle); }
   .kit-brand { display: flex; align-items: center; gap: var(--space-3); color: var(--brand); }
   .kit-brand span { color: var(--text-primary); font-size: var(--text-xl); font-weight: 600; letter-spacing: -0.02em; }
+  .kit-toc { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+  .kit-toc a { display: inline-flex; align-items: center; height: 26px; padding: 0 var(--space-2); font-size: var(--text-xs); font-weight: 500; color: var(--text-secondary); background: var(--surface-2); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); text-decoration: none; }
+  .kit-toc a:hover { color: var(--text-primary); border-color: var(--border-strong); background: var(--surface-3); }
   .kit-sidebar-main { padding-left: var(--space-3); }
   #kit-sidebar { padding-right: var(--space-3); }
 </style>
 {% endblock %}
 {% block toolbar %}
 <div class="pk-row" role="group" aria-label="Theme">
-  <button type="button" class="pk-btn pk-btn--sm" data-theme-choice="light">{{ icon('sun') }} Light</button>
-  <button type="button" class="pk-btn pk-btn--sm" data-theme-choice="dark">{{ icon('moon') }} Dark</button>
-  <button type="button" class="pk-btn pk-btn--sm" data-theme-choice="system">{{ icon('monitor') }} System</button>
+  <button type="button" class="pk-btn pk-btn--sm" data-theme-choice="light" aria-pressed="false">{{ icon('sun', size='sm') }} Light</button>
+  <button type="button" class="pk-btn pk-btn--sm" data-theme-choice="dark" aria-pressed="false">{{ icon('moon', size='sm') }} Dark</button>
+  <button type="button" class="pk-btn pk-btn--sm" data-theme-choice="system" aria-pressed="false">{{ icon('monitor', size='sm') }} System</button>
 </div>
 <div class="pk-row" role="group" aria-label="Style">
-  <button type="button" class="pk-btn pk-btn--sm" data-style-choice="classic">Classic</button>
-  <button type="button" class="pk-btn pk-btn--sm" data-style-choice="apple">Apple</button>
-  <button type="button" class="pk-btn pk-btn--sm" data-style-choice="petrol">Petrol</button>
+  <button type="button" class="pk-btn pk-btn--sm" data-style-choice="classic" aria-pressed="false">Classic</button>
+  <button type="button" class="pk-btn pk-btn--sm" data-style-choice="apple" aria-pressed="false">Apple</button>
+  <button type="button" class="pk-btn pk-btn--sm" data-style-choice="petrol" aria-pressed="false">Petrol</button>
 </div>
 {% endblock %}
 {% block content %}
 <section class="kit-section">
   <div class="kit-brand">{{ logo(40) }}<span>ScarabHive</span></div>
   <p class="pk-secondary" style="margin:0">Every control a panel needs, in every state. Panels use these classes and the tokens below; they define no colours and no controls of their own.</p>
+  <nav class="kit-toc" aria-label="Kit sections">
+    <a href="#kit-tokens">Tokens</a>
+    <a href="#kit-buttons">Buttons</a>
+    <a href="#kit-forms">Forms</a>
+    <a href="#kit-tabs">Tabs &amp; Tables</a>
+    <a href="#kit-cards">Cards &amp; Stats</a>
+    <a href="#kit-status">Run status</a>
+    <a href="#kit-pipeline">Pipeline</a>
+    <a href="#kit-timeline">Timeline</a>
+    <a href="#kit-steps">Steps &amp; Trees</a>
+    <a href="#kit-detail">Detail</a>
+    <a href="#kit-dialogs">Dialogs</a>
+    <a href="#kit-layout">Layout</a>
+    <a href="#kit-code">Code &amp; YAML</a>
+    <a href="#kit-icons">Icons</a>
+  </nav>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-tokens">
   <h2>Colour tokens</h2>
   <div class="kit-swatches">
-    {% for token in ["surface-0", "surface-1", "surface-2", "surface-3", "text-primary", "text-secondary", "text-muted", "accent", "accent-text", "ok", "warn", "danger", "info", "brand"] %}
+    {% for token in ["surface-0", "surface-1", "surface-2", "surface-3", "panel-bg", "text-primary", "text-secondary", "text-muted", "accent", "accent-text", "ok", "warn", "danger", "info", "brand"] %}
     <div class="kit-swatch"><div style="background: var(--{{ token }})"></div><div>--{{ token }}</div></div>
     {% endfor %}
   </div>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-buttons">
   <h2>Buttons</h2>
   <div class="pk-row">
     <button class="pk-btn pk-btn--primary">{{ icon('plus') }} Primary</button>
@@ -79,7 +98,7 @@
   </div>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-forms">
   <h2>Form controls</h2>
   <form class="pk-form">
     <label class="pk-field"><span class="pk-label">Name</span><input class="pk-input" placeholder="code_review"><span class="pk-help">Shown in the dock.</span></label>
@@ -133,7 +152,7 @@
   </form>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-tabs">
   <h2>Tabs</h2>
   <div class="pk-tabs" role="tablist" data-pk-tabs>
     <button class="pk-tab" role="tab" aria-selected="true" aria-controls="kit-tab-a">Requests <span class="pk-tab-count">128</span></button>
@@ -169,7 +188,7 @@
   </nav>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-cards">
   <h2>Cards, numbers, status</h2>
   <div class="pk-stats">
     <div class="pk-stat"><div class="pk-stat-label">Requests today</div><div class="pk-stat-value">1,284</div></div>
@@ -203,7 +222,7 @@
   <div class="pk-stack" style="max-width: 320px"><span class="pk-skeleton"></span><span class="pk-skeleton" style="width: 70%"></span></div>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-status">
   <h2>Run status</h2>
   <p class="pk-secondary" style="margin:0">One set for runs, stages and jobs: <code class="pk-mono">status(name, {label, pill})</code> in
     panel-kit.js, the <code class="pk-mono">status()</code> macro in templates. Running turns, unless the viewer asked for less motion.</p>
@@ -219,7 +238,7 @@
   </div>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-pipeline">
   <h2>Pipeline</h2>
   <p class="pk-secondary" style="margin:0">Stages as columns, jobs as pills (<code class="pk-mono">.pk-job</code>: a button when it opens
     something), lines between them. Several jobs behind one pill show their count. Narrow, the graph scrolls sideways.</p>
@@ -281,7 +300,7 @@
   </div>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-timeline">
   <h2>Timeline</h2>
   <ol class="pk-timeline">
     <li class="pk-timeline-item"><span class="pk-timeline-icon">{{ icon("git-branch", size="sm") }}</span>
@@ -300,7 +319,7 @@ It reads like a getter.</div></div></li>
   </ol>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-steps">
   <h2>Steps, lists and trees</h2>
   <p class="pk-secondary" style="margin:0">The steps of a process (<code class="pk-mono">.pk-steps</code>, the <code class="pk-mono">steps()</code> macro):
     done carries a tick, warn a "!", the current one is filled and <code class="pk-mono">aria-current="step"</code>.</p>
@@ -336,7 +355,7 @@ It reads like a getter.</div></div></li>
   </ul>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-detail">
   <h2>Detail page</h2>
   <p class="pk-secondary" style="margin:0">One thing's page: <code class="pk-mono">.pk-detail-layout</code> with a header across, the main
     column and a sidebar of facts on the right; narrow, the sidebar goes below.</p>
@@ -365,7 +384,7 @@ It reads like a getter.</div></div></li>
   </div>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-dialogs">
   <h2>Dialogs and toasts</h2>
   <div class="pk-row">
     <button class="pk-btn" data-demo="alert">Alert</button>
@@ -404,7 +423,7 @@ It reads like a getter.</div></div></li>
   </div>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-layout">
   <h2>Page layout</h2>
   <form class="pk-filters">
     <label class="pk-field"><span class="pk-label">Status</span><select class="pk-select"><option>open</option><option>resolved</option></select></label>
@@ -464,7 +483,7 @@ keeps its line breaks.</div>
   <div class="pk-card">{{ skeleton(3) }}</div>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-code">
   <h2>Code, JSON and YAML</h2>
   <pre class="pk-code">POST /events  {"agent_name": "code_review", "task": "Check the open merge request"}</pre>
   <h3>Line numbers and a diff (pk-code--lines)</h3>
@@ -480,7 +499,7 @@ keeps its line breaks.</div>
   <pk-guide guide="scarabhive" node="authoring" style="height: 360px"></pk-guide>
 </section>
 
-<section class="kit-section">
+<section class="kit-section" id="kit-icons">
   <h2>Icons</h2>
   <div class="kit-icons">
     {% for name in icons %}<div>{{ icon(name) }} {{ name }}</div>{% endfor %}
@@ -490,7 +509,7 @@ keeps its line breaks.</div>
 {% block scripts %}
 <script type="module" src="/static/kit/guide.js"></script>
 <script type="module">
-  import { alert, confirm, prompt, toast, jsonView, yamlCode, render, html, setTheme, setStyle, iconPicker, stat, dueBadge, folderPicker } from '/static/kit/panel-kit.js';
+  import { alert, confirm, prompt, toast, jsonView, yamlCode, render, html, setTheme, currentTheme, onThemeChange, setStyle, currentStyle, onStyleChange, iconPicker, stat, dueBadge, folderPicker } from '/static/kit/panel-kit.js';
 
   // stat(): figures drawn by the script; a toggle is a button with aria-pressed
   const kitStats = document.getElementById('kitStats');
@@ -549,14 +568,23 @@ keeps its line breaks.</div>
   // iconPicker: radios, the form's value is the pick
   render(document.getElementById('kitIconPicker'), iconPicker('icon', ['folder', 'scale', 'landmark', 'receipt', 'handshake', 'megaphone', 'calculator', 'building-2', 'piggy-bank', 'euro', 'presentation', 'rocket'], 'scale'));
 
-  // setTheme: remembered in the cookie, and in the shell every panel follows
+  // setTheme / setStyle: remembered in the cookie, synced across the shell, and active choice marked in the toolbar
+  const markTheme = (theme) => document.querySelectorAll('[data-theme-choice]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.themeChoice === theme));
+  });
+  const markStyle = (style) => document.querySelectorAll('[data-style-choice]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.styleChoice === style));
+  });
   document.querySelectorAll('[data-theme-choice]').forEach((button) => {
     button.addEventListener('click', () => setTheme(button.dataset.themeChoice));
   });
-  // setStyle: the same, for the look (classic, apple)
   document.querySelectorAll('[data-style-choice]').forEach((button) => {
     button.addEventListener('click', () => setStyle(button.dataset.styleChoice));
   });
+  markTheme(currentTheme());
+  markStyle(currentStyle());
+  onThemeChange(markTheme);
+  onStyleChange(markStyle);
 
   const demos = {
     alert: () => alert('The queue was paused by an operator.'),

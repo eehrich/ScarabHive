@@ -27,11 +27,14 @@ export class Launcher {
     this.popover = document.getElementById('launcher');
     this.search = document.getElementById('launcherSearch');
     this.list = document.getElementById('launcherList');
-    this.search.addEventListener('input', () => this.render());
+    this.selected = -1;
+    this.search.addEventListener('input', () => { this.selected = this.search.value.trim() ? 0 : -1; this.render(); });
+    this.search.addEventListener('keydown', (event) => this.onSearchKey(event));
     // beforetoggle runs before the first paint of the open popover, toggle only after it
     this.popover.addEventListener('beforetoggle', (event) => {
       if (event.newState !== 'open') return;
       this.search.value = '';
+      this.selected = -1;
       this.render();
     });
     this.popover.addEventListener('toggle', (event) => {
@@ -54,6 +57,68 @@ export class Launcher {
       event.preventDefault();
       event.target.click();
     });
+    this.list.addEventListener('focusin', () => {
+      if (this.selected < 0) return;
+      this.selected = -1;
+      this.highlight();
+    });
+    // Keep keyboard selection aligned when a <details class="launcher-fold"> opens or closes.
+    this.list.addEventListener('toggle', (event) => {
+      const fold = event.target;
+      if (!(fold instanceof HTMLDetailsElement)) return;
+      const current = this.list.querySelector('.launcher-item[data-selected="true"]');
+      const rows = this.rows();
+      if (!current) return;
+      const kept = rows.indexOf(current);
+      if (kept >= 0) this.selected = kept;
+      else this.selected = Math.max(0, rows.indexOf(fold.querySelector(':scope > summary.launcher-item')));
+      this.highlight();
+    }, true);
+  }
+
+  /** Visible selectable rows in the launcher: top-level rows, fold summaries, and members of open folds. */
+  rows() {
+    return [...this.list.querySelectorAll('.launcher-item')]
+      .filter((el) => el.matches('summary') || !el.closest('details:not([open])'));
+  }
+
+  highlight() {
+    const rows = this.rows();
+    if (this.selected >= rows.length) this.selected = rows.length - 1;
+    const active = this.selected >= 0 ? rows[this.selected] : null;
+    this.list.querySelectorAll('.launcher-item').forEach((row, index) => {
+      if (!row.id) row.id = `launcher-opt-${index}`;
+      if (row === active) {
+        row.dataset.selected = 'true';
+        row.setAttribute('aria-selected', 'true');
+      } else {
+        delete row.dataset.selected;
+        row.setAttribute('aria-selected', 'false');
+      }
+    });
+    if (active) {
+      this.search.setAttribute('aria-activedescendant', active.id);
+      active.scrollIntoView({ block: 'nearest' });
+    } else {
+      this.search.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  onSearchKey(event) {
+    const rows = this.rows();
+    if (!rows.length) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      this.selected = this.selected < 0 ? (step > 0 ? 0 : rows.length - 1) : (this.selected + step + rows.length) % rows.length;
+      this.highlight();
+    } else if (event.key === 'Enter') {
+      if (this.selected < 0 && !this.search.value.trim()) return;
+      const target = rows[this.selected >= 0 ? this.selected : 0];
+      if (!target) return;
+      event.preventDefault();
+      target.click();
+    }
   }
 
   open(panelId, options) {
@@ -64,6 +129,7 @@ export class Launcher {
   togglePin(panelId) {
     const pins = readList(PINS_KEY);
     writeList(PINS_KEY, pins.includes(panelId) ? pins.filter((id) => id !== panelId) : [...pins, panelId]);
+    this.selected = -1;
     this.render();
   }
 
@@ -128,5 +194,6 @@ export class Launcher {
     }
     render(this.list, shown.map(([label, items, fold]) => html`
       <div class="launcher-group">${label}</div>${fold ? this.folded(items, pins) : items.map((p) => this.item(p, pins))}`));
+    this.highlight();
   }
 }
