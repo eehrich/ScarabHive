@@ -239,7 +239,7 @@ def _show_costs(ctx: "_ChatContext", renderer: ChatRenderer, loop: asyncio.Abstr
     # Calls without a price, named: the total is not complete.
     unpriced = max(0, samples - known)
 
-    print(f"Session {ctx.session_id} (incl. sub-agents):")
+    print(renderer._colored(f"Session {ctx.session_id} (incl. sub-agents):", "1;36"))
     renderer.println(
         f"  calls        {samples}"
         + (f"  ({estimated} estimated)" if estimated else ""), color="90")
@@ -248,11 +248,12 @@ def _show_costs(ctx: "_ChatContext", renderer: ChatRenderer, loop: asyncio.Abstr
         f"  {renderer.sym['down']}{_short(totals.get('completion_tokens', 0))}"
         f"  cache {totals.get('cache_hit_rate', 0.0):.0f}%", color="90")
     marker = "~$" if estimated else "$"
+    cost_color = "1;33" if (estimated or unpriced) else "1;32"
     renderer.println(f"  cost         {marker}{totals.get('cost', 0.0):.4f}"
-                     + (f"  ({unpriced} unpriced)" if unpriced else ""), color="90")
+                     + (f"  ({unpriced} unpriced)" if unpriced else ""), color=cost_color)
     renderer.commit()
     if estimated:
-        print("  ~ = estimated from config/llm_pricing.yaml, not provider billing")
+        print(renderer._colored("  ~ = estimated from config/llm_pricing.yaml, not provider billing", "90"))
 
 
 def _on_costs(repl: _Repl, payload: str) -> None:

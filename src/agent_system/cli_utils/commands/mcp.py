@@ -12,7 +12,8 @@ from typing import Any
 
 from ...services import ToolServerService, ToolService
 from ...tools.integration import ToolServerIntegration
-from ..common import colorize
+from ...utils.text import shorten
+from ..common import colorize, stream_supports_unicode, supports_color
 from ..event_loop import run_async
 from .table import print_table
 
@@ -40,7 +41,7 @@ async def _mcp_list_servers(tool_server_service: ToolServerService, args: Any) -
                     server["name"],
                     server.get("address", ""),
                     colorize(status, _STATUS_COLOURS.get(status, "90")),
-                    server.get("description", "")
+                    shorten(server.get("description", "") or "", 80, ellipsis="..."),
                 ))
 
             print_table(rows, ["NAME", "ADDRESS", "STATUS", "DESCRIPTION"])
@@ -88,24 +89,27 @@ async def _list_server_tools_via_service(tool_service: ToolService, server_name:
 
         # An error is printed as it is: a table of it would read "No tools available".
         if args.out_format == "table" and "error" not in result:
-            print(f"\nServer: {server_name}")
-            print("=" * (len(server_name) + 8))
+            rule_char = "─" if (supports_color() and stream_supports_unicode(sample="─")) else "-"
+            head_char = "─" if (supports_color() and stream_supports_unicode(sample="─")) else "="
+            print(f"\n{colorize(f'Server: {server_name}', '1;36')}")
+            print(colorize(head_char * (len(server_name) + 8), "90"))
 
             available_tools = result.get("available_tools", [])
             if not available_tools:
-                print("No tools available")
+                print(colorize("No tools available", "90"))
             else:
                 # Only `blocked` filters an external server (ToolService.list_tools)
                 blocked = set(result.get("filtering", {}).get("blocked_tools") or [])
 
-                print(f"\nAvailable Tools ({len(available_tools)}):")
-                print("-" * 30)
+                print(f"\n{colorize(f'Available Tools ({len(available_tools)}):', '1')}")
+                print(colorize(rule_char * 30, "90"))
                 for tool in available_tools:
-                    print(f"  {tool}{' [BLOCKED]' if tool in blocked else ''}")
+                    tag = f" {colorize('[BLOCKED]', '31')}" if tool in blocked else ""
+                    print(f"  {tool}{tag}")
 
                 effective = result.get("effective_tools", available_tools)
-                print(f"\nEffective Tools ({len(effective)}):")
-                print("-" * 30)
+                print(f"\n{colorize(f'Effective Tools ({len(effective)}):', '1')}")
+                print(colorize(rule_char * 30, "90"))
                 for tool in effective:
                     print(f"  {tool}")
         else:

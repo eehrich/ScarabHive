@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from ...config import load_settings
 from ...paths import user_path
 from ...utils import windows_sandbox as ws
+from ..common import colorize
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -92,16 +93,19 @@ def _ended(state: ws.State | None, still_open: Sequence[str] = ()) -> int:
     broken = [project for project in state.projects if not project.ready] if state else []
     stayed = [*(state.released if state else ()), *still_open]
     for project in broken:
-        print(f"\nNOT DONE: commands in {project.root} are refused: "
-              f"{'LEFT above says why' if project.made else 'an earlier setup broke off'}. Then: {project.setup}",
-              file=sys.stderr)
+        msg = (f"NOT DONE: commands in {project.root} are refused: "
+               f"{'LEFT above says why' if project.made else 'an earlier setup broke off'}. Then: {project.setup}")
+        print(f"\n{colorize(msg, '31', sys.stderr)}", file=sys.stderr)
     if still_open:
-        print(f"\nNOT DONE: another project's commands may open files in {', '.join(still_open)}; LEFT above names them. "
-              f"Take their rights back, then repeat the setup.", file=sys.stderr)
+        msg = (f"NOT DONE: another project's commands may open files in {', '.join(still_open)}; LEFT above names them. "
+               f"Take their rights back, then repeat the setup.")
+        print(f"\n{colorize(msg, '31', sys.stderr)}", file=sys.stderr)
     if state and state.released:
-        print(f"\nNOT DONE: entries stayed on {', '.join(state.released)}; LEFT above says why. The next setup or remove tries "
-              f"again.", file=sys.stderr)
-    print(f"\n{'' if broken or stayed else 'Done. '}Restart ScarabHive: its terminals take it at their next start.")
+        msg = (f"NOT DONE: entries stayed on {', '.join(state.released)}; LEFT above says why. The next setup or remove tries "
+               f"again.")
+        print(f"\n{colorize(msg, '31', sys.stderr)}", file=sys.stderr)
+    prefix = "" if broken or stayed else colorize("Done. ", "32")
+    print(f"\n{prefix}Restart ScarabHive: its terminals take it at their next start.")
     return 1 if broken or stayed else 0
 
 
@@ -111,15 +115,15 @@ def _status() -> int:
         print("The Windows sandbox is not set up for this installation. It is optional; commands run as the server's "
               "user.")
         return 0
-    print(f"Windows sandbox, server runs as {state.server}, state in {ws.state_dir()}")
+    print(colorize(f"Windows sandbox, server runs as {state.server}, state in {ws.state_dir()}", "1;36"))
     for project in state.projects:
-        print(f"\n{project.root}\n  account {project.account}")
+        print(f"\n{colorize(project.root, '1')}\n  {colorize('account', '90')} {project.account}")
         for name, folders in (("write", project.writable), ("read", project.readable)):
             for folder in folders:
-                print(f"  {name:5} {folder}")
+                print(f"  {colorize(f'{name:5}', '90')} {folder}")
     problems = ws.problems(state)
     for problem in problems:
-        print(f"\nPROBLEM: {problem}")
+        print(f"\n{colorize(f'PROBLEM: {problem}', '31')}")
     return 1 if problems else 0
 
 

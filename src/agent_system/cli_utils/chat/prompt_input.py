@@ -50,6 +50,36 @@ def _posix_readline_fallback() -> None:
         pass
 
 
+def _prompt_style() -> Any:
+    """Restrained terminal-native prompt_toolkit palette.
+
+    Uses standard ANSI colour names instead of hardcoded RGB boxes so the prompt,
+    completion popup and status bar stay legible on both dark and light themes.
+    """
+    from prompt_toolkit.styles import Style
+
+    return Style.from_dict({
+        "prompt": "bold ansicyan",
+        "prompt.cont": "nobold ansibrightblack",
+        "placeholder": "ansibrightblack italic",
+        "bottom-toolbar": "noreverse fg:ansibrightblack",
+        "bottom-toolbar.agent": "noreverse bold ansicyan",
+        "bottom-toolbar.value": "noreverse fg:default",
+        "bottom-toolbar.dim": "noreverse fg:ansibrightblack",
+        "bottom-toolbar.ok": "noreverse fg:ansigreen",
+        "bottom-toolbar.warn": "noreverse fg:ansiyellow",
+        "bottom-toolbar.err": "noreverse fg:ansired",
+        "bottom-toolbar.badge": "noreverse bold ansiyellow",
+        "completion-menu": "bg:default fg:default",
+        "completion-menu.completion": "bg:default fg:ansicyan",
+        "completion-menu.completion.current": "bg:default fg:default reverse bold",
+        "completion-menu.meta.completion": "bg:default fg:ansibrightblack",
+        "completion-menu.meta.completion.current": "bg:default fg:default reverse",
+        "scrollbar.background": "bg:default",
+        "scrollbar.button": "bg:ansibrightblack",
+    })
+
+
 class _PromptEditor:
     """The prompt's line editor, with the session's history behind it.
 
@@ -67,6 +97,10 @@ class _PromptEditor:
         self._completer = completer
         #: The REPL's loop, so waiting for a line RUNS it -- see _ask.
         self._loop = loop
+        self._ansi: Optional[bool] = None
+        self._style: Any = None
+        self._bottom_toolbar: Optional[Callable[[], Any]] = None
+        self._prompt_continuation: Optional[Callable[[int, int, int], Any]] = None
         # Same bindings as the main prompt: Ctrl-Z also gets a person out of a
         # fence they opened by accident.
         self._continuation = prompt_session_cls(
@@ -81,10 +115,49 @@ class _PromptEditor:
         self.draft = ""
         self.reseed(seed)
 
+    def configure_ui(
+        self,
+        *,
+        ansi: bool = True,
+        bottom_toolbar: Optional[Callable[[], Any]] = None,
+        cont_prompt: str = "... ",
+    ) -> None:
+        """Apply terminal theme, live bottom toolbar and multi-line continuation gutter."""
+        self._ansi = ansi
+        self._style = _prompt_style() if ansi else None
+        self._bottom_toolbar = bottom_toolbar if ansi else None
+
+        def _cont(width: int, _line: int, wrap_count: int) -> Any:
+            # Soft-wrapped single lines indent with spaces; only explicit newlines get the gutter.
+            gutter = (" " * width) if wrap_count > 0 else cont_prompt
+            return [("class:prompt.cont", gutter)] if ansi else gutter
+
+        self._prompt_continuation = _cont
+        self._apply_ui_to_sessions()
+
+    def _apply_ui_to_sessions(self) -> None:
+        color_depth: Any = None
+        if self._ansi is False:
+            from prompt_toolkit.output import ColorDepth
+            color_depth = ColorDepth.DEPTH_1_BIT
+        for session, is_main in ((self._session, True), (self._continuation, False)):
+            if hasattr(session, "style"):
+                session.style = self._style
+            if hasattr(session, "color_depth") and self._ansi is not None:
+                session.color_depth = color_depth
+            if is_main:
+                if hasattr(session, "bottom_toolbar"):
+                    session.bottom_toolbar = self._bottom_toolbar
+                if hasattr(session, "prompt_continuation"):
+                    session.prompt_continuation = self._prompt_continuation
+                if hasattr(session, "reserve_space_for_menu") and self._style is not None:
+                    session.reserve_space_for_menu = 6
+
     def _suggestion_bindings(self) -> Any:
-        """Tab takes the suggestion, only into an empty line: the completer offers nothing there, and
-        keeps Tab everywhere else."""
-        from prompt_toolkit.filters import Condition
+        """Tab or Right-arrow takes the suggestion into an empty default prompt buffer:
+        gated on DEFAULT_BUFFER focus so Ctrl-R history search is never hijacked."""
+        from prompt_toolkit.enums import DEFAULT_BUFFER
+        from prompt_toolkit.filters import Condition, has_focus
         from prompt_toolkit.key_binding import KeyBindings
 
         bindings = KeyBindings()
@@ -94,7 +167,10 @@ class _PromptEditor:
             buffer = getattr(self._session, "default_buffer", None)
             return bool(self.suggestion) and not getattr(buffer, "text", "")
 
-        @bindings.add("tab", filter=offered)
+        accept_filter = has_focus(DEFAULT_BUFFER) & offered
+
+        @bindings.add("tab", filter=accept_filter)
+        @bindings.add("right", filter=accept_filter)
         def _(event: Any) -> None:
             event.current_buffer.insert_text(self.suggestion or "")
 
@@ -120,6 +196,7 @@ class _PromptEditor:
             key_bindings=merge_key_bindings(
                 [b for b in (self._key_bindings, self._suggestion_bindings()) if b is not None]),
             completer=self._completer)
+        self._apply_ui_to_sessions()
 
     def remember(self, text: str) -> None:
         """Record a turn that never passed through the prompt."""
@@ -135,12 +212,22 @@ class _PromptEditor:
 
     def read(self, prompt: str) -> str:
         # Handed over as "" too: prompt_toolkit shows the last one until another replaces it.
-        placeholder = [("fg:ansibrightblack", f"{self.suggestion}   (Tab)")] if self.suggestion else ""
+        if self.suggestion:
+            hint_text = f"{self.suggestion}   (Tab)"
+            if self._ansi is False:
+                placeholder: Any = hint_text
+            else:
+                cls = "class:placeholder" if self._style is not None else "fg:ansibrightblack"
+                placeholder = [(cls, hint_text)]
+        else:
+            placeholder = ""
         draft, self.draft = self.draft, ""
-        return self._ask(self._session, prompt, placeholder=placeholder, default=draft)
+        shown_prompt: Any = [("class:prompt", prompt)] if self._style is not None else prompt
+        return self._ask(self._session, shown_prompt, placeholder=placeholder, default=draft)
 
     def read_continuation(self, prompt: str) -> str:
-        return self._ask(self._continuation, prompt)
+        shown_prompt: Any = [("class:prompt.cont", prompt)] if self._style is not None else prompt
+        return self._ask(self._continuation, shown_prompt)
 
     def _ask(self, session: Any, prompt: str, **options: Any) -> str:
         """Wait for a line ON the REPL's event loop.
@@ -315,28 +402,30 @@ def _piped_reader() -> Callable[[str], str]:
 
 
 def _prompt_key_bindings() -> Any:
-    """Ctrl-Z on Windows: end of input on an empty line, undo in a written one.
+    """Prompt keybindings: Alt+Enter inserts a newline; Ctrl-Z on Windows undoes or exits on empty.
 
-    The end of input is what input() made of it there. Unbound, prompt_toolkit
-    inserts the raw \\x1a, which survives .strip() and goes to the agent as a
-    message. POSIX keeps that default (the terminal's own SIGTSTP never reaches
-    the editor).
+    On Windows, Ctrl-Z ends input on an empty line (as input() does) and undoes in a written one;
+    unbound, prompt_toolkit inserts raw \\x1a, which survives .strip() and goes to the agent as a
+    message. POSIX keeps the terminal's own SIGTSTP for Ctrl-Z.
     """
-    if os.name != "nt":
-        return None
     from prompt_toolkit.enums import DEFAULT_BUFFER
     from prompt_toolkit.key_binding import KeyBindings
 
     bindings = KeyBindings()
 
-    @bindings.add("c-z", save_before=lambda event: False)
-    def _(event: Any) -> None:
-        # Not the focused buffer alone: in a Ctrl-R search that is the empty search line, over a written message.
-        line = event.app.layout.get_buffer_by_name(DEFAULT_BUFFER) or event.current_buffer
-        if line.text:
-            event.current_buffer.undo()
-        else:
-            event.app.exit(exception=EOFError)
+    @bindings.add("escape", "enter")
+    def _newline(event: Any) -> None:
+        event.current_buffer.insert_text("\n")
+
+    if os.name == "nt":
+        @bindings.add("c-z", save_before=lambda event: False)
+        def _(event: Any) -> None:
+            # Not the focused buffer alone: in a Ctrl-R search that is the empty search line, over a written message.
+            line = event.app.layout.get_buffer_by_name(DEFAULT_BUFFER) or event.current_buffer
+            if line.text:
+                event.current_buffer.undo()
+            else:
+                event.app.exit(exception=EOFError)
 
     return bindings
 

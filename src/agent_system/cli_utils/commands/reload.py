@@ -7,6 +7,7 @@ import os
 import sys
 from typing import Any
 
+from ..common import colorize
 from ..event_loop import run_async
 
 
@@ -71,25 +72,26 @@ def run_reload_command(args: Any, config: Any) -> None:
         return
 
     refreshed = report.get("refreshed", [])
-    print("\nConfig reload:")
+    print(f"\n{colorize('Config reload:', '1;36')}")
     if not refreshed:
-        print("  No live server changed (already up to date, or the change needs a restart).")
+        print(colorize("  No live server changed (already up to date, or the change needs a restart).", "90"))
     for item in refreshed:
         changes = item.get("changes", {})
-        print(f"  [ok] {item.get('server')}: {', '.join(sorted(changes.keys()))}")
+        print(f"  {colorize('[ok]', '32')} {colorize(str(item.get('server')), '1')}: {', '.join(sorted(changes.keys()))}")
         for field, ch in changes.items():
-            print(f"       {field}: " + (f"{ch['old']!r} -> {ch['new']!r}" if "new" in ch else "changed"))
+            diff = f"{ch['old']!r} -> {ch['new']!r}" if "new" in ch else "changed"
+            print(f"       {colorize(field + ':', '90')} {diff}")
     unsupported = report.get("unsupported", [])
     if unsupported:
-        print(f"  ({len(unsupported)} server(s) without hot-reload support — a new/changed "
-              f"definition there needs a restart)")
+        print(colorize(f"  ({len(unsupported)} server(s) without hot-reload support -- a new/changed "
+                       f"definition there needs a restart)", "90"))
     waiting = (["auth"] if report.get("auth") else []) + report.get("restart", []) + [
         f"server {name}: no longer in the config" for name in report.get("not_in_config", [])]
     if waiting:
-        print("  Takes effect on a restart:")
+        print(colorize("  Takes effect on a restart:", "33"))
         for what in waiting:
             print(f"    {what}")
     for err in report.get("errors", []):
-        print(f"  [ERR] {err.get('server')}: {err.get('error')}")
+        print(f"  {colorize('[ERR]', '31')} {err.get('server')}: {colorize(str(err.get('error')), '31')}")
     if failed:
         sys.exit(1)

@@ -31,14 +31,13 @@ from agent_system.chat_commands import (
 )
 from agent_system.plugin_commands import (
     collect_plugin_commands,
-    help_lines as _plugin_help_lines,
     run_plugin_command,
     spellings as _plugin_spellings,
 )
 from ...core.session_presence import INPUT_WAITING, wake_text
-from ...llm.model_tiers import ADVANCED, CHOSEN_TIERS, OFF
+from ...llm.model_tiers import ADVANCED, CHOSEN_TIERS, OFF, tier_label
 from ...paths import user_path
-from ...utils.text import printable
+from ...utils.text import cut_to_width, display_width, printable
 from ..agent_runner import wake_message
 from ..common import restore_console_input_mode, snapshot_console_input_mode, supports_color
 from ..event_loop import shut_down_loop
@@ -185,33 +184,148 @@ def _completions_for(ctx: "_ChatContext", skill_names: Sequence[str],
     return []
 
 
+_HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Session", ("new", "session", "sessions", "resume", "title", "cls", "exit")),
+    ("Agent & Model", ("agent", "model", "think", "vars", "tools", "skills", "runs")),
+    ("Conversation", ("history", "last", "copy", "undo", "retry", "rewind", "export")),
+    ("Diagnostics", ("context", "costs")),
+    ("Input & Help", ("attach", "edit", "help")),
+)
+
+
+def _wrap_columns(text: str, width: int) -> list[str]:
+    """Wrap *text* on word boundaries to at most *width* display columns, breaking oversized tokens."""
+    limit = max(width, 1)
+    words = text.split()
+    if not words:
+        return [""]
+    lines: list[str] = []
+    cur = ""
+    used = 0
+    for word in words:
+        piece = word if not cur else f" {word}"
+        if cur and used + display_width(piece) > limit:
+            lines.append(cur)
+            cur, used, piece = "", 0, word
+        while display_width(piece) > limit:
+            head = cut_to_width(piece, limit)
+            if not head:
+                # A single wide glyph (> limit=1) still has to make forward progress.
+                head = piece[0]
+            lines.append(head)
+            piece = piece[len(head):]
+        cur += piece
+        used += display_width(piece)
+    if cur or not lines:
+        lines.append(cur)
+    return lines
+
+
+def _format_help_rows(rows: Sequence[tuple[str, str]], *, indent: int, cols: int,
+                      ansi: bool, col_width: Optional[int] = None) -> list[str]:
+    """Render `(label, summary)` rows aligned into columns or stacked cleanly on narrow panes."""
+    def _style(text: str, code: str) -> str:
+        return f"\x1b[{code}m{text}\x1b[0m" if ansi else text
+
+    label_col = col_width if col_width is not None else max((display_width(label) for label, _ in rows), default=0)
+    prefix = " " * indent
+    gap = 3
+    desc_room = cols - indent - label_col - gap
+    out: list[str] = []
+    for label, summary in rows:
+        label = printable(label)
+        summary = printable(summary)
+        if not summary:
+            for chunk in _wrap_columns(label, max(cols - indent, 1)):
+                out.append(f"{prefix}{_style(chunk, '36')}")
+            continue
+        if desc_room >= 20:
+            wrapped = _wrap_columns(summary, desc_room)
+            pad = " " * max(label_col - display_width(label), 0)
+            out.append(f"{prefix}{_style(label, '36')}{pad}{' ' * gap}{wrapped[0]}")
+            cont_indent = " " * (indent + label_col + gap)
+            for cont in wrapped[1:]:
+                out.append(f"{cont_indent}{cont}")
+        else:
+            # Narrow pane: wrap oversized labels and stack descriptions cleanly indented below.
+            for chunk in _wrap_columns(label, max(cols - indent, 1)):
+                out.append(f"{prefix}{_style(chunk, '36')}")
+            cont_indent = " " * (indent + 2)
+            for cont in _wrap_columns(summary, max(cols - indent - 2, 1)):
+                out.append(f"{cont_indent}{cont}")
+    return out
+
+
 def _help_text(skills: Sequence[str] = (),
-               plugin_commands: Sequence[PluginCommand] = ()) -> str:
-    """Help built from the shared catalogue, plus the terminal-only input hints."""
-    width = max((len(c.display) for c in commands_for(_CLI_SURFACE)), default=0)
-    lines = ["Commands:"]
-    lines += [f"  {c.display:<{width}}   {c.summary}" for c in commands_for(_CLI_SURFACE)]
-    lines += _plugin_help_lines(plugin_commands)
+               plugin_commands: Sequence[PluginCommand] = (),
+               *, ansi: bool = False, width: Optional[int] = None) -> str:
+    """Help built from the shared catalogue, grouped and wrapped to the terminal width."""
+    def _style(text: str, code: str) -> str:
+        return f"\x1b[{code}m{text}\x1b[0m" if ansi else text
+
+    cols = width if width is not None else min(max(shutil.get_terminal_size((96, 24)).columns - 1, 20), 110)
+    available = commands_for(_CLI_SURFACE)
+    by_name = {c.name: c for c in available}
+    cmd_col = max((display_width(c.display) for c in available), default=0)
+
+    lines = [_style("Commands:", "1")]
+    shown_names: set[str] = set()
+    grouped: list[tuple[str, list[Any]]] = []
+    for title, names in _HELP_GROUPS:
+        items = [by_name[n] for n in names if n in by_name]
+        if items:
+            grouped.append((title, items))
+            shown_names.update(n for n in names if n in by_name)
+    leftover = [c for c in available if c.name not in shown_names]
+    if leftover:
+        grouped.append(("Other", leftover))
+
+    for title, items in grouped:
+        lines.append(f"  {_style(title, '90')}")
+        lines.extend(_format_help_rows(
+            [(c.display, c.summary) for c in items],
+            indent=4, cols=cols, ansi=ansi, col_width=cmd_col,
+        ))
+
+    if plugin_commands:
+        plugin_rows = [
+            (
+                f"/{printable(spelling)}"
+                + (f" {printable(c.argument_hint)}" if c.argument_hint else ""),
+                printable(c.summary),
+            )
+            for spelling, c in zip(_plugin_spellings(plugin_commands), plugin_commands)
+        ]
+        lines += ["", _style("Plugin commands:", "1")]
+        lines.extend(_format_help_rows(plugin_rows, indent=2, cols=cols, ansi=ansi))
     if skills:
-        lines += ["", "Skills (run one directly, arguments are passed to it):"]
-        lines += [f"  /{name}" for name in skills]
-    lines += [
-        "",
-        "Input:",
-        '  """               start/end a multi-line message (paste code between them)',
-        "  \\ at line end     continue on the next line",
-        "  //text             send a message that starts with a command word",
-        "",
-        "  Ctrl-C             cancel the running turn; twice at the prompt exits",
-        "",
-        "Manual: /help manual -- or /help <question or topic>",
+        skills_title = "Skills (run one directly, arguments are passed to it):"
+        if display_width(skills_title) <= cols:
+            lines += ["", _style("Skills", "1") + _style(" (run one directly, arguments are passed to it):", "90")]
+        else:
+            lines += ["", _style("Skills:", "1")]
+            lines += [_style(f"  {row}", "90")
+                      for row in _wrap_columns("(run one directly, arguments are passed to it)", max(cols - 2, 1))]
+        lines += [f"  {_style('/' + printable(name), '36')}" for name in skills]
+
+    input_rows = [
+        ("Alt+Enter", "insert a newline without sending"),
+        ('"""', "start/end a multi-line message (paste code between them)"),
+        ("\\ at line end", "continue on the next line"),
+        ("//text", "send a message that starts with a command word"),
+        ("Tab", "complete commands/arguments, or accept a suggested reply"),
+        ("Ctrl-C", "cancel the running turn; twice at the prompt exits"),
     ]
+    lines += ["", _style("Input:", "1")]
+    lines.extend(_format_help_rows(input_rows, indent=2, cols=cols, ansi=ansi))
+    manual_line = "Manual: /help manual -- or /help <question or topic>"
+    lines += [""] + [_style(row, "90") for row in _wrap_columns(manual_line, cols)]
     return "\n".join(lines)
 
 
 def _on_help(repl: _Repl, payload: str) -> None:
     if not payload:
-        print(_help_text(repl.skill_names, repl.ctx.plugin_commands))
+        print(_help_text(repl.skill_names, repl.ctx.plugin_commands, ansi=repl.ansi))
         return
     # The guides, browsed right here: nothing of it reaches the agent or the session.
     from ..help_viewer import open_help
@@ -244,7 +358,11 @@ def _on_cls(repl: _Repl, payload: str) -> None:
             logger.debug("Could not clear the screen", exc_info=True)
             print("(/cls: this terminal cannot be cleared from here)")
             return
-    print(f"{repl.ctx.entry_name} · session {repl.ctx.session_id}")
+    sep = getattr(getattr(repl, "renderer", None), "sym", {}).get("sep", " · ")
+    if repl.ansi:
+        print(f"\x1b[1;36m{repl.ctx.entry_name}\x1b[0m\x1b[90m{sep}session {repl.ctx.session_id}\x1b[0m")
+    else:
+        print(f"{repl.ctx.entry_name}{sep}session {repl.ctx.session_id}")
 
 
 def _on_unknown(repl: _Repl, payload: str) -> None:
@@ -301,6 +419,13 @@ def _run_plugin_command(loop: asyncio.AbstractEventLoop, ctx: "_ChatContext",
         session_id=ctx.session_id, user_id=ctx.session_user), f"/{match.name}")
     if finished:
         print(printable(output, multiline=True))
+        if ctx.last_context is not None:
+            try:
+                from agent_system.chat_actions import measured_context
+                if measured_context(ctx.agent, ctx.session_id).get("is_stale"):
+                    ctx.last_context = None
+            except Exception:
+                logger.debug("Could not check measured_context staleness", exc_info=True)
 
 
 def _close_own_loop(loop: asyncio.AbstractEventLoop) -> None:
@@ -318,6 +443,80 @@ def _close_own_loop(loop: asyncio.AbstractEventLoop) -> None:
     except Exception:
         logger.debug("Event loop teardown failed", exc_info=True)
     loop.close()
+
+
+def _status_toolbar(ctx: "_ChatContext", renderer: ChatRenderer,
+                    editor: Optional["_PromptEditor"]) -> list[tuple[str, str]]:
+    """Compact live status bar rendered below the prompt, fitted to the terminal width.
+
+    Never raises: an exception inside prompt_toolkit's bottom_toolbar callback breaks every redraw.
+    """
+    try:
+        sep = renderer.sym["sep"]
+        cols = max(shutil.get_terminal_size((80, 24)).columns - 1, 1)
+
+        agent_text = cut_to_width(f" {printable(ctx.entry_name or '')}", cols)
+        # Atomic groups (leading separator + value) in priority order so narrow terminals never
+        # leave a dangling separator and high-priority badges (queued attachments, context %) stay visible.
+        groups: list[list[tuple[str, str]]] = [
+            [("class:bottom-toolbar.agent", agent_text)],
+        ]
+        if ctx.attachments:
+            groups.append([("class:bottom-toolbar.dim", sep),
+                           ("class:bottom-toolbar.badge", f"{len(ctx.attachments)} attached")])
+
+        if ctx.last_context:
+            used, window = ctx.last_context
+            if window:
+                pct = round(used * 100 / window)
+                cls = ("class:bottom-toolbar.err" if pct >= 85
+                       else "class:bottom-toolbar.warn" if pct >= 65
+                       else "class:bottom-toolbar.ok")
+                groups.append([("class:bottom-toolbar.dim", sep), (cls, f"ctx {pct}%")])
+            else:
+                groups.append([("class:bottom-toolbar.dim", f"{sep}ctx {token_usage._short(used)}")])
+
+        model_text = printable(ctx.llm_profile or "")
+        thinking = (ctx.llm_params or {}).get("thinking_level")
+        if thinking:
+            t_text = printable(str(thinking))
+            model_text = f"{model_text} ({t_text})" if model_text else f"({t_text})"
+        model_text = cut_to_width(model_text, 26)
+        if model_text:
+            groups.append([("class:bottom-toolbar.dim", sep), ("class:bottom-toolbar.value", model_text)])
+
+        raw_title = ctx.session_title or getattr(ctx, "display_title", None)
+        session_label = printable(raw_title) if raw_title else printable(ctx.session_id or "")
+        session_label = cut_to_width(session_label, 24)
+        if session_label:
+            groups.append([("class:bottom-toolbar.dim", f"{sep}{session_label}")])
+
+        cost = (ctx.total_usage or {}).get("cost")
+        if isinstance(cost, (int, float)) and cost > 0:
+            marker = "~$" if ctx.total_usage.get("cost_is_estimate") else "$"
+            groups.append([("class:bottom-toolbar.dim", f"{sep}{marker}{cost:.4f}")])
+
+        out: list[tuple[str, str]] = []
+        used_cols = 0
+        for group in groups:
+            gw = sum(display_width(text) for _, text in group)
+            if out and used_cols + gw > cols:
+                continue
+            out.extend(group)
+            used_cols += gw
+
+        typed = editor.typed_text() if (editor is not None and hasattr(editor, "typed_text")) else ""
+        offer_accept = bool(editor and getattr(editor, "suggestion", None) and not typed)
+        hint = "Tab/→ accept · /help" if offer_accept else "Alt+Enter newline · /help"
+        if not _draws_unicode(renderer):
+            hint = hint.replace("→", "Right").replace("·", "-")
+        hint_w = display_width(hint)
+        if used_cols + 3 + hint_w <= cols:
+            out.append(("class:bottom-toolbar.dim", " " * (cols - used_cols - hint_w) + hint))
+        return out
+    except Exception:
+        logger.debug("Status toolbar rendering failed", exc_info=True)
+        return []
 
 
 def _open_terminal(ctx: "_ChatContext", loop: asyncio.AbstractEventLoop, renderer: ChatRenderer) -> _Repl:
@@ -338,9 +537,16 @@ def _open_terminal(ctx: "_ChatContext", loop: asyncio.AbstractEventLoop, rendere
         loop=loop,
     ) if interactive else None
     unicode_ok = _draws_unicode(renderer)
+    cont_prompt = "… " if unicode_ok else ". "
+    if editor is not None and hasattr(editor, "configure_ui"):
+        editor.configure_ui(
+            ansi=renderer.ansi,
+            bottom_toolbar=(lambda: _status_toolbar(ctx, renderer, editor)) if ctx.show_status else None,
+            cont_prompt=cont_prompt,
+        )
     return _Repl(
         loop=loop, ctx=ctx, renderer=renderer, editor=editor,
-        prompt="❯ " if unicode_ok else "> ", cont_prompt="… " if unicode_ok else "... ",
+        prompt="❯ " if unicode_ok else "> ", cont_prompt=cont_prompt,
         read_line=editor.read if editor else prompt_input._piped_reader() if piped else None,
         read_cont=editor.read_continuation if editor else None,
         ansi=renderer.ansi, interactive=interactive,
@@ -354,14 +560,34 @@ def _draws_unicode(renderer: ChatRenderer) -> bool:
 
 
 def _print_banner(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
+    cols = renderer._width()
     dash = "─" if _draws_unicode(renderer) else "-"
-    rule = dash * min(shutil.get_terminal_size((80, 20)).columns, 72)
+    sep = renderer.sym["sep"]
+    rule = renderer._colored(dash * min(max(cols - 1, 20), 78), "90")
+
+    head_parts = [renderer._colored(f"Chat with {printable(ctx.entry_name)}", "1;36")]
+    head_parts.append(renderer._colored("Session: ", "90") + printable(ctx.session_id))
+    shown_title = cut_to_width(printable(ctx.session_title or getattr(ctx, "display_title", None) or ""), 32)
+    if shown_title:
+        head_parts.append(renderer._colored(shown_title, "90"))
+    if ctx.session_user != "cli_user":
+        head_parts.append(renderer._colored(f"user {printable(ctx.session_user)}", "90"))
+
+    model_parts = [renderer._colored("LLM: ", "90") + printable(ctx.llm_label())]
+    if ctx.llm_tiers:
+        tiers = printable(", ".join(f"{t}={tier_label(v)}" for t, v in ctx.llm_tiers.items()))
+        model_parts.append(renderer._colored(f"sub-agents: {tiers}", "90"))
+
     print(rule)
-    print(f"Chat with {ctx.entry_name}   LLM: {ctx.llm_label()}   Session: {ctx.session_id}")
-    print("Type /help for commands, /exit to quit. Ctrl-C cancels the running turn.")
+    print(renderer._colored(sep, "90").join(head_parts))
+    print(renderer._colored(sep, "90").join(model_parts))
     if ctx.attachments:
-        print(f"{len(ctx.attachments)} attachment(s) go with the first message "
-              "(/attach lists them).")
+        print(renderer._colored(
+            f"{len(ctx.attachments)} attachment(s) go with the first message (/attach lists them).",
+            "33"))
+    print(renderer._colored(
+        "Type /help for commands, Alt+Enter for newline, /exit to quit. Ctrl-C cancels the running turn.",
+        "90"))
     print(rule)
 
 
@@ -518,8 +744,12 @@ def _run_turn(repl: _Repl, task: Any, *, woken: bool) -> None:
                                     "the session, and the next run answers it.", "90"))
         if editor:  # offered at the next prompt
             editor.suggestion = result.get("reply_suggestion") or None
+        context_fill = result.get("context_tokens")
+        if context_fill:
+            ctx.last_context = (context_fill, result.get("context_window"))
+        elif summary:
+            ctx.last_context = None
         if ctx.show_status:
-            context_fill = result.get("context_tokens")
             print(renderer._colored(
                 token_usage._format_usage(usage, time.monotonic() - started,
                                           renderer.sym,

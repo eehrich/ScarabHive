@@ -554,10 +554,24 @@ class Viewer:
             target = {"guide": found[0], "node": found[1]} if found else None
         return self.open(target) if target else self.search(topic)
 
+    def _keys_bar(self) -> None:
+        if not self.ansi:
+            self.say(KEYS, DIM)
+            return
+        pieces: list[Piece] = []
+        for idx, pair in enumerate(KEYS.split("  ")):
+            if idx:
+                pieces.append(("  ", ()))
+            key, sep, label = pair.partition(" ")
+            pieces.append((key, ("36",)))
+            if sep:
+                pieces.append((f" {label}", DIM))
+        self._print(_join(pieces, True))
+
     def browse(self) -> None:
         """The ``help>`` prompt, until the person goes back to the chat."""
         while True:
-            self.say(KEYS, DIM)
+            self._keys_bar()
             answer = self.read("help> ").strip()
             key = answer.lower()
             if key in ("", "q"):

@@ -70,8 +70,10 @@ class _ChatContext:
         # before the run put it there (repl._ask). /retry sends it again, and neither /retry nor /undo may
         # take the exchange before it for the last one.
         self.refused_task: Any = None
-        # Cumulative usage across the chat, for the exit line.
+        # Cumulative usage across the chat, for the exit line and prompt status bar.
         self.total_usage: dict[str, float] = {}
+        # Last turn's (tokens_in_window, window_size), for the live prompt status bar.
+        self.last_context: Optional[tuple[int, Optional[int]]] = None
         # Files queued by /attach (or --attach) for the next message; they existed when queued.
         self.attachments: list[str] = list(attachments)
         # --llm-params: they go with every profile /model switches to.
@@ -81,6 +83,8 @@ class _ChatContext:
         # --session-title names the session the chat started on, and only it:
         # dropped once written, and when /new or /resume leaves that session.
         self.session_title = session_title
+        # Display-only title kept for the live status bar / banner after save or /resume.
+        self.display_title: Optional[str] = session_title
         # The agent's slash commands. Here so that a line typed during a turn
         # is classified by the same rule as one typed at the prompt.
         self.plugin_commands: list[PluginCommand] = []
@@ -223,7 +227,9 @@ def _open_fresh_session(ctx: "_ChatContext", editor: Optional["_PromptEditor"]) 
         ctx.session_id = fresh
         ctx.was_new_session = True
         ctx.session_title = None
+        ctx.display_title = None
         ctx.refused_task = None
+        ctx.last_context = None
     finally:
         # Wherever a Ctrl-C lands, the session the chat is on stays held and the other one does not.
         _release_session(ctx, previous if ctx.session_id == fresh else fresh)

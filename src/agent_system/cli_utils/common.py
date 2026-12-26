@@ -190,7 +190,10 @@ def supports_color(stream: Any = None) -> bool:
         return False
     if stream is None or color_mode != "auto" or os.environ.get("FORCE_COLOR"):
         return True
-    return stream.isatty()
+    try:
+        return bool(stream.isatty())
+    except Exception:
+        return False
 
 
 def colorize(text: str, color_code: str, stream: Any = None) -> str:
@@ -200,7 +203,18 @@ def colorize(text: str, color_code: str, stream: Any = None) -> str:
     return f"\x1b[{color_code}m{text}\x1b[0m"
 
 
-_PHASE_COLOURS = {"start": "36", "progress": "34", "end": "32", "error": "31"}
+_PHASE_COLOURS = {"start": "36", "progress": "94", "end": "32", "error": "31"}
+
+
+def stream_supports_unicode(stream: Any = None, sample: str = "─│✓✗▸…·●") -> bool:
+    """Whether *stream* (default: stdout) can encode *sample* without falling back to ASCII."""
+    target = sys.stdout if stream is None else stream
+    encoding = getattr(target, "encoding", None) or "utf-8"
+    try:
+        sample.encode(encoding)
+        return True
+    except (UnicodeEncodeError, LookupError):
+        return False
 
 
 def format_status_event(event: Any, stream: Any = None) -> str:
@@ -212,7 +226,7 @@ def format_status_event(event: Any, stream: Any = None) -> str:
         return colorize(f"[{phase}] {text}", "31", stream)
     if level == "warning":
         return colorize(f"[{phase}] {text}", "33", stream)
-    return f"[{colorize(phase, _PHASE_COLOURS.get(phase, '34'), stream)}] {text}"
+    return f"[{colorize(phase, _PHASE_COLOURS.get(phase, '94'), stream)}] {text}"
 
 
 @asynccontextmanager
@@ -268,23 +282,67 @@ def format_error(message: str) -> str:
 _LINE_BREAK_TAG = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _URL_SCHEME = re.compile(r"([a-z][a-z0-9+.-]*):", re.IGNORECASE)
 
+# Restrained ANSI-native Markdown styles: legible on both dark and light terminals,
+# without Rich's centered H1 box or solid-black inline-code rectangles.
+_MARKDOWN_THEME_STYLES = {
+    "markdown.h1": "bold cyan underline",
+    "markdown.h2": "bold cyan",
+    "markdown.h3": "bold",
+    "markdown.h4": "bold dim",
+    "markdown.code": "bold cyan",
+    "markdown.code_block": "default",
+    "markdown.block_quote": "dim italic",
+    "markdown.hr": "dim",
+    "markdown.link": "cyan underline",
+    "markdown.link_url": "dim cyan",
+    "markdown.item.bullet": "cyan",
+    "markdown.item.number": "cyan",
+}
 
-def render_with_rich(markdown_content: str, code_theme: str = "monokai") -> None:
+
+def render_with_rich(markdown_content: str, code_theme: str = "ansi_dark") -> None:
     """Render markdown content with Rich Console (for ANSI terminal display)."""
     try:
         from markdown_it import MarkdownIt
         from rich.console import Console
-        from rich.markdown import Markdown as RichMarkdown
+        from rich.markdown import CodeBlock, Heading, Markdown as RichMarkdown
+        from rich.syntax import Syntax
+        from rich.theme import Theme
+
+        class _LeftHeading(Heading):
+            # Override __rich_console__ directly (rather than only LEVEL_ALIGN) so H1 stays
+            # left-aligned and unboxed on both Rich 13.x and Rich 14.x.
+            def __rich_console__(self, console_obj: Any, options: Any) -> Any:
+                text = self.text.copy()
+                text.justify = "left"
+                yield text
+
+        class _TerminalCodeBlock(CodeBlock):
+            def __rich_console__(self, console_obj: Any, options: Any) -> Any:
+                code = str(self.text).rstrip()
+                kwargs: dict[str, Any] = {"theme": self.theme, "word_wrap": True, "padding": (0, 2)}
+                if self.theme in ("ansi_dark", "ansi_light"):
+                    kwargs["background_color"] = "default"
+                yield Syntax(code, self.lexer_name, **kwargs)
+
+        class _TerminalMarkdown(RichMarkdown):
+            elements = {
+                **RichMarkdown.elements,
+                "heading_open": _LeftHeading,
+                "fence": _TerminalCodeBlock,
+                "code_block": _TerminalCodeBlock,
+            }
 
         # Only show_answer calls this, when --color asks for colours (auto: on a terminal, VT switched on):
         # ANSI codes then, into a pipe on Windows too (Rich would take the console API there, which a pipe
         # ignores) and under NO_COLOR or TERM=dumb, which only the automatic choice honours (get_output_format).
         # Under TERM=dumb Rich would detect no colours at all.
         console = Console(force_terminal=True, legacy_windows=False, no_color=False,
-                          color_system="standard" if dumb_terminal() else "auto")
+                          color_system="standard" if dumb_terminal() else "auto",
+                          theme=Theme(_MARKDOWN_THEME_STYLES))
         # A dumb terminal shows a link's OSC 8 escape as junk: "text (url)" there.
         dumb = dumb_terminal()
-        md = RichMarkdown(markdown_content, code_theme=code_theme, hyperlinks=not dumb)
+        md = _TerminalMarkdown(markdown_content, code_theme=code_theme, hyperlinks=not dumb)
         # As the chat shows it: a single line break stays one, the model meant it (Rich joins the lines);
         # <br> is one too (a table cell's only line break); other HTML is text -- Rich drops it, and with it
         # "--agent <name>" or "List<T>". Rich's own parser without block HTML and images, which the chat has
@@ -373,8 +431,19 @@ def show_answer(text: str) -> None:
 
 def print_agent_response(text: str) -> None:
     """An agent's answer between rules, for agent-run (see show_answer)."""
-    print("\n" + "="*50)
+    if supports_color():
+        import shutil
+        width = min(max(shutil.get_terminal_size((80, 20)).columns - 1, 20), 72)
+        dash = "─" if stream_supports_unicode(sample="─") else "-"
+        rule = colorize(dash * width, "90")
+        print(f"\n{rule}")
+        print(colorize("AGENT RESPONSE:", "1;36"))
+        print(rule)
+        show_answer(text)
+        print(rule)
+        return
+    print("\n" + "=" * 50)
     print("AGENT RESPONSE:")
-    print("="*50)
+    print("=" * 50)
     show_answer(text)
-    print("="*50)
+    print("=" * 50)

@@ -147,19 +147,22 @@ def add_colour_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-color", dest="no_color", action="store_true", help="Disable color output (alias for --color never)")
 
 
-def add_session_args(p: argparse.ArgumentParser, *, names_a_session_by: str, listing_help: str) -> None:
+def add_session_args(p: argparse.ArgumentParser, *, names_a_session_by: str, listing_help: str,
+                     model_target: Any = None, session_target: Any = None) -> None:
     """The agent, model and session options `run`, `chat` and agent-run take alike."""
-    p.add_argument("--agent", dest="agent_override", help="Override the default agent (use agent name from config)")
-    p.add_argument("--llm", dest="llm_profile_override", help="Override the LLM profile (use profile name from llm.yaml)")
-    p.add_argument("-s", "--session", dest="session_id", help=f"Continue an existing session: {names_a_session_by}")
-    p.add_argument("--session-user", dest="session_user", default="cli_user", help="User ID for session storage (default: cli_user)")
-    p.add_argument("--session-title", dest="session_title", help="Title for the new session (auto-generated from task if not provided)")
-    p.add_argument("--force", dest="force", action="store_true",
+    m = model_target or p
+    s = session_target or p
+    m.add_argument("--agent", dest="agent_override", help="Override the default agent (use agent name from config)")
+    m.add_argument("--llm", dest="llm_profile_override", help="Override the LLM profile (use profile name from llm.yaml)")
+    s.add_argument("-s", "--session", dest="session_id", help=f"Continue an existing session: {names_a_session_by}")
+    s.add_argument("--session-user", dest="session_user", default="cli_user", help="User ID for session storage (default: cli_user)")
+    s.add_argument("--session-title", dest="session_title", help="Title for the new session (auto-generated from task if not provided)")
+    s.add_argument("--force", dest="force", action="store_true",
                    help="Run the session even though another process holds it "
                         "(for a lock left behind by a process that hangs)")
     # No type=int: argparse takes the next word before it converts it, and `--list-sessions "a task"` would end on
     # int() instead of listing. parse_listing tells a count from a task.
-    p.add_argument("--list-sessions", dest="list_sessions", nargs="?", const="", default=None, metavar="COUNT|all",
+    s.add_argument("--list-sessions", dest="list_sessions", nargs="?", const="", default=None, metavar="COUNT|all",
                    help=f"List this user's sessions, one line each (default {DEFAULT_LIMIT}, 0 = no limit). "
                         f"{listing_help} Sub-agent sessions are not listed.")
 
@@ -174,37 +177,42 @@ def _days(typed: str) -> Union[int, str]:
 
 
 def _add_agent_session_args(p: argparse.ArgumentParser) -> None:
-    """Arguments shared verbatim between `run` and `chat`."""
+    """Arguments shared verbatim between `run` and `chat`, grouped by topic for readable --help."""
+    model_grp = p.add_argument_group("Agent & model")
+    session_grp = p.add_argument_group("Session")
+    archive_grp = p.add_argument_group("Session archive")
+
     add_session_args(p, names_a_session_by="its ID, the start of it, or its title",
-                     listing_help="Only agents the chat offers; 'all' adds the runs pipelines started.")
-    p.add_argument("--llm-params", dest="llm_params", nargs="+", metavar="KEY=VALUE",
-                   help="Override LLM parameters for this run (e.g. --llm-params thinking_level=max max_tokens=16384). "
-                        "Values are auto-typed (int/float/bool/none); applies to the --llm profile or the agent's default profile.")
-    p.add_argument("--worker-llm", dest="worker_llm", metavar="PROFILE[:LEVEL]",
-                   help="LLM profile for sub-agents on the worker tier, with an optional thinking level "
-                        "(default: each agent's own). Kept with the session; 'default' takes a kept one back.")
-    p.add_argument("--advanced-llm", dest="advanced_llm", metavar="PROFILE[:LEVEL]|off",
-                   help="The same for runs on the advanced tier; 'off' runs none of this session's on an advanced model.")
-    p.add_argument("--max-steps", dest="max_steps", type=int, metavar="N",
-                   help="Step budget for this run, overriding the agent's max_steps. "
-                        "Only for this process -- nothing is written to the YAML.")
+                     listing_help="Only agents the chat offers; 'all' adds the runs pipelines started.",
+                     model_target=model_grp, session_target=session_grp)
+    model_grp.add_argument("--llm-params", dest="llm_params", nargs="+", metavar="KEY=VALUE",
+                           help="Override LLM parameters for this run (e.g. --llm-params thinking_level=max max_tokens=16384). "
+                                "Values are auto-typed (int/float/bool/none); applies to the --llm profile or the agent's default profile.")
+    model_grp.add_argument("--worker-llm", dest="worker_llm", metavar="PROFILE[:LEVEL]",
+                           help="LLM profile for sub-agents on the worker tier, with an optional thinking level "
+                                "(default: each agent's own). Kept with the session; 'default' takes a kept one back.")
+    model_grp.add_argument("--advanced-llm", dest="advanced_llm", metavar="PROFILE[:LEVEL]|off",
+                           help="The same for runs on the advanced tier; 'off' runs none of this session's on an advanced model.")
+    model_grp.add_argument("--max-steps", dest="max_steps", type=int, metavar="N",
+                           help="Step budget for this run, overriding the agent's max_steps. "
+                                "Only for this process -- nothing is written to the YAML.")
+    model_grp.add_argument("--vars", "--template-vars", dest="template_vars", nargs="+", metavar="KEY=VALUE",
+                           help="Template variables for prompt rendering (e.g. --vars lang=German user_name=Alice)")
     # Set by the wake command (core/session_presence.wake_command): nobody typed this run, so it steps aside quietly
     # where a person gets an error.
     p.add_argument("--woken", dest="woken", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--list-archived", dest="list_archived", nargs="?",
-                   const="", default=None, metavar="COUNT",
-                   help=f"List this user's archived conversations (default {DEFAULT_LIMIT}, 0 = all).")
-    p.add_argument("--restore-session", dest="restore_session", metavar="ID",
-                   help="Restore an archived conversation and its sub-agent sessions.")
-    p.add_argument("--archive-sessions", dest="archive_sessions", nargs="?", type=_days,
-                   const="", default=None, metavar="DAYS",
-                   help="Archive this user's conversations that are older than DAYS "
-                        "(default: config session_archive.retention_days). "
-                        "Add --dry-run to see what it would take.")
-    p.add_argument("--dry-run", dest="archive_dry_run", action="store_true",
-                   help="With --archive-sessions: report, change nothing.")
-    p.add_argument("--vars", "--template-vars", dest="template_vars", nargs="+", metavar="KEY=VALUE",
-                   help="Template variables for prompt rendering (e.g. --vars lang=German user_name=Alice)")
+    archive_grp.add_argument("--list-archived", dest="list_archived", nargs="?",
+                             const="", default=None, metavar="COUNT",
+                             help=f"List this user's archived conversations (default {DEFAULT_LIMIT}, 0 = all).")
+    archive_grp.add_argument("--restore-session", dest="restore_session", metavar="ID",
+                             help="Restore an archived conversation and its sub-agent sessions.")
+    archive_grp.add_argument("--archive-sessions", dest="archive_sessions", nargs="?", type=_days,
+                             const="", default=None, metavar="DAYS",
+                             help="Archive this user's conversations that are older than DAYS "
+                                  "(default: config session_archive.retention_days). "
+                                  "Add --dry-run to see what it would take.")
+    archive_grp.add_argument("--dry-run", dest="archive_dry_run", action="store_true",
+                             help="With --archive-sessions: report, change nothing.")
 
 
 def run_args_problem(args: argparse.Namespace) -> Optional[str]:
@@ -260,7 +268,7 @@ def take_agent_word(args: argparse.Namespace, is_agent: Callable[[str], bool]) -
     return None
 
 
-def add_attachment_args(p: argparse.ArgumentParser) -> None:
+def add_attachment_args(p: Any) -> None:
     """One flag for every kind of file, like `/attach` in the chat: the kind is read from the file
     (cli_utils/attachments.py). The flags named after a kind fill the same list and stay out of the help."""
     p.add_argument("--attach", dest="attachments", nargs="+", metavar="PATH",
@@ -281,7 +289,19 @@ def _add_format(p: argparse.ArgumentParser, always_json: str = "") -> None:
 def main_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     """Stage three: the parser with a subparser per command, and the `mcp` subparser, whose help a bare `mcp`
     prints."""
-    parser = argparse.ArgumentParser(description="Agent System CLI")
+    parser = argparse.ArgumentParser(
+        prog="agent-cli",
+        description="ScarabHive Agent System CLI",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  agent-cli chat                       Start an interactive chat\n"
+            "  agent-cli chat coder -s <id>         Resume a session with an agent\n"
+            '  agent-cli "Summarize README.md"      One-shot task (implicit `run`)\n'
+            "  agent-cli runs --watch               Follow active agent runs\n"
+            "  agent-cli plugins list               Inspect discovered plugins\n"
+        ),
+    )
     parser.add_argument("--config", dest="config", default=None, help="Path to config (default: AGENT_CONFIG_PATH, else config/config.yaml)")
     parser.add_argument("-v", "--verbose", action="store_true", help="Print progress messages")
     add_colour_args(parser)
@@ -291,14 +311,35 @@ def main_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     parser.add_argument("--raw", dest="raw", action="store_true", help="Output raw JSON result instead of pretty printing (plugins info: add factory details)")
     subparsers = parser.add_subparsers(dest="subcommand")
 
-    run_parser = subparsers.add_parser("run", help="Run an agent task (default)")
+    run_parser = subparsers.add_parser(
+        "run",
+        help="Run an agent task (default)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            '  agent-cli run "Check disk usage"\n'
+            '  agent-cli run coder "Explain src/app.py" --llm smart\n'
+            '  agent-cli run --session <id> "Follow up"\n'
+        ),
+    )
     _add_agent_and_task(run_parser, "the task to run", RUN_DEFAULT_TASK)
-    add_attachment_args(run_parser)
+    add_attachment_args(run_parser.add_argument_group("Attachments"))
     _add_agent_session_args(run_parser)
 
-    chat_parser = subparsers.add_parser("chat", help="Interactive chat with an agent (stays in the session)")
+    chat_parser = subparsers.add_parser(
+        "chat",
+        help="Interactive chat with an agent (stays in the session)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  agent-cli chat\n"
+            "  agent-cli chat coder --llm smart\n"
+            "  agent-cli chat --session <id or title>\n"
+            "  agent-cli chat --list-sessions\n"
+        ),
+    )
     _add_agent_and_task(chat_parser, "a first message, sent at once", None)
-    add_attachment_args(chat_parser)
+    add_attachment_args(chat_parser.add_argument_group("Attachments"))
     _add_agent_session_args(chat_parser)
 
     runs_parser = subparsers.add_parser(

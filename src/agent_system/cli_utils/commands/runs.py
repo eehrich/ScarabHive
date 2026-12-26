@@ -13,7 +13,7 @@ from typing import Any
 
 from ...run_events import run_event_reader
 from ...run_tree import MARKS, render
-from ..common import ansi_capable_stdout
+from ..common import ansi_capable_stdout, colorize, dumb_terminal, supports_color
 
 #: The runs read, those not ended first -- as many as a page of the web shell starts with.
 RUNS = 60
@@ -34,7 +34,12 @@ def runs_text(out: Any = None) -> str:
     """The runs as they stand, for the terminal ``out`` (its width and what it can show)."""
     out = out or sys.stdout
     width = shutil.get_terminal_size((100, 24)).columns
-    return "\n".join(render(run_event_reader().runs(None, RUNS), width=max(40, width - 1), plain=_plain(out)))
+    return "\n".join(render(
+        run_event_reader().runs(None, RUNS),
+        width=max(40, width - 1),
+        plain=_plain(out),
+        color=supports_color(out),
+    ))
 
 
 def run_runs_command(args: Any, config: Any) -> None:
@@ -43,11 +48,17 @@ def run_runs_command(args: Any, config: Any) -> None:
         print(runs_text())
         return
     # Home and clear where the terminal does that; else (a file, a console that prints the codes) a line between.
-    clear = "\x1b[H\x1b[2J" if ansi_capable_stdout() else "-" * 40 + "\n"
+    is_ansi = ansi_capable_stdout() and not dumb_terminal()
+    clear = "\x1b[H\x1b[2J" if is_ansi else "-" * 40 + "\n"
+    sep = " - " if _plain(sys.stdout) else " · "
+    watch_footer = (
+        f"\n{colorize(f'(watching{sep}every {int(WATCH_S)}s{sep}Ctrl-C to stop)', '90')}\n"
+        if is_ansi else "\n"
+    )
     try:
         while True:
             # One write: the screen does not flicker between the clearing and the list.
-            sys.stdout.write(clear + runs_text() + "\n")
+            sys.stdout.write(clear + runs_text() + watch_footer)
             sys.stdout.flush()
             time.sleep(WATCH_S)
     except KeyboardInterrupt:

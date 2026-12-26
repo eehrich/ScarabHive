@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import difflib
 import logging
+import shutil
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent_system.chat_actions import (
@@ -27,6 +28,7 @@ from agent_system.llm.model_tiers import (
     parse_tier_choice,
     tier_label,
 )
+from ..common import colorize
 from . import context, display, interruptible
 
 if TYPE_CHECKING:
@@ -126,7 +128,15 @@ def _set_tier(ctx: "_ChatContext", tier: str, wanted: str) -> bool:
     return True
 
 
-def _switch_model(ctx: "_ChatContext", payload: str) -> bool:
+def _style_text(text: str, code: str, ansi: Optional[bool]) -> str:
+    if ansi is True:
+        return f"\x1b[{code}m{text}\x1b[0m"
+    if ansi is False:
+        return text
+    return colorize(text, code)
+
+
+def _switch_model(ctx: "_ChatContext", payload: str, *, ansi: Optional[bool] = None) -> bool:
     """Show or change the LLM profile this chat runs on, or one of its sub-agents' tiers; True if it changed.
 
     The next turn reads ctx.llm_override, and the choice goes into the
@@ -141,19 +151,27 @@ def _switch_model(ctx: "_ChatContext", payload: str) -> bool:
         return _set_tier(ctx, tier.lower(), rest.strip())
 
     if not wanted:
-        print(f"LLM: {ctx.llm_label()}")
+        print(f"{_style_text('LLM:', '1', ansi)} {ctx.llm_label()}")
         for tier in CHOSEN_TIERS:
-            print(f"  sub-agents, {tier} tier: {tier_label(ctx.llm_tiers.get(tier))}")
+            print(_style_text(f"  sub-agents, {tier} tier: {tier_label(ctx.llm_tiers.get(tier))}", "90", ansi))
         if not profiles:
-            print("  (no profiles configured)")
+            print(_style_text("  (no profiles configured)", "90", ansi))
             return False
         current = ctx.llm_profile
+        cols = shutil.get_terminal_size((96, 24)).columns
+        name_col = min(max((len(n) for n in profiles), default=12) + 2, 34)
+        desc_room = max(cols - name_col - 6, 20)
         for name in sorted(profiles):
-            marker = "*" if name == current else " "
+            active = name == current
+            marker = _style_text("*", "1;32", ansi) if active else " "
+            pad = " " * max(name_col - len(name), 0)
+            shown_name = (_style_text(name, "1;36", ansi) if active else name) + pad
             description = getattr(profiles[name], "description", "") or ""
-            print(f" {marker} {name:32} {_one_line(description, 60)}")
-        print("  /model <profile> switches; it applies to the next message.")
-        print("  /model worker|advanced <profile> [thinking level] sets a sub-agents' model.")
+            summary = _one_line(description, desc_room)
+            tail = _style_text(summary, "90", ansi) if summary else ""
+            print(f" {marker} {shown_name} {tail}".rstrip())
+        print(_style_text("  /model <profile> switches; it applies to the next message.", "90", ansi))
+        print(_style_text("  /model worker|advanced <profile> [thinking level] sets a sub-agents' model.", "90", ansi))
         return False
 
     if wanted not in profiles:
@@ -173,6 +191,8 @@ def _switch_model(ctx: "_ChatContext", payload: str) -> bool:
         return False
 
     context._choose_llm(ctx, client, wanted, label)
+    if ctx.last_context:
+        ctx.last_context = (ctx.last_context[0], live_context_window(ctx.agent, ctx.llm_override) or None)
     context._note_the_llm(ctx)
     print(f"LLM: {ctx.llm_profile_info}   (from the next message on)")
     return True
@@ -194,7 +214,7 @@ def _agent_for(ctx: "_ChatContext", name: str) -> Any:
     return entry_agent(name, config, registry, ctx.session_service)
 
 
-def _switch_agent(ctx: "_ChatContext", payload: str) -> bool:
+def _switch_agent(ctx: "_ChatContext", payload: str, *, ansi: Optional[bool] = None) -> bool:
     """Show or change the agent this chat talks to; True if it changed.
 
     A switch always starts a new session, which is the caller's part: continued
@@ -205,13 +225,28 @@ def _switch_agent(ctx: "_ChatContext", payload: str) -> bool:
     names = _agent_names(ctx)
 
     if not wanted:
-        print(f"Agent: {ctx.entry_name}")
+        print(f"{_style_text('Agent:', '1', ansi)} {ctx.entry_name}")
         if not names:
-            print("  (this config defines no agents)")
+            print(_style_text("  (this config defines no agents)", "90", ansi))
             return False
+        servers = getattr(getattr(getattr(ctx.agent, "system_config", None), "plugins", None), "servers", None) or {}
+        cols = shutil.get_terminal_size((96, 24)).columns
+        name_col = min(max((len(n) for n in names), default=12) + 2, 32)
+        desc_room = max(cols - name_col - 6, 20)
         for name in names:
-            print(f" {'*' if name == ctx.entry_name else ' '} {name}")
-        print("  /agent <name> switches; the chat starts a new session for it.")
+            active = name == ctx.entry_name
+            marker = _style_text("*", "1;32", ansi) if active else " "
+            pad = " " * max(name_col - len(name), 0)
+            shown_name = (_style_text(name, "1;36", ansi) if active else name) + pad
+            srv = servers.get(name)
+            acfg = getattr(srv, "agent_config", None) if srv is not None else None
+            profile = getattr(acfg, "default_llm_profile", None) if acfg is not None else None
+            desc = getattr(srv, "description", "") or "" if srv is not None else ""
+            meta = f"[{profile}] {desc}".strip() if profile else desc
+            summary = _one_line(meta, desc_room)
+            tail = _style_text(summary, "90", ansi) if summary else ""
+            print(f" {marker} {shown_name} {tail}".rstrip())
+        print(_style_text("  /agent <name> switches; the chat starts a new session for it.", "90", ansi))
         return False
 
     if wanted == ctx.entry_name:
@@ -282,14 +317,20 @@ async def _show_tools(ctx: "_ChatContext", renderer: ChatRenderer, payload: str)
     total = sum(len(v) for _, v in groups)
     print(f"{total} tool(s) available to {ctx.entry_name}"
           + (f" matching '{payload}'" if needle else "") + ":")
+    cols = renderer._width()
     for server, server_tools in groups:
+        # Keeps ANSI "34" for server headings to stay compatible with existing CLI tests that strip \x1b[34m.
         renderer.println(f"{server}", color="34")
+        name_col = min(max((len(str(t.get("name") or "?")) for t in server_tools), default=0), 38)
+        desc_room = max(cols - name_col - 8, 24)
         for tool in server_tools:
-            name = tool.get("name", "?")
+            name = str(tool.get("name") or "?")
             first_line = " ".join((tool.get("description") or "").split())
-            renderer.println(f"  {name}"
-                             + (f"  -- {_one_line(first_line, 70)}" if first_line else ""),
-                             color="90")
+            if first_line:
+                pad = " " * max(name_col - len(name), 0)
+                renderer.println(f"  {name}{pad}  -- {_one_line(first_line, desc_room)}", color="90")
+            else:
+                renderer.println(f"  {name}", color="90")
     renderer.commit()
 
 
@@ -348,7 +389,7 @@ def _show_skills(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
     """What can be run, and which bundles this agent loads: the browser's /skills shows both as well."""
     runnable = _skills_written_since(ctx)
     if runnable:
-        renderer.println("you can run (arguments are passed to the skill):", color="34")
+        renderer.println("you can run (arguments are passed to the skill):", color="36")
         for name in runnable:
             renderer.println(f"  /{name}", color="90")
 
@@ -363,11 +404,11 @@ def _show_skills(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
     on_demand = list(getattr(skills, "on_demand", None) or (
         skills.get("on_demand") if isinstance(skills, dict) else []) or [])
     if always:
-        renderer.println("always (in every prompt):", color="34")
+        renderer.println("always (in every prompt):", color="36")
         for name in always:
             renderer.println(f"  {name}", color="90")
     if on_demand:
-        renderer.println("on demand (description only, body pulled when needed):", color="34")
+        renderer.println("on demand (description only, body pulled when needed):", color="36")
         for name in on_demand:
             renderer.println(f"  {name}", color="90")
     if not always and not on_demand:
@@ -384,6 +425,17 @@ _CONTEXT_LABELS = {
     "tools": "tool schemas",
     "other": "other messages",
 }
+
+
+def _context_bar(used: int, window: int, *, unicode_ok: bool) -> tuple[str, str]:
+    """Visual fill gauge and ANSI colour code for a context window share."""
+    ratio = min(max(used / window, 0.0), 1.0) if window else 0.0
+    width = 16
+    filled = round(ratio * width)
+    bar = ("█" * filled + "░" * (width - filled)) if unicode_ok else ("#" * filled + "." * (width - filled))
+    pct = round(used * 100 / window) if window else 0
+    color = "31" if pct >= 85 else "33" if pct >= 65 else "32"
+    return f"[{bar}]" if not unicode_ok else bar, color
 
 
 async def _show_context(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
@@ -409,32 +461,39 @@ async def _show_context(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
     # /model changes the size, and a share against the other one is not true.
     window = live_context_window(ctx.agent, ctx.llm_override)
     breakdown = context_breakdown(messages, system_prompt=prompt, tools=tools)
+    unicode_ok = renderer.sym is display._UNICODE_SYMBOLS
 
     # Through the renderer and committed at the end: a bare print is invisible
     # to the live region's arithmetic, and the next turn paints over it.
     renderer.println(
-        f"Context of {ctx.session_id} ({ctx.entry_name} on {ctx.llm_label()}):")
+        f"Context of {ctx.session_id} ({ctx.entry_name} on {ctx.llm_label()}):",
+        color="1;36")
     for note in notes:
-        renderer.println(note, color="90")
+        renderer.println(note, color="33")
     if last.get("prompt_tokens"):
         measured_window = last.get("window", 0)
-        share = (f"  ({last['prompt_tokens'] / measured_window:.0%})"
-                 if measured_window else "")
+        pct = round(last["prompt_tokens"] * 100 / measured_window) if measured_window else 0
+        share = f"  ({pct}%)" if measured_window else ""
+        bar_text, bar_color = (_context_bar(last["prompt_tokens"], measured_window, unicode_ok=unicode_ok)
+                               if measured_window else ("", "90"))
         cached = (f", {last['cached']:,} of them cached"
                   if last.get("cached") else "")
+        stale = "   [stale: the context was rewritten since]" if last.get("is_stale") else ""
         renderer.println(
             f"  last call     {last['prompt_tokens']:>8,}"
-            + (f" of {measured_window:,}" if measured_window else "") + share + cached
-            + ("   [stale: the context was rewritten since]"
-               if last.get("is_stale") else ""),
-            color="90")
-    renderer.println("  ---- and what the conversation holds now, estimated ----",
+            + (f" of {measured_window:,}" if measured_window else "") + share
+            + cached
+            + (f"  {bar_text}" if bar_text else "") + stale,
+            color="33" if last.get("is_stale") else bar_color)
+    sep = "────" if unicode_ok else "----"
+    renderer.println(f"  {sep} and what the conversation holds now, estimated {sep}",
                      color="90")
-    _print_context_lines(renderer, breakdown, window)
+    _print_context_lines(renderer, breakdown, window, unicode_ok=unicode_ok)
     renderer.commit()
 
 
-def _print_context_lines(renderer: ChatRenderer, breakdown: dict, window: int) -> None:
+def _print_context_lines(renderer: ChatRenderer, breakdown: dict, window: int,
+                         *, unicode_ok: bool = True) -> None:
     """The estimated split, biggest first, and what it adds up to."""
     parts = sorted(breakdown["parts"].items(), key=lambda kv: -kv[1]["tokens"])
     width = max((len(_CONTEXT_LABELS.get(name, name)) for name, _ in parts), default=0)
@@ -442,22 +501,27 @@ def _print_context_lines(renderer: ChatRenderer, breakdown: dict, window: int) -
         if not part["tokens"]:
             continue
         counted = part["count"]
-        unit = "tools" if name == "tools" else "messages"
+        unit = ("tool" if counted == 1 else "tools") if name == "tools" else (
+            "message" if counted == 1 else "messages")
         detail = f"   {counted} {unit}" if name not in ("system_prompt",) else ""
         renderer.println(
             f"  {_CONTEXT_LABELS.get(name, name):<{width}}  {part['tokens']:>8,}{detail}",
             color="90")
     total = breakdown["total"]
-    renderer.println(f"  {'together':<{width}}  {total:>8,}"
-                     + (f"   of {window:,}  ({total / window:.0%})" if window else ""),
-                     color="90")
+    pct = round(total * 100 / window) if window else 0
+    bar_text, bar_color = (_context_bar(total, window, unicode_ok=unicode_ok)
+                           if window else ("", None))
+    renderer.println(
+        f"  {'together':<{width}}  {total:>8,}"
+        + (f"   of {window:,}  ({pct}%)  {bar_text}" if window else ""),
+        color=bar_color)
 
 
 def _on_agent(repl: _Repl, payload: str) -> None:
     ctx = repl.ctx
     left = dict(vars(ctx))
     try:
-        if _switch_agent(ctx, payload):
+        if _switch_agent(ctx, payload, ansi=repl.ansi):
             print(f"Agent: {ctx.entry_name}   LLM: {ctx.llm_label()}")
             print(f"New session: {context._open_fresh_session(ctx, repl.editor)}")
     finally:
@@ -473,7 +537,7 @@ def _on_think(repl: _Repl, payload: str) -> None:
 
 
 def _on_model(repl: _Repl, payload: str) -> None:
-    if _switch_model(repl.ctx, payload) and not repl.ctx.was_new_session:
+    if _switch_model(repl.ctx, payload, ansi=repl.ansi) and not repl.ctx.was_new_session:
         # At once: the record is what `--session <id>` starts on, and after /exit no turn saves it.
         context._save_now(repl.loop, repl.ctx)
 

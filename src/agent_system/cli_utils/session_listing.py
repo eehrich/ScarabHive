@@ -8,12 +8,13 @@ it.
 from __future__ import annotations
 
 import logging
+import shutil
 import sys
 from collections import Counter
 from typing import Any, Callable, Optional
 
 from ..utils.text import cut_to_width, display_width, pad_to_width, printable
-from .common import local_time
+from .common import colorize, local_time, supports_color
 
 logger = logging.getLogger(__name__)
 
@@ -110,20 +111,43 @@ def most_left_out(left_out: list) -> Optional[tuple[str, int]]:
     return top[0] if top else None
 
 
-def format_session_line(entry: dict, current_session_id: Optional[str] = None) -> str:
+def format_session_line(entry: dict, current_session_id: Optional[str] = None, *,
+                        width: int = _LINE_BUDGET, color: bool = False) -> str:
     """One session, one line -- whatever the record holds: titles are text of the session's user, with line
     breaks, control characters and wide ones."""
     sid = printable(entry.get("session_id") or "?")
-    marker = "*" if current_session_id and sid == current_session_id else " "
+    is_current = bool(current_session_id and sid == current_session_id)
+    marker = "*" if is_current else " "
     when = local_time(entry.get("updated_at"))
     count = entry.get("message_count")
     if count is None:
         count = len(entry.get("messages") or [])
-    agent = cut_to_width(printable(entry.get("agent_name") or "?"), _AGENT_WIDTH)
-    head = (f" {marker} {pad_to_width(sid, _SID_WIDTH)} {when:<16} {count:>4} msg  "
-            f"{pad_to_width(agent, _AGENT_WIDTH)} ")
+    agent = cut_to_width(printable(entry.get("agent_name") or "") or "?", _AGENT_WIDTH)
+    sid_col = pad_to_width(sid, _SID_WIDTH)
+    when_col = f"{when:<16}"
+    msg_col = f"{count:>4} msg"
+    agent_col = pad_to_width(agent, _AGENT_WIDTH)
+    head_plain = f" {marker} {sid_col} {when_col} {msg_col}  {agent_col} "
     title = printable(entry.get("title") or "") or "Untitled"
-    return (head + cut_to_width(title, _LINE_BUDGET - display_width(head))).rstrip()
+    title_text = cut_to_width(title, max(0, width - display_width(head_plain)))
+    if not color:
+        return (head_plain + title_text).rstrip()
+    styled_marker = f"\x1b[1;32m{marker}\x1b[0m" if is_current else marker
+    styled_sid = f"\x1b[{'1;36' if is_current else '36'}m{sid_col}\x1b[0m"
+    styled_meta = f"\x1b[90m{when_col} {msg_col}\x1b[0m"
+    # Keep trailing padding outside the ANSI reset so .rstrip() matches plain width when title is empty.
+    agent_pad = agent_col[len(agent):]
+    styled_agent = f"\x1b[1m{agent}\x1b[0m{agent_pad}" if (is_current and agent) else agent_col
+    return f" {styled_marker} {styled_sid} {styled_meta}  {styled_agent} {title_text}".rstrip()
+
+
+def _listing_width() -> int:
+    try:
+        if sys.stdout.isatty():
+            return min(max(shutil.get_terminal_size((_LINE_BUDGET, 24)).columns - 1, 40), 140)
+    except Exception:
+        pass
+    return _LINE_BUDGET
 
 
 async def print_sessions(
@@ -161,20 +185,22 @@ async def print_sessions(
 
     listable, left_out = split_for_chat(sessions, shown, current_session_id)
     printed = listable if limit <= 0 else listable[:limit]
-    print(f"Sessions for '{user_id}' ({len(printed)} of {len(listable)}):")
+    use_color = supports_color()
+    width = _listing_width()
+    print(colorize(f"Sessions for '{user_id}' ({len(printed)} of {len(listable)}):", "1;36"))
     for entry in printed:
-        print(format_session_line(entry, current_session_id))
+        print(format_session_line(entry, current_session_id, width=width, color=use_color))
     rest = len(listable) - len(printed)
     if rest > 0 and more_hint:
-        print(f"   ... {rest} more -- {more_hint}")
+        print(colorize(f"   ... {rest} more -- {more_hint}", "90"))
     most = most_left_out(left_out)
     if most:
         # The agent's name gives way to the budget, as a session line's title does.
         agent, count = most
         head = f"   ({len(left_out)} more on agents not meant for chat, most "
         tail = f" {count}" + (f" -- {everything_hint}" if everything_hint else "") + ")"
-        room = max(0, min(_AGENT_WIDTH, _LINE_BUDGET - len(head) - len(tail)))
-        print(head + cut_to_width(printable(agent), room) + tail)
+        room = max(0, min(_AGENT_WIDTH, width - len(head) - len(tail)))
+        print(colorize(head + cut_to_width(printable(agent), room) + tail, "90"))
     if footer:
-        print(footer)
+        print(colorize(footer, "90"))
     return list(sessions)

@@ -60,10 +60,10 @@ def _render_tool_call(renderer: ChatRenderer, call: Any, full: bool) -> None:
             inner = ", ".join(f"{k}={one_line(v, 40)}" for k, v in data.items())
         else:
             inner = one_line(arguments or "", 80)
-        renderer.println(f"  → {name}({one_line(inner, 100)})", color="34")
+        renderer.println(f"  → {name}({one_line(inner, 100)})", color="36")
         return
 
-    renderer.println(f"→ {name}", color="34")
+    renderer.println(f"→ {name}", color="36")
     if not isinstance(data, dict):
         for line in str(arguments or "").splitlines():
             renderer.println(f"    {line}", color="90")
@@ -132,7 +132,7 @@ def _show_history(ctx: "_ChatContext", renderer: ChatRenderer, payload: str) -> 
         print("No agent exchanges in this session yet.")
         return
 
-    print(f"Last {seen} exchange(s) of session {ctx.session_id}:")
+    print(renderer._colored(f"Last {seen} exchange(s) of session {ctx.session_id}:", "1;36"))
     for message in messages[start:]:
         role = getattr(message, "role", "?")
         text = message_text(message).strip()
@@ -149,16 +149,16 @@ def _show_history(ctx: "_ChatContext", renderer: ChatRenderer, payload: str) -> 
             if not text:
                 continue
             renderer.println("")
-            renderer.println(f"› {text}")
+            renderer.println(f"› {text}", color="1;36")
         elif role == "assistant":
             if text:
-                renderer.println(text, color="90")
+                renderer.println(text)
             for call in getattr(message, "tool_calls", None) or []:
                 _render_tool_call(renderer, call, full=False)
         elif role == "tool":
             _render_tool_result(renderer, message, full=False)
     renderer.commit()
-    print("(/last shows the last turn's tool traffic in full)")
+    print(renderer._colored("(/last shows the last turn's tool traffic in full)", "90"))
 
 
 def _show_last(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
@@ -376,6 +376,7 @@ def _take_back(repl: _Repl, command: str, payload: str) -> Optional[Any]:
         return None
     if repl.editor:
         repl.editor.suggestion = None  # it answered the answer that is gone
+    ctx.last_context = None
     asked = typed_text(dropped).strip()
     print(renderer._colored(f"(dropped: {one_line(asked, 70)})", "90"))
     # The record has to match what the agent now holds, or the

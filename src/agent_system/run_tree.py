@@ -21,6 +21,7 @@ ENDED_S = 3600
 #: for a terminal that cannot show the first.
 MARKS = {"working": "●", "quiet": "◌", "needs": "?", "done": "✓", "cancelled": "■", "failed": "✕"}
 PLAIN = {"working": "*", "quiet": "~", "needs": "?", "done": "+", "cancelled": "-", "failed": "x"}
+_MARK_COLOURS = {"working": "32", "quiet": "33", "needs": "1;35", "done": "32", "cancelled": "90", "failed": "31"}
 
 
 def working(runs: list[dict[str, Any]]) -> list[tuple[dict[str, Any], int]]:
@@ -105,16 +106,24 @@ def _said(run: dict[str, Any], lang: str) -> str:
     return ("Handed over to you" if state == "handed_over" else "Failed") + why
 
 
-def _mark(run: dict[str, Any], marks: dict[str, str]) -> str:
+def _mark_kind(run: dict[str, Any]) -> str:
     if run["state"] in ACTIVE:
-        return marks["quiet" if run.get("silent") else "working"]
+        return "quiet" if run.get("silent") else "working"
     if run.get("needs_you"):
-        return marks["needs"]
-    return marks["done" if run["state"] == "done" else "cancelled" if run["state"] == "cancelled" else "failed"]
+        return "needs"
+    return "done" if run["state"] == "done" else "cancelled" if run["state"] == "cancelled" else "failed"
+
+
+def _mark(run: dict[str, Any], marks: dict[str, str]) -> str:
+    return marks[_mark_kind(run)]
+
+
+def _ansi(text: str, code: str, enabled: bool) -> str:
+    return f"\x1b[{code}m{text}\x1b[0m" if enabled and code and text else text
 
 
 def render(runs: list[dict[str, Any]], *, now: Optional[datetime] = None, width: int = 100, lang: str = "en",
-           plain: bool = False) -> list[str]:
+           plain: bool = False, color: bool = False) -> list[str]:
     """The runs as lines for a terminal ``width`` wide: three groups, each only when it has something."""
     marks = PLAIN if plain else MARKS
     dot, cut = (" - ", "...") if plain else (" · ", "…")
@@ -123,24 +132,38 @@ def render(runs: list[dict[str, Any]], *, now: Optional[datetime] = None, width:
     def row(run: dict[str, Any], depth: int = 0) -> None:
         indent = "  " * (depth + 1)
         time = since(run.get("ended") if run["state"] in FINAL else run.get("started"), now)
-        head = f"{indent}{_mark(run, marks)} {printable(run.get('agent') or 'agent')}"
+        kind = _mark_kind(run)
+        mark = marks[kind]
+        head = f"{indent}{mark} {printable(run.get('agent') or 'agent')}"
         title = printable(run.get("title") or "")
         if title:
             head += f"{dot}{title}"
         room = max(10, width - len(time) - 2)
         head = pad_to_width(fit_to_width(head, room, ellipsis=cut), room)
-        lines.append(f"{head}  {time}".rstrip())
+        if color:
+            if head.startswith(indent + mark):
+                styled_head = f"{indent}{_ansi(mark, _MARK_COLOURS[kind], True)}{head[len(indent) + len(mark):]}"
+            else:
+                styled_head = head
+            styled_time = _ansi(time, "90", True)
+            lines.append(f"{styled_head}  {styled_time}".rstrip() if time else styled_head.rstrip())
+        else:
+            lines.append(f"{head}  {time}".rstrip())
         said = says(run, lang)
         if said:
-            lines.append(fit_to_width(f"{indent}    {said}", width, ellipsis=cut))
+            fitted = fit_to_width(f"{indent}    {said}", width, ellipsis=cut)
+            said_colour = ("31" if run["state"] in ("failed", "handed_over")
+                           else "33" if run.get("needs_you") or run.get("silent")
+                           else "90")
+            lines.append(_ansi(fitted, said_colour, color))
 
-    def group(title: str, rows: list[tuple[dict[str, Any], int]]) -> None:
+    def group(title: str, rows: list[tuple[dict[str, Any], int]], heading_colour: str = "1") -> None:
         if rows:
-            lines.append(f"{title} ({len(rows)})")
+            lines.append(_ansi(f"{title} ({len(rows)})", heading_colour, color))
             for run, depth in rows:
                 row(run, depth)
 
-    group("At work", working(runs))
-    group("Needs you", [(run, 0) for run in waiting(runs)])
-    group("Just ended", [(run, 0) for run in ended(runs, now=now)])
+    group("At work", working(runs), "1;36")
+    group("Needs you", [(run, 0) for run in waiting(runs)], "1;35")
+    group("Just ended", [(run, 0) for run in ended(runs, now=now)], "1")
     return lines or ["Nothing at work."]

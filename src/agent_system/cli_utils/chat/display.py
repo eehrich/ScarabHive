@@ -29,6 +29,8 @@ _UNICODE_SYMBOLS = {"run": "▸", "ok": "✓", "err": "✗", "think": "✻", "cu
                     "sep": " · ", "up": "↑", "down": "↓"}
 _ASCII_SYMBOLS = {"run": ">", "ok": "+", "err": "x", "think": "*", "cut": "...",
                   "sep": ", ", "up": "in ", "down": "out "}
+_UNICODE_THINK_FRAMES = ("✳", "✢", "✶", "✻")
+_ASCII_THINK_FRAMES = ("|", "/", "-", "\\")
 
 
 def _pick_symbols(out: TextIO) -> dict[str, str]:
@@ -76,6 +78,7 @@ class ChatRenderer:
         self._thinking_active = False
         self._thinking_tokens = 0
         self._thinking_t0 = 0.0
+        self._thinking_frame = 0
         self._last_paint = 0.0
         # What the person is typing, shown on the cursor's resting line while a
         # turn runs. It carries no newline, so it never enters _total/_lines.
@@ -288,7 +291,7 @@ class ChatRenderer:
 
         if phase in ("start", "progress"):
             line = self._fit(f"{self.sym['run']} {server}: {message}", indent)
-            self._paint(key, self._colored(line, "34"))
+            self._paint(key, self._colored(line, "36"))
         elif phase == "end":
             line = self._fit(f"{self.sym['ok']} {server}: {message}", indent)
             if level == "warning":
@@ -314,6 +317,7 @@ class ChatRenderer:
             self._thinking_active = True
             self._thinking_tokens = 0
             self._thinking_t0 = now
+            self._thinking_frame = 0
             self._last_paint = 0.0
         self._thinking_tokens += 1
         if self.ansi and (now - self._last_paint) >= _PAINT_INTERVAL_S:
@@ -335,9 +339,16 @@ class ChatRenderer:
 
     def _paint_thinking(self, final: bool) -> None:
         secs = int(time.monotonic() - self._thinking_t0)
-        label = "Thought" if final else "Thinking" + self.sym["cut"]
+        if final:
+            glyph = self.sym["think"]
+            label = "Thought"
+        else:
+            frames = _UNICODE_THINK_FRAMES if self.sym is _UNICODE_SYMBOLS else _ASCII_THINK_FRAMES
+            glyph = frames[self._thinking_frame % len(frames)]
+            self._thinking_frame += 1
+            label = "Thinking" + self.sym["cut"]
         text = self._fit(
-            f"{self.sym['think']} {label} "
+            f"{glyph} {label} "
             f"(~{self._thinking_tokens} tokens{self.sym['sep']}{secs}s)"
         )
         self._paint(_THINKING_KEY, self._colored(text, "90"))

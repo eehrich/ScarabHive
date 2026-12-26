@@ -16,7 +16,7 @@ from agent_system.auth.database import setup_database, user_db_path, UserDatabas
 from agent_system.auth.models import UserCreate, UserInDB, UserUpdate, UserRole, validation_reasons
 from agent_system.cli_utils.agent_runner import exit_if_reader_left
 from agent_system.cli_utils.commands.table import print_table
-from agent_system.cli_utils.common import colorize, local_time
+from agent_system.cli_utils.common import colorize, local_time, stream_supports_unicode, supports_color
 from agent_system.config.settings import load_settings
 from agent_system.services.user_data import Removal, refuse_name_with_data
 from agent_system.utils.text import fit_to_width, printable
@@ -33,7 +33,23 @@ CONFIG_PATH: Optional[str] = None
 
 #: Columns a full name may take in the table: stored ones have any length.
 _NAME_WIDTH = 40
-_ROLE_COLOURS = {UserRole.ADMIN: "35", UserRole.USER: "36", UserRole.GUEST: "37"}
+_ROLE_COLOURS = {UserRole.ADMIN: "35", UserRole.USER: "36", UserRole.GUEST: "90"}
+
+
+def _echo(message: str = "", *, err: bool = False) -> None:
+    """Echo *message* while honouring agent-cli's --color / FORCE_COLOR mode (click strips ANSI into pipes)."""
+    stream = sys.stderr if err else sys.stdout
+    typer.echo(message, err=err, color=supports_color(stream))
+
+
+def _ok_mark() -> str:
+    glyph = "✓" if stream_supports_unicode(sample="✓") else "+"
+    return colorize(glyph, "32")
+
+
+def _warn_mark() -> str:
+    glyph = "⚠️" if stream_supports_unicode(sample="⚠️") else "!"
+    return colorize(glyph, "33")
 
 
 def _fail(message: str, code: int = 1) -> NoReturn:
@@ -86,7 +102,7 @@ def _echo_user(user: UserInDB, *labels: str) -> None:
         "Last Login": local_time(user.last_login, with_seconds) or "Never",
     }
     for label in labels or lines:
-        typer.echo(f"  {label}: {lines[label]}")
+        _echo(f"  {colorize(label + ':', '90')} {lines[label]}")
 
 
 def _role(name: str) -> UserRole:
@@ -161,7 +177,7 @@ def create_user(
     db = get_configured_db()
     refuse_name_with_data(user_data.username, archive_root=_archive_root())
     created_user = db.create_user(user_data)
-    typer.echo("✓ User created successfully:")
+    _echo(f"{_ok_mark()} User created successfully:")
     _echo_user(created_user, "ID", "Username", "Email", "Role", "Active")
 
 
@@ -184,7 +200,7 @@ def delete_user(
     try:   # before the first line, which fails when stdout's reader left
         removal = _remove_data(user.username)
     finally:
-        typer.echo(f"✓ User '{username}' deleted successfully.")
+        _echo(f"{_ok_mark()} User '{username}' deleted successfully.")
     _report(removal)
 
 
@@ -288,7 +304,7 @@ def update_user(
     updated_user = db.update_user(user.id, UserUpdate(**given))
     if not updated_user:
         _fail(f"Failed to update user '{username}'.")
-    typer.echo(f"✓ User '{username}' updated successfully.")
+    _echo(f"{_ok_mark()} User '{username}' updated successfully.")
     _echo_user(updated_user, "Email", "Full Name", "Role", "Active")
     if password is not None:
         typer.echo("  Logins made with the old password have ended; its API key is revoked.")
@@ -301,7 +317,7 @@ def user_info(
 ):
     """Show detailed user information."""
     user = _user_or_exit(get_configured_db(), username)
-    typer.echo(f"User Information: {username}")
+    _echo(colorize(f"User Information: {username}", "1;36"))
     _echo_user(user)
 
 
@@ -315,9 +331,9 @@ def generate_api_key(
     api_key = db.generate_user_api_key(_user_or_exit(db, username).id)
     if not api_key:
         _fail(f"Failed to generate API key for user '{username}'.")
-    typer.echo(f"✓ API key generated for user '{username}':")
-    typer.echo(f"\n  {api_key}\n")
-    typer.echo("⚠️  Save this key securely. It will not be shown again!")
+    _echo(f"{_ok_mark()} API key generated for user '{username}':")
+    _echo(f"\n  {colorize(api_key, '1;36')}\n")
+    _echo(f"{_warn_mark()}  {colorize('Save this key securely. It will not be shown again!', '33')}")
 
 
 @app.command("revoke-api-key")
@@ -336,4 +352,4 @@ def revoke_api_key(
         return
     if not db.revoke_user_api_key(user.id):
         _fail(f"Failed to revoke API key for user '{username}'.")
-    typer.echo(f"✓ API key revoked for user '{username}'.")
+    _echo(f"{_ok_mark()} API key revoked for user '{username}'.")

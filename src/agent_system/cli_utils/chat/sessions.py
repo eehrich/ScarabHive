@@ -128,6 +128,7 @@ async def _set_session_title(ctx: _ChatContext, title: str) -> bool:
     if ctx.was_new_session or ctx.session_manager is None:
         # Nothing on disk yet: the title goes along with the first save.
         ctx.session_title = title
+        ctx.display_title = title
         print(f"Title: {title}   (written with the first message)")
         return True
     try:
@@ -138,6 +139,7 @@ async def _set_session_title(ctx: _ChatContext, title: str) -> bool:
         return False
     # The record is written; a later save must not put the old one back.
     ctx.session_title = title
+    ctx.display_title = title
     print(f"Title: {title}")
     return True
 
@@ -221,7 +223,19 @@ async def _resume_session(ctx: _ChatContext, session_id: str) -> bool:
     ctx.last_saved, ctx.last_saved_agent = session_id, ctx.entry_name  # it has a record: the farewell names it
     ctx.was_new_session = False
     ctx.session_title = None
+    resumed_title = next(
+        (entry.get("title") for entry in ctx.recent_sessions if entry.get("session_id") == session_id),
+        None,
+    )
+    if resumed_title is None and ctx.session_manager is not None:
+        try:
+            record = await ctx.session_manager.load_session(ctx.session_user, session_id)
+            resumed_title = (record or {}).get("title")
+        except Exception:
+            logger.debug("Could not read resumed title for %s", session_id, exc_info=True)
+    ctx.display_title = resumed_title
     ctx.refused_task = None
+    ctx.last_context = None
     tiers_changed = stored_tiers != ctx.llm_tiers
     left_a_pick = back_to_own and ctx.llm_override is not None
     if back_to_own:
@@ -279,7 +293,7 @@ async def _handle_vars(ctx: _ChatContext, renderer: ChatRenderer, payload: str) 
     if not current:
         renderer.println("No session variables set.", color="90")
     else:
-        renderer.println(f"Session variables ({ctx.session_id}):", color="34")
+        renderer.println(f"Session variables ({ctx.session_id}):", color="36")
         width = max(len(key) for key in current)
         for key in sorted(current):
             # Long, to see the value; capped, because a plugin may park a large

@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Tuple
 
 from ...plugins import discover_all_plugins
 from ...utils.text import shorten
-from ..common import colorize
+from ..common import colorize, stream_supports_unicode
 from .table import print_table
 
 
@@ -100,27 +100,28 @@ def _print_plugin_info(args: Any, servers: Dict[str, Any], plugins: Dict[str, An
         }
         out = {"name": target, "metadata": meta, **factory_info, "enabled": enabled_flag}
         if args.out_format == "table":
-            print(f"NAME: {target}")
+            print(f"{colorize('NAME:', '1;36')} {target}")
             for k, v in out.items():
                 if k == "name":
                     continue
-                print(f"{k.upper()}: {v}")
+                print(f"{colorize(k.upper() + ':', '90')} {v}")
             return
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return
 
     if args.out_format == "table":
-        print(f"NAME: {target}")
+        print(f"{colorize('NAME:', '1;36')} {target}")
         # Every line, also a blank one: the output keeps its shape.
-        print(f"DESCRIPTION: {meta.get('description', '')}")
-        print(f"VERSION: {meta.get('version', '')}")
-        print(f"ENABLED: {_enabled_cell(enabled_flag)}")
+        print(f"{colorize('DESCRIPTION:', '90')} {meta.get('description', '')}")
+        print(f"{colorize('VERSION:', '90')} {meta.get('version', '')}")
+        print(f"{colorize('ENABLED:', '90')} {_enabled_cell(enabled_flag)}")
         return
     print(json.dumps({"name": target, "metadata": meta, "enabled": enabled_flag}, indent=2, ensure_ascii=False))
 
 
 def _print_plugin_table(listing: List[Dict[str, Any]]) -> None:
     """One row per plugin type, its instances indented below it where there are several."""
+    branch = "  ├─ " if stream_supports_unicode(sample="├─") else "  |- "
     rows: List[Tuple[str, str, str, str]] = []
     for p in listing:
         desc = _clipped(p.get("description") or "")
@@ -129,7 +130,7 @@ def _print_plugin_table(listing: List[Dict[str, Any]]) -> None:
         instances = p.get("instances", [])
         if instances:
             for inst in instances:
-                inst_name = f"  ├─ {inst.get('instance_name', '')}"
+                inst_name = f"{branch}{inst.get('instance_name', '')}"
                 inst_desc = _clipped(inst.get("description", ""))
                 rows.append((inst_name, _enabled_cell(inst.get("enabled", False)), inst_desc, ""))
 

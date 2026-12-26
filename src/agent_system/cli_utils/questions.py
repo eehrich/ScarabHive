@@ -82,7 +82,7 @@ def question_lines(public: Dict[str, Any], *, sub_agent: bool = False) -> List[L
     the warning, the choices marked, how to answer."""
     form = public["form"]
     who = f" ({public.get('agent')})" if sub_agent and public.get("agent") else ""
-    lines: List[Line] = [(f"? {form.get('prompt', '')}{who}", "35")]
+    lines: List[Line] = [(f"? {form.get('prompt', '')}{who}", "1;35")]
     detail = form.get("detail")
     if detail:
         lines += [(f"    {row}", "90") for row in str(detail).splitlines()]

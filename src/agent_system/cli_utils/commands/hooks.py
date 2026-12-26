@@ -11,6 +11,7 @@ import sys
 from typing import Any
 
 from agent_system.cli_utils.commands.table import print_table
+from agent_system.cli_utils.common import colorize, stream_supports_unicode
 from agent_system.cli_utils.event_loop import run_async
 from agent_system.hooks import get_hook_registry, HookType
 from agent_system.tools.integration import ToolServerIntegration
@@ -32,10 +33,13 @@ def _hooks_list(args: Any) -> None:
     if not hooks:
         print("No hooks registered")
         return
+    unicode_ok = stream_supports_unicode(sample="✓✗")
+    yes_mark = colorize("✓" if unicode_ok else "+", "32")
+    no_mark = colorize("✗" if unicode_ok else "x", "31")
     print_table([(
         info["name"],
         hook_type,
-        "✓" if info["enabled"] else "✗",
+        yes_mark if info["enabled"] else no_mark,
         f"{info['timeout']}s",
         _order_cell(info["order"]),
         shorten(info["description"] or "", 53, ellipsis="..."),
