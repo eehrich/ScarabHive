@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from agent_system.paths import data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
-from agent_system.utils.params import as_restriction
+from agent_system.utils.params import as_bool, as_restriction
 from agent_system.utils.path_sandbox import is_device_name
 
 from .files import _file_sig, _retry_sharing_violation
@@ -127,7 +127,7 @@ class JsonStoreBase(SchemaBasedToolServer):
         # write protection survives a restart because session ids are restored
         # on continue. A namespace missing from memory is lazily reloaded from
         # disk in _bucket(). Undo history stays volatile by design.
-        self._persist: bool = bool(config_dict.get("persist", True))
+        self._persist: bool = as_bool(config_dict.get("persist"), True, name="persist", strict=True)
         self._storage_dir: Path = (
             Path(str(config_dict.get("storage_path") or data_path("json_store")))
             / self._safe_filename(name))

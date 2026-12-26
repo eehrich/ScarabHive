@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from agent_system.core.schema_base_mixin import config_defaults_from_schema
 from agent_system.hooks.plugin_hook import PluginHook
+from agent_system.utils.params import as_bool
 
 from .schema_based import SchemaBasedToolServer
 
@@ -76,7 +77,7 @@ class SchemaBasedHookToolServer(SchemaBasedToolServer, PluginHook):
         """Whether this hook runs at all. From the config unless set."""
         if self._hook_enabled is not None:
             return self._hook_enabled
-        return bool(self.config.get("enabled", True))
+        return as_bool(self.config.get("enabled", True))
 
     @enabled.setter
     def enabled(self, value: bool) -> None:

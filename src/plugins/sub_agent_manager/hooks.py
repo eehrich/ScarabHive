@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from agent_system.hooks.plugin_hook import HookContext, HookResult
 from agent_system.llm.message_roles import DEVELOPER
 from agent_system.llm.models import ChatMessage
+from agent_system.utils.params import as_bool
 
 from .manager import OPEN_STATUSES, SubAgentManager
 
@@ -67,14 +68,14 @@ class SubAgentContextInjector:
         self.allowed_agents = allowed_agents or []
 
         # Configuration options
-        self.enabled = self.config.get("enabled", True)
+        self.enabled = as_bool(self.config.get("enabled", True))
         self.max_sub_agents_shown = self.config.get("max_sub_agents_shown", 10)
-        self.show_completed = self.config.get("show_completed", False)
+        self.show_completed = as_bool(self.config.get("show_completed", False))
         self.format = self.config.get("format", "markdown")
         # Announce only a run that ended, not a spawn or a continue. Whether an
         # ending is unread and not yet announced is the server's to say (its job
         # table), as the injector is built anew for every call.
-        self.only_run_ends = bool(self.config.get("only_run_ends", False))
+        self.only_run_ends = as_bool(self.config.get("only_run_ends", False))
         self.announce_ending = announce_ending or (lambda _instance_id: False)
         # Marks the injected message so this instance recognises exactly its
         # own previous block -- never a tool result or user text that quotes
@@ -90,7 +91,7 @@ class SubAgentContextInjector:
         #     planning: [plan_designer, plan_reviewer]
         #     interfaces: [api_designer, api_reviewer]
         phase_filtering = phase_filtering_config or {}
-        self.phase_filtering_enabled = phase_filtering.get("enabled", False)
+        self.phase_filtering_enabled = as_bool(phase_filtering.get("enabled", False))
         self.phase_variable = phase_filtering.get("phase_variable", "workflow_phase")
         self.phase_agents = phase_filtering.get("phase_agents", {})
 

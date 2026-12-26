@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Tuple
 
 from agent_system.hooks import SchemaBasedPluginHook, HookContext, HookResult
+from agent_system.utils.params import as_bool
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +54,8 @@ class RequestLoggerPlugin(SchemaBasedPluginHook):
         config = self.get_config()
         self.log_level = logging.getLevelNamesMapping().get(
             str(config.get('log_level', 'INFO')).upper(), logging.INFO)
-        self.log_message_content = bool(config.get('log_message_content', True))
-        self.log_timing = bool(config.get('log_timing', True))
+        self.log_message_content = as_bool(config.get('log_message_content', True))
+        self.log_timing = as_bool(config.get('log_timing', True))
         self.max_content_preview = min(1000, max(10, int(config.get('max_content_preview', 100))))
 
     def _preview(self, text: str) -> str:

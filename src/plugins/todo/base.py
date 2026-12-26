@@ -12,6 +12,7 @@ from uuid import uuid4
 from agent_system.core.session_ids import is_session_id
 from agent_system.paths import data_path
 from agent_system.tools.hook_tool_server import SchemaBasedHookToolServer
+from agent_system.utils.params import as_bool
 
 from .models import StorageError, TaskCollection
 
@@ -51,8 +52,8 @@ class TodoBase(SchemaBasedHookToolServer):
             getattr(server_config, "storage_path", None) or data_path("todos")
         )
         self._max_tasks = int(getattr(server_config, "max_tasks_per_session", 1000))
-        self._enable_deps = bool(getattr(server_config, "enable_dependencies", True))
-        self._auto_save = bool(getattr(server_config, "auto_save", True))
+        self._enable_deps = as_bool(getattr(server_config, "enable_dependencies", True))
+        self._auto_save = as_bool(getattr(server_config, "auto_save", True))
 
         # In-memory cache: session_id → TaskCollection
         # Limited to prevent memory leaks - sessions are persisted to disk

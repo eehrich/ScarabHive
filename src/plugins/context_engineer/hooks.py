@@ -17,6 +17,7 @@ from typing import Any
 
 from agent_system.hooks import SchemaBasedPluginHook
 from agent_system.paths import data_path
+from agent_system.utils.params import as_bool
 
 from .compaction import (
     CompactionConfig,
@@ -186,7 +187,7 @@ class ContextEngineerPlugin(
         # real data/context_engineer and swept 18,000 local session
         # directories before this default was 0.
         self._session_data_ttl_days = int(merged.get("session_data_ttl_days", 0))
-        self.enable_semantic_search = bool(merged.get("enable_semantic_search", False))
+        self.enable_semantic_search = as_bool(merged.get("enable_semantic_search", False))
         self.core_memory_max_tokens = int(merged.get("core_memory_max_tokens", 2000))
         self._storage_base = Path(merged.get("storage_path") or data_path("context_engineer"))
         # Named sets of values an agent's override picks with `profile:`

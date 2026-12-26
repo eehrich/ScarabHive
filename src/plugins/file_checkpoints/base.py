@@ -24,6 +24,7 @@ from agent_system.hooks import HookContext, HookResult, SchemaBasedPluginHook
 from agent_system.servers.agent.components.session_tracking import session_chain
 from agent_system.servers.agent.components.status_forwarding import run_is_live, run_streams
 from agent_system.services.user_data import register_user_data_holder
+from agent_system.utils.params import as_bool
 
 from .cleanup import clear_lost_caches, clear_stale_scratch
 from .fs import ABSENT, DIR, State
@@ -353,7 +354,7 @@ class CheckpointsBase(SchemaBasedPluginHook):
         # Destructive, so off unless the operator asks for it.
         self.retention_days = float(config.get("retention_days", 0) or 0)
         self.untracked_tools = tuple(str(p) for p in (config.get("untracked_tools") or ()))
-        self.snapshot_untracked = bool(config.get("snapshot_untracked", True))
+        self.snapshot_untracked = as_bool(config.get("snapshot_untracked", True))
         self.snapshot_limits = Limits(
             file_bytes=self.max_file_bytes,
             files=max(1, int(config.get("snapshot_max_files", 5000))),

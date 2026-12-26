@@ -28,6 +28,7 @@ from typing import Any, Dict, List, TYPE_CHECKING
 
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.plugins import capabilities
+from agent_system.utils.params import as_bool
 
 from .connection import MCPConnectionError
 from .elicitation import Elicitation, ElicitBroker
@@ -93,7 +94,7 @@ class MCPClientServer(SchemaBasedToolServer):
         #: A server's questions to the person while its tool runs (elicitation.py); off: not offered.
         self.questions = ElicitBroker()
         elicit = None
-        if getattr(server_config, "elicitation", True) is not False:
+        if as_bool(getattr(server_config, "elicitation", True), True):
             elicit = Elicitation(name, self.questions, self.answer_url,
                                  timeout=_positive_float(getattr(server_config, "elicitation_timeout", None), 300.0)).ask
 

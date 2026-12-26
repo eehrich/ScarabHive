@@ -42,6 +42,7 @@ from agent_system.llm.message_roles import is_injected_note
 from agent_system.llm.models import ChatMessage
 from agent_system.servers.agent.components.data_notice import model_copy, read_so_far
 from agent_system.utils.fields import field_of
+from agent_system.utils.params import as_bool
 
 logger = logging.getLogger(__name__)
 
@@ -537,7 +538,7 @@ class ToolPreloadPlugin(SchemaBasedPluginHook):
         :func:`derived_placeholders`, beneath each rule's own groups."""
         max_calls = int(config.get("max_calls_per_turn",
                                    DEFAULT_MAX_CALLS_PER_TURN))
-        dedup = config.get("dedup", True)
+        dedup = as_bool(config.get("dedup", True))
         already = self._calls_in_history(messages) if dedup else set()
         ctx_vars = ctx_vars or {}
 

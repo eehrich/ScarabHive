@@ -13,6 +13,8 @@ from agent_system.utils.vector_store import (
     VectorStoreError,
 )
 
+from agent_system.utils.params import as_bool
+
 from .index_pass import IndexPass
 from .index_records import _changes_since
 from .safe_write import _in_thread
@@ -64,9 +66,9 @@ class IndexDriver(IndexPass):
         without it walks the tree for nothing.
         """
         if (not self._indexing_started and
-            self.config.get("enable_semantic_search", True) and
-            self.config.get("enable_indexing", True) and
-            self.config.get("index_on_startup", True)):
+            as_bool(self.config.get("enable_semantic_search", True)) and
+            as_bool(self.config.get("enable_indexing", True)) and
+            as_bool(self.config.get("index_on_startup", True))):
             try:
                 # Try to create task if event loop is running
                 self._indexing_task = asyncio.create_task(self._background_indexer())
@@ -89,7 +91,7 @@ class IndexDriver(IndexPass):
         # books nothing. Asking for a full one on the first run threw away a
         # build that had died half way in this very process -- the retry a
         # minute later cleared the collection the checkpoints had kept.
-        if self.config.get("enable_semantic_search", True):
+        if as_bool(self.config.get("enable_semantic_search", True)):
             try:
                 await self._opened()
             except VectorStoreError as e:
@@ -221,8 +223,8 @@ class IndexDriver(IndexPass):
         # A consumer, not a builder: `enable_indexing: false` is how an
         # instance says it only READS an index another one keeps. Updating it
         # here anyway would put two writers on one collection.
-        if not (self.config.get("enable_indexing", True)
-                and self.config.get("enable_semantic_search", True)):
+        if not (as_bool(self.config.get("enable_indexing", True))
+                and as_bool(self.config.get("enable_semantic_search", True))):
             return None
         if not self.file_mtimes:
             # Nothing booked: the first build is the background indexer's, and
@@ -298,7 +300,7 @@ class IndexDriver(IndexPass):
                               "changed or show their old content. grep_search reads the "
                               "files themselves.")
             return answer
-        if not self._index_built and not self.config.get("enable_indexing", True):
+        if not self._index_built and not as_bool(self.config.get("enable_indexing", True)):
             # A reader runs no pass, so nothing else would ever tell it that
             # the owner's build has finished since it opened the store.
             self._index_built = self._shared_build_finished()

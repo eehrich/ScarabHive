@@ -3,6 +3,7 @@
 import logging
 
 from agent_system.hooks.plugin_hook import HookContext, HookResult
+from agent_system.utils.params import as_bool
 
 from .reads import TodoReads
 
@@ -49,7 +50,7 @@ class TodoPrompt(TodoReads):
             filter_status = settings.get("filter_status", [
                 "not-started", "in-progress", "blocked"
             ])
-            include_completed = settings.get("include_completed", False)
+            include_completed = as_bool(settings.get("include_completed", False))
             format_type = settings.get("format", "markdown")
 
             # Query tasks from current session

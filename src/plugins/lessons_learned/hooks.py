@@ -7,6 +7,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from agent_system.hooks.plugin_hook import HookContext, HookResult
+from agent_system.utils.params import as_bool
 
 from .base import _BOOKED_APPLICATIONS_KEPT, EXTRACTION_BUDGET, _after
 from .prompt_builder import build_lesson_prompt
@@ -157,8 +158,8 @@ class LessonHooks(LessonRepository):
             config = context.hook_config or {}
             min_turns = config.get("min_turns", 5)
             max_lessons = config.get("max_lessons_per_session", 5)
-            auto_approve = config.get("auto_approve", False)
-            extraction_enabled = config.get("enabled", True)
+            auto_approve = as_bool(config.get("auto_approve", False))
+            extraction_enabled = as_bool(config.get("enabled", True))
 
             if not extraction_enabled:
                 return HookResult(success=True, modified=False)

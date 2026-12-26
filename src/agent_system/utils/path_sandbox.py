@@ -857,6 +857,8 @@ class PathSandbox:
 
 
 _T = TypeVar("_T")
+#: The folders a BoundRoot keeps a sandbox for; one that is dropped is made again on its next call.
+_HELD_FOLDERS = 256
 
 
 class BoundRoot(Generic[_T]):
@@ -913,6 +915,9 @@ class BoundRoot(Generic[_T]):
         """Cached narrowed sandbox/validator confined to *folder*."""
         cached = self._held_cache.get(folder)
         if cached is None:
+            # A run may have a folder of its own: the oldest go. From a copy, another thread may add one meanwhile.
+            for oldest in list(self._held_cache)[:1 - _HELD_FOLDERS]:
+                self._held_cache.pop(oldest, None)
             cached = self._held_cache[folder] = self._make_held(folder)
         return cached
 

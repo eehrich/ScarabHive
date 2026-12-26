@@ -540,6 +540,23 @@ def test_runs_store_target_and_place_and_filter_by_them(app):
     assert [r["session_id"] for r in routes_server.runs("local", place={"project": "alpha", "phase": "triage"})] == [sid1]
 
 
+@pytest.mark.parametrize("is_async", [False, True])
+def test_a_target_the_place_hook_does_not_find_is_a_404_and_starts_nothing(app, is_async):
+    def gone(task, target):
+        raise LookupError(f"no {target}")
+
+    async def gone_async(task, target):
+        gone(task, target)
+
+    route = next(r for r in app.routes if getattr(r, "path", None) == "/p/ai/{task}/run")
+    route.endpoint.__self__.server.ai_place = gone_async if is_async else gone
+    client = TestClient(app, raise_server_exceptions=False)
+    client.post("/p/ai/assess", json={"mode": "ai"})
+    refused = client.post("/p/ai/assess/run", json={"target": "VULN-7"})
+    assert (refused.status_code, refused.json()) == (404, {"detail": "no VULN-7"})
+    assert client.get("/p/ai/runs").json()["runs"] == []
+
+
 def test_without_ai_place_hook_target_is_kept_and_place_is_empty(app):
     client = TestClient(app)
     client.post("/p/ai/assess", json={"mode": "ai"})

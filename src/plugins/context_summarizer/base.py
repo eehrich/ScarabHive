@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent_system.hooks import HookContext, SchemaBasedPluginHook
+from agent_system.utils.params import as_bool
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ class SummarizerBase(SchemaBasedPluginHook):
         self.chunk_size = int(config.get('summarization_chunk_size', 10))
         self.max_chunks = int(config.get('max_chunks', 10))  # Limit parallel LLM calls
         self.preserve_recent = int(config.get('preserve_recent_count', 10))
-        self.preserve_system = bool(config.get('preserve_system_messages', True))
+        self.preserve_system = as_bool(config.get('preserve_system_messages', True))
         self.llm_profile = str(config.get('llm_profile', 'turbo'))
         self.prompt_template = str(config.get('summary_prompt_template', ''))
         self.min_reduction = float(config.get('min_summary_reduction', 0.3))

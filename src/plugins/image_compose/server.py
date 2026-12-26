@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Dict
 
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
+from agent_system.utils.params import as_bool
 from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, folder_list, refuse_untouchable
 
 from .canvas import DEFAULT_TIMEOUT, CanvasError, find_browser
@@ -63,10 +64,7 @@ class ImageComposeServer(SchemaBasedToolServer):
         # Inter-layer overlap check (text/svg pairs only). Defaults match the
         # cover_artist prompt's HARTE REGEL #7. Plugin users with different
         # composition policies can disable or retune via plugin config.
-        overlap_enabled = getattr(server_config, "overlap_check_enabled", True)
-        self.overlap_check_enabled: bool = (
-            bool(overlap_enabled) if overlap_enabled is not None else True
-        )
+        self.overlap_check_enabled: bool = as_bool(getattr(server_config, "overlap_check_enabled", None), True)
         overlap_gap = getattr(server_config, "overlap_min_gap_px", 30)
         try:
             self.overlap_min_gap_px: int = max(0, int(overlap_gap))

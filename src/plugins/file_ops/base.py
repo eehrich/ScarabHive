@@ -316,7 +316,7 @@ class FileOpsBase(SchemaBasedToolServer):
         # asked a question about yet. The first semantic_search starts it.
 
         logger.info(f"FileOperationsServer initialized with {len(allowed_dirs)} allowed directories")
-        logger.info(f"Search indexing: {search_config.get('enable_indexing', True)}")
+        logger.info(f"Search indexing: {as_bool(search_config.get('enable_indexing', True))}")
 
     @property
     def require_root(self) -> bool:

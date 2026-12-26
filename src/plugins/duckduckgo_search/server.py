@@ -38,7 +38,7 @@ class DuckDuckGoSearchServer(SchemaBasedToolServer):
         super().__init__(name, system_config, server_config)
         self.cache = PluginCache(plugin_name="duckduckgo_search",
                                  default_ttl=getattr(server_config, "cache_ttl", 900))
-        self.cache_enabled = getattr(server_config, "cache_enabled", True)
+        self.cache_enabled = as_bool(getattr(server_config, "cache_enabled", True))
 
     @staticmethod
     def _cache_key(query: str, max_results: int) -> str:

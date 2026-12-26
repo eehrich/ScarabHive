@@ -635,21 +635,20 @@ class AiTaskRoutes:
             raise HTTPException(status_code=422, detail=f"name the {setting['target']} to work on")
         try:
             title, text = await asyncio.to_thread(self.server.ai_prompt, task, target, setting["agent"])
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        place: dict[str, str] = {}
-        place_hook = getattr(self.server, "ai_place", None)
-        if callable(place_hook):
+            raw_place: Any = None
+            place_hook = getattr(self.server, "ai_place", None)
             if inspect.iscoroutinefunction(place_hook):
                 raw_place = await place_hook(task, target)
-            else:
+            elif callable(place_hook):
                 raw_place = await asyncio.to_thread(place_hook, task, target)
                 if inspect.isawaitable(raw_place):
                     raw_place = await raw_place
-            try:
-                place = normalize_place(raw_place)
-            except ValueError as exc:
-                raise HTTPException(status_code=500, detail=f"invalid ai_place result: {exc}") from None
+        except LookupError as exc:  # from either: the target is unknown, or gone since the prompt was made
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        try:
+            place = normalize_place(raw_place)
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail=f"invalid ai_place result: {exc}") from None
         return await launch(request, setting["agent"], text, title, store=self.server.ai(), task_id=task,
                             who=await user_of(request), source=str(getattr(self.server, "name", "") or ""),
                             review=bool(setting.get("review")), check_in=setting["title"],

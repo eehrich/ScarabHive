@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
+from agent_system.utils.params import as_bool
+
 if TYPE_CHECKING:
     from ..llm.models import ChatMessage
     from ..servers.agent.server import Agent
@@ -167,7 +169,7 @@ class PluginHook(ABC):
         """
         self.name = name
         self.config = config or {}
-        self.enabled = self.config.get("enabled", True)
+        self.enabled = as_bool(self.config.get("enabled", True))
         
     async def on_pre_llm_call(self, context: HookContext) -> HookResult:
         """Before each LLM call of a run: inject context, shorten or check the messages.

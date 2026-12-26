@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from agent_system.auth.agent_access import agent_allowed  # noqa: F401 — old import path
 from agent_system.hooks.plugin_hook import HookContext, HookResult
 from agent_system.tools.hook_tool_server import SchemaBasedHookToolServer
+from agent_system.utils.params import as_bool
 from plugins.sub_agent_manager.manager import SubAgentManager
 
 from .async_jobs import AsyncJobs
@@ -75,7 +76,7 @@ class SubAgentManagerServer(
         self._run_queue = RunQueue(lambda: self.max_concurrent_runs)
 
         # Auto-archive oldest sub-agent when limit is reached
-        self.auto_archive_on_limit = bool(getattr(server_config, 'auto_archive_on_limit', False))
+        self.auto_archive_on_limit = as_bool(getattr(server_config, 'auto_archive_on_limit', False))
 
         # Timeout configuration
         self.default_wait_timeout = int(getattr(server_config, 'default_wait_timeout', 3600))  # Default 1 hour
@@ -122,7 +123,7 @@ class SubAgentManagerServer(
         # Phase-based agent filtering (affects both tool schema and create validation)
         # Config is at top-level (same as allowed_agents), not inside hook_config
         phase_config = getattr(server_config, 'phase_filtering', {}) or {}
-        self.phase_filtering_enabled = phase_config.get('enabled', False)
+        self.phase_filtering_enabled = as_bool(phase_config.get('enabled', False))
         self.phase_variable = phase_config.get('phase_variable', 'workflow_phase')
         self.phase_agents = guards.phase_agents
 
@@ -187,7 +188,7 @@ class SubAgentManagerServer(
         _upd("max_nesting_depth", int(getattr(server_config, 'max_nesting_depth', 5)))
         _upd("max_sub_agents_per_type", int(getattr(server_config, 'max_sub_agents_per_type', 3)))
         _upd("max_concurrent_runs", int(getattr(server_config, 'max_concurrent_runs', None) or 0))
-        _upd("auto_archive_on_limit", bool(getattr(server_config, 'auto_archive_on_limit', False)))
+        _upd("auto_archive_on_limit", as_bool(getattr(server_config, 'auto_archive_on_limit', False)))
         _upd("default_wait_timeout", int(getattr(server_config, 'default_wait_timeout', 3600)))
         _upd("info_default_limit", int(getattr(server_config, 'info_default_limit', 20)))
         _upd("info_max_limit", int(getattr(server_config, 'info_max_limit', 200)))
@@ -196,7 +197,7 @@ class SubAgentManagerServer(
         _upd("_injector_config", _injector_options(server_config))
 
         phase_config = getattr(server_config, 'phase_filtering', {}) or {}
-        _upd("phase_filtering_enabled", phase_config.get('enabled', False))
+        _upd("phase_filtering_enabled", as_bool(phase_config.get('enabled', False)))
         _upd("phase_variable", phase_config.get('phase_variable', 'workflow_phase'))
 
         if changes:

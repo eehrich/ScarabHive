@@ -8,7 +8,7 @@ from typing import Any, TYPE_CHECKING
 
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.plugins.cache import PluginCache
-from agent_system.utils.params import flag_param
+from agent_system.utils.params import as_bool, flag_param
 
 if TYPE_CHECKING:
     from agent_system.config import AgentSystemConfig, ToolServerConfig
@@ -94,7 +94,7 @@ class TavilySearchServer(SchemaBasedToolServer):
         # Initialize cache (30 minutes default for search results)
         cache_ttl = getattr(server_config, 'cache_ttl', 1800)
         self.cache = PluginCache(plugin_name="tavily_search", default_ttl=cache_ttl)
-        self.cache_enabled = getattr(server_config, 'cache_enabled', True)
+        self.cache_enabled = as_bool(getattr(server_config, 'cache_enabled', True))
         
         # Default settings
         self.default_max_results = getattr(server_config, 'default_max_results', 5)

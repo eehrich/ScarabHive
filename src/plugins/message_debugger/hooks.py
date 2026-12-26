@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, TYPE_CHECKING
 from agent_system.hooks import SchemaBasedPluginHook, HookContext, HookResult
 from agent_system.llm.token_utils import estimate_token_count
 from agent_system.llm.models import ChatMessage
+from agent_system.utils.params import as_bool
 
 if TYPE_CHECKING:
     from .database import MessageDebuggerDB
@@ -72,12 +73,12 @@ class MessageDebuggerPlugin(SchemaBasedPluginHook):
         self.db = db
 
         config = self.get_config()
-        self.capture_enabled = bool(config.get('capture_enabled', True))
-        self.capture_pre_llm = bool(config.get('capture_pre_llm', True))
-        self.capture_post_llm = bool(config.get('capture_post_llm', True))
-        self.capture_llm_requests = bool(config.get('capture_llm_requests', True))
-        self.include_tool_calls = bool(config.get('include_tool_calls', True))
-        self.include_token_estimates = bool(config.get('include_token_estimates', True))
+        self.capture_enabled = as_bool(config.get('capture_enabled', True))
+        self.capture_pre_llm = as_bool(config.get('capture_pre_llm', True))
+        self.capture_post_llm = as_bool(config.get('capture_post_llm', True))
+        self.capture_llm_requests = as_bool(config.get('capture_llm_requests', True))
+        self.include_tool_calls = as_bool(config.get('include_tool_calls', True))
+        self.include_token_estimates = as_bool(config.get('include_token_estimates', True))
         self.max_field_chars = int(config.get('max_field_chars', 500))
 
         logger.info(

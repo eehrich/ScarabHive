@@ -998,3 +998,13 @@ class TestMessageDebuggerIntegration:
         stats = response.json()
         assert stats["total_llm_requests"] == 2
         assert "openai" in stats["unique_providers"]
+
+
+@pytest.mark.parametrize("written, on", [("false", False), ("", False), (False, False), ("true", True), (True, True)])
+def test_a_capture_switch_reads_the_text_a_variable_brings(plugin_dir, db, written, on):
+    from plugins.message_debugger.hooks import MessageDebuggerPlugin
+
+    switches = ("capture_enabled", "capture_pre_llm", "capture_post_llm", "capture_llm_requests", "include_tool_calls",
+                "include_token_estimates")
+    plugin = MessageDebuggerPlugin(plugin_dir, db=db, server_config=SimpleNamespace(config=dict.fromkeys(switches, written)))
+    assert {name: getattr(plugin, name) for name in switches} == dict.fromkeys(switches, on)

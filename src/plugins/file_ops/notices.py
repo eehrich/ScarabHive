@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from agent_system.llm.message_roles import DEVELOPER, opens_a_turn
 from agent_system.utils.fields import field_of
+from agent_system.utils.params import as_bool
 
 from . import ownership
 from .base import FileOpsBase
@@ -175,7 +176,7 @@ class ChangeNotices(FileOpsBase):
     def _notice_engine(self) -> Optional["FileSearchEngine"]:
         """The engine whose passes the notice hears from; None where semantic search is off, and no pass runs."""
         engine = self.search_engine._owner() or self.search_engine
-        return engine if engine.config.get("enable_semantic_search", True) else None
+        return engine if as_bool(engine.config.get("enable_semantic_search", True)) else None
 
     def _own_session(self, params: Dict[str, Any]) -> Optional[str]:
         """The session whose writes are to be remembered; None when nobody would ask for them."""

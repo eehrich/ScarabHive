@@ -105,3 +105,12 @@ async def test_open_runs_are_bounded_oldest_dropped_first(caplog, monkeypatch):
             hook_type=HookType.PRE_LLM_CALL, request_id=request_id, session_id="s1",
             agent_name="a", messages=[]))
     assert list(plugin._runs) == [("s1", "r2"), ("s1", "r3")]
+
+
+@pytest.mark.parametrize("off", [False, "false", "off", ""])
+async def test_content_switched_off_by_a_variable_stays_out_of_the_log(caplog, off):
+    """A ${VAR} arrives as text: "false" is off, and so is an unset one -- nobody asked for the content then."""
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    await _run(await _registry({"log_message_content": off}), "s1", "r1", answer="a private answer")
+    lines = _lines(caplog)
+    assert lines and not [line for line in lines if "private answer" in line or "hello there" in line], lines

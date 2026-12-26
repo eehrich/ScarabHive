@@ -12,6 +12,7 @@ from agent_system.core.session_ids import is_session_id
 from agent_system.paths import data_path
 from agent_system.tools.hook_tool_server import SchemaBasedHookToolServer
 from agent_system.utils.io import atomic_write_json
+from agent_system.utils.params import as_bool
 from agent_system.utils.vector_store import VectorStore
 
 from .models import ChromaDBError, Memory, MemoryCollection, StorageError, highest_number
@@ -69,9 +70,9 @@ class MemoryBase(SchemaBasedHookToolServer):
         self.max_memories_per_session = 5000 if _cap is None else int(_cap)  # 0: no cap
         self.search_n_results = int(getattr(server_config, 'search_n_results', None) or 5)
         _semantic = getattr(server_config, 'use_semantic_injection', None)
-        self.use_semantic_injection = True if _semantic is None else bool(_semantic)
+        self.use_semantic_injection = True if _semantic is None else as_bool(_semantic)
         _auto_kw = getattr(server_config, 'auto_extract_keywords', None)
-        self.auto_extract_keywords = True if _auto_kw is None else bool(_auto_kw)
+        self.auto_extract_keywords = True if _auto_kw is None else as_bool(_auto_kw)
 
         logger.info(
             f"MemoryServer initialized with storage_path={self.storage_path}, "

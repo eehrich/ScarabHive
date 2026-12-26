@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from agent_system.utils.io import replace_file
+from agent_system.utils.params import as_bool
 from agent_system.utils.vector_store import (
     VectorStore,
     VectorStoreError,
@@ -226,8 +227,8 @@ class IndexPass(SearchEngineBase):
             self._state_path = persist_path / f"{self._collection_name}_state.json"
 
             # Force recreate collection if configured. Not by a reader: the collection is its builder's.
-            if (self.config.get("force_recreate_chroma_collection", False)
-                    and self.config.get("enable_indexing", True)):
+            if (as_bool(self.config.get("force_recreate_chroma_collection", False))
+                    and as_bool(self.config.get("enable_indexing", True))):
                 logger.info(f"FILE_OPS: Force recreating collection '{self._collection_name}'")
                 self._vector_store.delete_collection(self._collection_name)
                 self._state_path.unlink(missing_ok=True)
@@ -332,7 +333,7 @@ class IndexPass(SearchEngineBase):
     async def _open_store(self, full: bool, status_callback) -> bool:
         """The vector store, if semantic search is on; a full pass starts from empty bookkeeping. True: the
         pass has a store to write to."""
-        semantic_enabled = self.config.get("enable_semantic_search", True)
+        semantic_enabled = as_bool(self.config.get("enable_semantic_search", True))
         if semantic_enabled:
             await self._opened()
         if full:
@@ -793,7 +794,7 @@ class IndexPass(SearchEngineBase):
 
         complete = bool(raw.get("complete", True))  # states before checkpoints were written at the end
         mended: Dict[Path, str] = {}
-        if count != len(booked) and not self.config.get("enable_indexing", True):
+        if count != len(booked) and not as_bool(self.config.get("enable_indexing", True)):
             logger.info(f"FILE_OPS: index state books {len(booked)} documents, the store "
                         f"holds {count} — not trusted by this reader")
             return

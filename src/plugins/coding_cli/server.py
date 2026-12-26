@@ -38,7 +38,7 @@ from agent_system.core.session_presence import alive
 from agent_system.paths import PROJECT_ROOT, data_path
 from agent_system.services.user_data import last_change, register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
-from agent_system.utils.params import name_list
+from agent_system.utils.params import as_bool, name_list
 
 from . import cli_agy, cli_claude, cli_quota, git_worktree
 from . import run as cli
@@ -114,7 +114,7 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
                                             1_000, AGY_MAX_TASK_TOKENS) or AGY_MAX_TASK_TOKENS) if self.agy else None
         # When an agy task exceeds max_task_tokens and an MCP gateway serves, outsource the excess into run-scoped
         # parts read through the gateway instead of refusing the run.
-        self.outsource_long_task = getattr(server_config, "outsource_long_task", True) is not False if self.agy else False
+        self.outsource_long_task = as_bool(getattr(server_config, "outsource_long_task", True), True) if self.agy else False
         self.max_output_chars = int(_bounded(getattr(server_config, "max_output_chars", None), CAP_RESULT, 1_000,
                                              100_000) or CAP_RESULT)
         # The final report's bound: a caller that takes it as the answer itself (an LLM provider) needs more.

@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent_system.utils.params import as_bool
 from agent_system.utils.vector_store import (
     VectorStoreError,
 )
@@ -236,7 +237,7 @@ class SearchQueries(IndexDriver):
         # verdict about the code rather than about the config. The file_ops
         # server switches semantic search off unless it is configured, so
         # this is the path every default instance takes.
-        if not self.config.get("enable_semantic_search", True):
+        if not as_bool(self.config.get("enable_semantic_search", True)):
             return {
                 "status": "error",
                 "error": ("Semantic search is disabled for this instance "
@@ -287,7 +288,7 @@ class SearchQueries(IndexDriver):
         # (`index_complete`) -- refusing until the end was the other half
         # of the failure: on the coder tree the end never came. One that
         # only reads has nothing but the count.
-        builds = bool(self.config.get("enable_indexing", True))
+        builds = as_bool(self.config.get("enable_indexing", True))
         if builds:
             ready = self._index_built or bool(self.file_mtimes)
         else:
@@ -303,7 +304,7 @@ class SearchQueries(IndexDriver):
                 detail = (f"Building the semantic index failed: {self._index_error}. "
                           "It is retried every minute, but it will not finish "
                           "while that cause stays. Use grep_search.")
-            elif builds and self.config.get("index_on_startup", True):
+            elif builds and as_bool(self.config.get("index_on_startup", True)):
                 detail = (f"The semantic index is being built in the background"
                           f"{self._progress_text()}. "
                           "Use grep_search now and try again in a minute.")

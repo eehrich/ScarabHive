@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, cast, Any, Dict, List, Optional, Set, Tuple
 from filelock import FileLock
 
 from agent_system.paths import PROJECT_ROOT, data_path
+from agent_system.utils.params import as_bool
 from agent_system.utils.vector_store import (
     VectorStore,
 )
@@ -181,8 +182,8 @@ class SearchEngineBase:
         #: What older versions called this index; before format 3 the names told neither folder nor format.
         self._former_names = [name, *(_index_name(name, f"{folder}_f{number}")
                                       for number in range(3, symbols.DOCUMENT_FORMAT))]
-        if (self.config.get("enable_semantic_search", True)
-                and self.config.get("enable_indexing", True)):
+        if (as_bool(self.config.get("enable_semantic_search", True))
+                and as_bool(self.config.get("enable_indexing", True))):
             # Only the composed engine is ever built, so this is one.
             _BUILDERS[self._store_key()] = cast("FileSearchEngine", self)
 
@@ -191,7 +192,7 @@ class SearchEngineBase:
 
     def _owner(self) -> Optional["FileSearchEngine"]:
         """The instance in this process that builds the index this one reads."""
-        if self.config.get("enable_indexing", True):
+        if as_bool(self.config.get("enable_indexing", True)):
             return None
         owner = _BUILDERS.get(self._store_key())
         return owner if owner is not None and owner is not self and not owner._closing else None
@@ -230,7 +231,7 @@ class SearchEngineBase:
         go on the event loop, and filelock counts per thread by default -- the
         release would not have released anything.
         """
-        if not self.config.get("enable_semantic_search", True):
+        if not as_bool(self.config.get("enable_semantic_search", True)):
             return None
         persist_path = self._persist_path()
         persist_path.mkdir(parents=True, exist_ok=True)
@@ -290,7 +291,7 @@ class SearchEngineBase:
         return {
             # One pattern without its list: read letter by letter, its "*" hid every file.
             "excludes": (excludes,) if isinstance(excludes, str) else tuple(excludes),
-            "include_hidden": bool(self.config.get("search_hidden", False)),
+            "include_hidden": as_bool(self.config.get("search_hidden", False)),
         }
 
     def _with_ripgrep(self, search, *args, **kwargs):
@@ -300,7 +301,7 @@ class SearchEngineBase:
         downloading it once, and that must not hold the event loop.
         """
         return search(*args, rg=ripgrep.locate(self.config.get("ripgrep_path"),
-                                               bool(self.config.get("ripgrep_download", True))),
+                                               as_bool(self.config.get("ripgrep_download", True))),
                       **kwargs)
 
     def _max_search_filesize_bytes(self) -> int:

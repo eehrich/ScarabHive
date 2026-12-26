@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.id import short_id
+from agent_system.utils.params import as_bool
 
 from .models import SessionState
 
@@ -37,8 +38,8 @@ class ThinkingBase(SchemaBasedToolServer):
         # Configuration
         self.max_history_size = int(getattr(server_config, 'max_history_size', 100))
         self.session_ttl_seconds = int(getattr(server_config, 'session_ttl_seconds', 3600))
-        self.enable_branching = bool(getattr(server_config, 'enable_branching', True))
-        self.enable_revisions = bool(getattr(server_config, 'enable_revisions', True))
+        self.enable_branching = as_bool(getattr(server_config, 'enable_branching', True))
+        self.enable_revisions = as_bool(getattr(server_config, 'enable_revisions', True))
         self.max_summary_thoughts = int(getattr(server_config, 'max_summary_thoughts', 10))
 
         # Session storage (in-memory)

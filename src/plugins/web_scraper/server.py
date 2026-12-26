@@ -33,7 +33,7 @@ from agent_system.llm.tls import network_ssl_verify
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.plugins.cache import PluginCache
 from agent_system.utils import safe_fetch
-from agent_system.utils.params import as_float, as_list, bool_param
+from agent_system.utils.params import as_bool, as_float, as_list, bool_param
 from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, opened_folders
 
 if TYPE_CHECKING:
@@ -277,7 +277,7 @@ class WebScraperServer(SchemaBasedToolServer):
 
         self.cache = PluginCache(plugin_name="web_scraper",
                                  default_ttl=getattr(server_config, "cache_ttl", 1800))
-        self.cache_enabled = getattr(server_config, "cache_enabled", True)
+        self.cache_enabled = as_bool(getattr(server_config, "cache_enabled", True))
 
         # One fixed identity instead of the rotating browser pool. Some sites
         # require a descriptive agent with a contact address and refuse every
