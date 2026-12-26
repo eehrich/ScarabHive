@@ -651,18 +651,16 @@ async def test_a_held_chat_gets_one_turn_for_the_news_not_one_per_ring(config, h
     presence, take_at_the_prompt = held_chat
     turns = []
 
-    async def the_prompt():
-        while True:
-            if presence.pending("sess-1", "someone"):
-                take_at_the_prompt()
-                turns.append("woken")
-            await asyncio.sleep(0)
+    def the_prompt():
+        # Asked between a ring and woken_for(): models the prompt polling well inside WAKE_RETRY_SECONDS
+        # without racing to_thread(woken_for) under load when instant_retry sets the delay to 0.
+        if presence.pending("sess-1", "someone"):
+            take_at_the_prompt()
+            turns.append("woken")
+        return len(turns) < 2  # a broken ringer stops on the duplicate turn instead of timing out
 
-    prompt = asyncio.create_task(the_prompt())
-    try:
-        state = await asyncio.wait_for(wake_session(config, "sess-1", "someone", what="a wait"), 30)
-    finally:
-        prompt.cancel()
+    state = await asyncio.wait_for(
+        wake_session(config, "sess-1", "someone", what="a wait", still_needed=the_prompt), 30)
     assert state == "delivered_next_step", "the session was not held: the fixture rang an idle one"
     assert turns == ["woken"], turns
 
