@@ -144,6 +144,7 @@ def _switch_model(ctx: "_ChatContext", payload: str, *, ansi: Optional[bool] = N
     (session_defaults.load_session_settings reads it back) -- the caller writes
     the record at once.
     """
+    use_ansi = getattr(ctx, "_ansi", None) if ansi is None else ansi
     profiles = _llm_profiles(ctx)
     wanted = payload.strip()
     tier, _, rest = wanted.partition(" ")
@@ -151,11 +152,11 @@ def _switch_model(ctx: "_ChatContext", payload: str, *, ansi: Optional[bool] = N
         return _set_tier(ctx, tier.lower(), rest.strip())
 
     if not wanted:
-        print(f"{_style_text('LLM:', '1', ansi)} {ctx.llm_label()}")
+        print(f"{_style_text('LLM:', '1', use_ansi)} {ctx.llm_label()}")
         for tier in CHOSEN_TIERS:
-            print(_style_text(f"  sub-agents, {tier} tier: {tier_label(ctx.llm_tiers.get(tier))}", "90", ansi))
+            print(_style_text(f"  sub-agents, {tier} tier: {tier_label(ctx.llm_tiers.get(tier))}", "90", use_ansi))
         if not profiles:
-            print(_style_text("  (no profiles configured)", "90", ansi))
+            print(_style_text("  (no profiles configured)", "90", use_ansi))
             return False
         current = ctx.llm_profile
         cols = shutil.get_terminal_size((96, 24)).columns
@@ -163,15 +164,15 @@ def _switch_model(ctx: "_ChatContext", payload: str, *, ansi: Optional[bool] = N
         desc_room = max(cols - name_col - 6, 20)
         for name in sorted(profiles):
             active = name == current
-            marker = _style_text("*", "1;32", ansi) if active else " "
+            marker = _style_text("*", "1;32", use_ansi) if active else " "
             pad = " " * max(name_col - len(name), 0)
-            shown_name = (_style_text(name, "1;36", ansi) if active else name) + pad
+            shown_name = (_style_text(name, "1;36", use_ansi) if active else name) + pad
             description = getattr(profiles[name], "description", "") or ""
             summary = _one_line(description, desc_room)
-            tail = _style_text(summary, "90", ansi) if summary else ""
+            tail = _style_text(summary, "90", use_ansi) if summary else ""
             print(f" {marker} {shown_name} {tail}".rstrip())
-        print(_style_text("  /model <profile> switches; it applies to the next message.", "90", ansi))
-        print(_style_text("  /model worker|advanced <profile> [thinking level] sets a sub-agents' model.", "90", ansi))
+        print(_style_text("  /model <profile> switches; it applies to the next message.", "90", use_ansi))
+        print(_style_text("  /model worker|advanced <profile> [thinking level] sets a sub-agents' model.", "90", use_ansi))
         return False
 
     if wanted not in profiles:
@@ -221,13 +222,14 @@ def _switch_agent(ctx: "_ChatContext", payload: str, *, ansi: Optional[bool] = N
     under another agent, this one would run with foreign tools and a foreign
     prompt, and the next save would write the new name over its record.
     """
+    use_ansi = getattr(ctx, "_ansi", None) if ansi is None else ansi
     wanted = payload.strip()
     names = _agent_names(ctx)
 
     if not wanted:
-        print(f"{_style_text('Agent:', '1', ansi)} {ctx.entry_name}")
+        print(f"{_style_text('Agent:', '1', use_ansi)} {ctx.entry_name}")
         if not names:
-            print(_style_text("  (this config defines no agents)", "90", ansi))
+            print(_style_text("  (this config defines no agents)", "90", use_ansi))
             return False
         servers = getattr(getattr(getattr(ctx.agent, "system_config", None), "plugins", None), "servers", None) or {}
         cols = shutil.get_terminal_size((96, 24)).columns
@@ -235,18 +237,18 @@ def _switch_agent(ctx: "_ChatContext", payload: str, *, ansi: Optional[bool] = N
         desc_room = max(cols - name_col - 6, 20)
         for name in names:
             active = name == ctx.entry_name
-            marker = _style_text("*", "1;32", ansi) if active else " "
+            marker = _style_text("*", "1;32", use_ansi) if active else " "
             pad = " " * max(name_col - len(name), 0)
-            shown_name = (_style_text(name, "1;36", ansi) if active else name) + pad
+            shown_name = (_style_text(name, "1;36", use_ansi) if active else name) + pad
             srv = servers.get(name)
             acfg = getattr(srv, "agent_config", None) if srv is not None else None
             profile = getattr(acfg, "default_llm_profile", None) if acfg is not None else None
             desc = getattr(srv, "description", "") or "" if srv is not None else ""
             meta = f"[{profile}] {desc}".strip() if profile else desc
             summary = _one_line(meta, desc_room)
-            tail = _style_text(summary, "90", ansi) if summary else ""
+            tail = _style_text(summary, "90", use_ansi) if summary else ""
             print(f" {marker} {shown_name} {tail}".rstrip())
-        print(_style_text("  /agent <name> switches; the chat starts a new session for it.", "90", ansi))
+        print(_style_text("  /agent <name> switches; the chat starts a new session for it.", "90", use_ansi))
         return False
 
     if wanted == ctx.entry_name:
@@ -521,7 +523,7 @@ def _on_agent(repl: _Repl, payload: str) -> None:
     ctx = repl.ctx
     left = dict(vars(ctx))
     try:
-        if _switch_agent(ctx, payload, ansi=repl.ansi):
+        if _switch_agent(ctx, payload):
             print(f"Agent: {ctx.entry_name}   LLM: {ctx.llm_label()}")
             print(f"New session: {context._open_fresh_session(ctx, repl.editor)}")
     finally:
@@ -537,7 +539,7 @@ def _on_think(repl: _Repl, payload: str) -> None:
 
 
 def _on_model(repl: _Repl, payload: str) -> None:
-    if _switch_model(repl.ctx, payload, ansi=repl.ansi) and not repl.ctx.was_new_session:
+    if _switch_model(repl.ctx, payload) and not repl.ctx.was_new_session:
         # At once: the record is what `--session <id>` starts on, and after /exit no turn saves it.
         context._save_now(repl.loop, repl.ctx)
 

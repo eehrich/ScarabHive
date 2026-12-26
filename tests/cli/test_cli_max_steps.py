@@ -14,8 +14,10 @@ after a fifteen-second bootstrap.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -24,11 +26,13 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def run_cli(args: list[str]) -> tuple[int, str, str]:
-    finished = subprocess.run(
-        [sys.executable, "-m", "agent_system.agent_cli", *args],
-        cwd=str(REPO), capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=300,
-    )
+    with tempfile.TemporaryDirectory(prefix="cli_max_steps_") as data_dir:
+        env = {**os.environ, "AGENT_DATA_DIR": data_dir}
+        finished = subprocess.run(
+            [sys.executable, "-m", "agent_system.agent_cli", *args],
+            cwd=str(REPO), env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=300,
+        )
     return finished.returncode, finished.stdout, finished.stderr
 
 

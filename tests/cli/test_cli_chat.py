@@ -948,6 +948,7 @@ def pt_prompt(tmp_path, monkeypatch):
     from prompt_toolkit.output import DummyOutput
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TERM", "xterm-256color")
     with pipe_input() as pipe:
         with create_app_session(input=pipe, output=DummyOutput()):
             yield pipe

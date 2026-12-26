@@ -537,6 +537,7 @@ def _open_terminal(ctx: "_ChatContext", loop: asyncio.AbstractEventLoop, rendere
         loop=loop,
     ) if interactive else None
     unicode_ok = _draws_unicode(renderer)
+    ctx._ansi = renderer.ansi
     cont_prompt = "… " if unicode_ok else ". "
     if editor is not None and hasattr(editor, "configure_ui"):
         editor.configure_ui(

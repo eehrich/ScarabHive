@@ -173,6 +173,7 @@ async def test_watch_draws_again_until_it_is_left(store, capsys, monkeypatch):
         if len(naps) == 2:
             raise KeyboardInterrupt
 
+    monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setattr(runs_command.time, "sleep", nap)
     monkeypatch.setattr(runs_command, "ansi_capable_stdout", lambda: True)
     runs_command.run_runs_command(main_parser()[0].parse_args(["runs", "--watch"]), None)
