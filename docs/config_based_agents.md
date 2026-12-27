@@ -284,7 +284,8 @@ code_explorer:
 Two questions, two settings:
 
 - **Which tier?** The one the caller names, else the agent's `model_tier`, else
-  `normal`.
+  `normal`. The agent a person starts in a chat runs on the normal one, whatever
+  its `model_tier` says.
 - **Whose model for it?** With `inherit_parent_llm: true` the one the session
   picked for that tier. Where nothing was picked, the agent's own chain; on the
   normal tier first the profile the calling run was switched to, so what an
@@ -308,6 +309,8 @@ Two questions, two settings:
    agents without `inherit_parent_llm` included, as a fallback too, and switches
    `auto_escalate_on_stuck` off. A workflow step that names a profile outright
    (`llm_profile`) still runs on it.
+   A step can also name its tier (`model_tier: worker | normal | advanced`), or
+   leave the choice of a profile to a parameter of `type: llm_profile`.
 6. **A workflow keeps to the session too.** Its steps run on what the session
    picked as of the last message that reached the workflow (an event or a
    continue the agent sends for it included). One resumed or forked without a
@@ -319,6 +322,36 @@ Two questions, two settings:
 Over HTTP they are the field `llm_tiers` of `POST /run` and `POST /events`:
 `{"worker": {"profile": "small", "thinking_level": "low"}, "advanced": "off"}`.
 The normal tier is `llm_profile` and `llm_params` of the same request.
+
+#### Tiers for an agent a panel starts
+
+A plugin's panel starts an agent that is no chat's: it can name the models of all
+three tiers for that agent itself. The agent then runs on its own `model_tier`, on
+what was chosen for it, whether or not it sets `inherit_parent_llm`. For a workflow
+they hold for the agents of all its steps, each on its own tier or the step's.
+
+- What any other agent starts in turn gets them as a session's pick: it follows
+  them with `inherit_parent_llm` only.
+- A tier without a choice runs the agent's own chain of it. `{}` chooses nothing,
+  but still puts the agent on its `model_tier`.
+- An `llm_profile` picked for the run goes before them: the started agent runs on
+  it, and it is the normal tier for what the agent starts. `worker` and `advanced`
+  stay as chosen.
+- The session keeps them: a reply, a woken turn, `agent-cli` and a workflow resumed
+  without a message run on them again, until another agent takes the session over.
+  A profile that is gone by then is left out, with a line in the log.
+
+In a plugin, `ai_llm_tiers(task_id, target)` of the server names them, for each
+project or process if it likes, or `launch(..., llm_tiers=...)`
+(`agent_system/plugins/agent_tasks.py`):
+
+```python
+def ai_llm_tiers(self, task_id, target):
+    return {"worker": {"profile": "small", "thinking_level": "low"},
+            "normal": {"profile": "code"}, "advanced": {"profile": "strong"}}
+```
+
+Over HTTP they are the field `start_tiers` of `POST /run` and `POST /events`.
 
 ## System prompt
 

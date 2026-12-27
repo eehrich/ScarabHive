@@ -62,6 +62,12 @@ function paramInput(id, name, p, given) {
       ${p.required ? '' : html`<option value="">(default)</option>`}
       ${p.enum.map((option, i) => html`<option value="${i}" ${JSON.stringify(option) === JSON.stringify(shown) ? 'selected' : ''}>${preview(option, 60)}</option>`)}</select>`;
   }
+  if (p.type === 'llm_profile') {
+    // empty is no choice: each agent runs on its tier's model
+    return html`<select class="pk-select pk-select--sm" id="${id}" aria-describedby="${help}" data-param="${name}" data-type="llm_profile">
+      <option value="">${p.default ? '(default)' : p.required ? '(choose)' : '(the agents\' own)'}</option>
+      ${(S.machine.llm_profiles || []).map((profile) => html`<option value="${profile}" ${profile === shown ? 'selected' : ''}>${profile}</option>`)}</select>`;
+  }
   if (p.type === 'boolean') {
     return html`<label class="pk-check"><input type="checkbox" id="${id}" aria-describedby="${help}" data-param="${name}" data-type="boolean" ${shown ? 'checked' : ''}> on</label>`;
   }
@@ -90,7 +96,7 @@ export function drawStartForm() {
   const g = S.machine.graph;
   const params = Object.entries(g.params || {});
   const fields = $('paramFields');
-  const signature = `${S.machine.id} ${JSON.stringify(g.params || {})}`;
+  const signature = `${S.machine.id} ${JSON.stringify([g.params || {}, S.machine.llm_profiles || []])}`;
   if (fields.dataset.signature !== signature) {  // typed values stay while the machine and its params stay the same
     fields.dataset.signature = signature;
     const kept = keptParams(S.machine.id);

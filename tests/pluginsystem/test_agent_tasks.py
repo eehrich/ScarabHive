@@ -687,3 +687,65 @@ def test_place_validation_rejects_nested_or_non_string_values(tmp_path):
             agent_tasks.normalize_place(bad)
         with pytest.raises(ValueError):
             store.save_run({**OTHERS, "place": bad})
+
+
+# ── ai_llm_tiers: the models of a run by tier ────────────────────────────────
+
+TIERS = {"worker": {"profile": "cheap", "thinking_level": "low"}, "normal": {"profile": "good"}, "advanced": "off"}
+
+
+def _with_tiers(app, hook):
+    llm_system = SimpleNamespace(profiles={"cheap": object(), "good": object()}, default_profile="good")
+    app.state.context = SimpleNamespace(live_config=lambda: SimpleNamespace(llm_system=llm_system))
+    route = next(r for r in app.routes if getattr(r, "path", None) == "/p/ai/{task}/run")
+    route.endpoint.__self__.server.ai_llm_tiers = hook
+    client = TestClient(app, raise_server_exceptions=False)
+    assert client.post("/p/ai/assess", json={"mode": "ai"}).status_code == 200
+    return client
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_the_tiers_the_server_names_for_a_target_start_the_run(app, is_async):
+    asked = []
+
+    def tiers(task, target):
+        asked.append((task, target))
+        return TIERS
+
+    async def tiers_async(task, target):
+        return tiers(task, target)
+
+    client = _with_tiers(app, tiers_async if is_async else tiers)
+    sid = client.post("/p/ai/assess/run", json={"target": "VULN-1"}).json()["session_id"]
+    assert asked == [("assess", "VULN-1")] and app.state.runs[0]["start_tiers"] == TIERS
+    # the session keeps them (/run): a reply names none
+    assert client.post(f"/p/ai/runs/{sid}/reply", json={"text": "more"}).status_code == 200
+    assert "start_tiers" not in app.state.runs[1]
+
+
+@pytest.mark.parametrize("answer, sent", [(None, None), ({}, {}), ({"worker": {"profile": "gone"}, "advanced": "off"},
+                                                                    {"advanced": "off"})])
+def test_what_the_server_does_not_choose_or_no_longer_has_is_not_sent(app, answer, sent):
+    client = _with_tiers(app, lambda task, target: answer)
+    assert client.post("/p/ai/assess/run", json={"target": "VULN-1"}).status_code == 200
+    assert app.state.runs[0].get("start_tiers") == sent and ("start_tiers" in app.state.runs[0]) is (sent is not None)
+
+
+def test_a_tiers_hook_that_finds_nothing_or_answers_nonsense_starts_nothing(app):
+    def gone(task, target):
+        raise LookupError(f"no {target}")
+
+    client = _with_tiers(app, gone)
+    refused = client.post("/p/ai/assess/run", json={"target": "VULN-7"})
+    assert (refused.status_code, refused.json()) == (404, {"detail": "no VULN-7"})
+    client = _with_tiers(app, lambda task, target: {"expert": {"profile": "good"}})
+    refused = client.post("/p/ai/assess/run", json={"target": "VULN-7"})
+    assert refused.status_code == 500 and "unknown tier 'expert'" in refused.json()["detail"], refused.text
+    assert app.state.runs == []
+
+
+def test_a_profile_chosen_in_the_panel_is_sent_beside_the_tiers(app):
+    client = _with_tiers(app, lambda task, target: TIERS)
+    assert client.post("/p/ai/assess", json={"mode": "ai", "llm": "good"}).status_code == 200
+    client.post("/p/ai/assess/run", json={"target": "VULN-1"})
+    assert (app.state.runs[0]["llm_profile"], app.state.runs[0]["start_tiers"]) == ("good", TIERS)

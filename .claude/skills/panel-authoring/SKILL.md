@@ -347,7 +347,9 @@ per panel path across reloads, in localStorage under `pk.cols:<pathname>`
 `initAiTasks(base, host, {onChange})` from `/static/kit/ai-tasks.js` puts the
 "AI" button in the toolbar and the "Agent runs" sheet on the page; the plugin's
 web class inherits `AiTaskRoutes` (`agent_system/plugins/agent_tasks.py`, its
-routes named in `schema.yaml`). What a run does live comes from
+routes named in `schema.yaml`). Optional hooks of the server: `ai_place(task_id, target)`
+files a run, `ai_llm_tiers(task_id, target)` names its models for `worker`, `normal` and
+`advanced` (docs/config_based_agents.md, "Tiers for an agent a panel starts"). What a run does live comes from
 `/static/kit/run-events.js` (`followRuns`: one stream per tab, shared with the
 shell); the events and states are in `docs/run_events.md`.
 

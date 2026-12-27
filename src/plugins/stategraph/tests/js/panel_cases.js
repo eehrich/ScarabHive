@@ -1808,6 +1808,25 @@ const CASES = {
     check(JSON.stringify(kept.defaults) === '{"rounds":4,"engine":"claude_code","quiet":true}', `kept under: ${JSON.stringify(kept)}`);
   },
 
+  async a_profile_param_offers_the_configured_profiles_and_none() {
+    reviewAnswer = { ...MACHINE, llm_profiles: ['cheap', 'good'], graph: { ...MACHINE.graph,
+      params: { llm: { type: 'llm_profile' }, judge: { type: 'llm_profile', default: 'good' } } } };
+    await boot('?machine=review');
+    const form = $('paramFields').innerHTML;
+    check(form.includes('data-param="llm" data-type="llm_profile"') && form.includes('(the agents&#39; own)')
+      && form.includes('<option value="cheap" >cheap') && form.includes('<option value="good" selected>good'),
+      `the profiles: ${form}`);
+    const llm = $('paramFields').appendChild(element('input', { 'data-param': 'llm', 'data-type': 'llm_profile' }));
+    const start = async (value) => {
+      llm.value = value;
+      await $('startForm').fire('submit', {});
+      await settle();
+      return CALLS.filter(([method, path]) => method === 'POST' && path.endsWith('/runs')).map(([, , json]) => json.params).pop();
+    };
+    check(JSON.stringify(await start('')) === '{}', 'no choice is sent as one');
+    check(JSON.stringify(await start('cheap')) === '{"llm":"cheap"}', 'the choice is not sent');
+  },
+
   async the_form_sends_no_default_so_the_run_takes_the_machine_s_own() {
     // A default sent as a value outlives a change of the machine's default: the run binds the old one, and a tab
     // drawn before the change sends it still. Sent only what differs, the run takes the default the machine has as

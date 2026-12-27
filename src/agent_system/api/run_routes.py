@@ -114,6 +114,7 @@ async def run_agent(
     - session_id: the session to continue; without one the run makes its own
     - agent_name, llm_profile: instead of the entry agent and the agent's own profile
     - llm_params, llm_tiers: what a chat set for its model and its sub-agents' (as on POST /events; JSON text in a form)
+    - start_tiers: the models chosen for the agent this starts, by tier (worker, normal, advanced; model_tiers.StartTiers)
     - session_title: names a session the run creates
     - request_id: the id the run is known by (status, cancel, append); 409 while one runs under it
     - force: run a session another process holds

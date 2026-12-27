@@ -6,9 +6,9 @@ each would overwrite what the other had stored.
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from ..llm.model_tiers import llm_profiles, run_tiers, usable_tiers, without_normal
+from ..llm.model_tiers import START_TIERS, StartTiers, llm_profiles, run_tiers, usable_tiers, without_normal
 
 logger = logging.getLogger(__name__)
 
@@ -72,24 +72,55 @@ async def load_session_llm_tiers(session_manager: Any, session_user: str, sessio
     return usable or None
 
 
+async def load_session_start_tiers(session_manager: Any, session_user: str, session_id: Optional[str],
+                                   agent_name: str, config: Any) -> Optional[dict]:
+    """The tiers the session's agent was started with (model_tiers.StartTiers), or None: started without, or on
+    another agent than *agent_name*. {} where they no longer name a profile *config* has."""
+    if not session_id or session_manager is None:
+        return None
+    try:
+        data = await session_manager.load_session(session_user, session_id)
+    except Exception:
+        logger.debug("No stored start tiers for session %s", session_id, exc_info=True)
+        return None
+    if not isinstance(data, dict) or data.get("agent_name") != agent_name:
+        return None
+    return usable_start_tiers(data.get("start_tiers"), session_id, config)
+
+
+def usable_start_tiers(stored: Any, session_id: str, config: Any) -> Optional[dict]:
+    """What of a session record's start_tiers still holds; None when it has none."""
+    if not isinstance(stored, dict):
+        return None
+    usable = usable_tiers(stored, llm_profiles(config), tiers=START_TIERS)
+    if gone := sorted(set(stored) - set(usable)):
+        logger.info("Session %s was started with models for its %s tier that no longer hold -- each agent's own there",
+                    session_id, ", ".join(gone))
+    return usable
+
+
 async def load_top_session_tiers(session_manager: Any, session_user: str, session_id: Optional[str],
-                                 config: Any) -> dict:
+                                 config: Any, is_workflow: Optional[Callable[[str, Optional[str]], bool]] = None) -> dict:
     """The tiers (model_tiers.run_tiers) of the person's session *session_id* hangs below -- itself, when it hangs
     below none -- from its record: for a piece of its work that goes on outside any run, where nothing holds them.
-    Without its own model where a sub-agent on the way up keeps its own, as in a run (RunMixin.run_events)."""
+    Without its own model where a sub-agent on the way up keeps its own, as in a run (RunMixin.run_events).
+
+    *is_workflow* (session id, agent): whether that session is a workflow's. What a person started the top session
+    with stays StartTiers only through those; any other agent hands it on as a plain choice."""
     from ..config.settings import get_tool_server_config
 
     def config_of(agent: str) -> Any:
         return getattr(get_tool_server_config(agent, config), "agent_config", None)
 
     seen: set[str] = set()
-    on_chats_model = True
+    on_chats_model = only_workflows = True
     while session_id and session_id not in seen:
         seen.add(session_id)
         above = (await _stored_object(session_manager, session_user, session_id, "parent_session") or {}).get("session_id")
+        agent = usable_session_defaults(*await load_session_settings(session_manager, session_user, session_id), config)[0]
+        only_workflows = only_workflows and is_workflow is not None and is_workflow(session_id, agent)
         if not above:
             break
-        agent = usable_session_defaults(*await load_session_settings(session_manager, session_user, session_id), config)[0]
         on_chats_model = on_chats_model and bool(agent and config_of(agent).inherit_parent_llm)
         session_id = above
     stored_agent, stored_llm = await load_session_settings(session_manager, session_user, session_id)
@@ -98,7 +129,13 @@ async def load_top_session_tiers(session_manager: Any, session_user: str, sessio
         profile = choose_llm_profile(None, profile, agent, agent, getattr(config_of(agent), "default_llm_profile", None))
     tiers = run_tiers({"profile": profile,
                       "params": await load_session_llm_params(session_manager, session_user, session_id),
-                      "tiers": await load_session_llm_tiers(session_manager, session_user, session_id, config)})
+                      "tiers": await load_session_llm_tiers(session_manager, session_user, session_id, config),
+                      "start_tiers": await load_session_start_tiers(
+                          session_manager, session_user, session_id, agent or "", config)})
+    if isinstance(tiers, StartTiers):
+        if only_workflows:
+            return tiers
+        tiers = dict(tiers)
     return tiers if on_chats_model else without_normal(tiers)
 
 

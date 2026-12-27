@@ -107,7 +107,8 @@ _PARAM_TYPES: dict[str, Any] = {"string": str, "integer": int, "number": (int, f
 class ParamSpec(Strict):
     """One machine parameter (run input or submachine parameter)."""
 
-    type: Literal["string", "integer", "number", "boolean", "object", "array", "any", "machine"] = "any"
+    type: Literal["string", "integer", "number", "boolean", "object", "array", "any", "machine",
+                  "llm_profile"] = "any"
     required: bool = False
     default: Any = None
     enum: Optional[list[Any]] = None
@@ -118,9 +119,12 @@ class ParamSpec(Strict):
 
     def misfit(self, value: Any) -> Optional[str]:
         """Why a (non-null) value does not fit this parameter's type or enum, or None. A machine id's machine is
-        checked by the engine (it has to be found first): here only that it is a text."""
+        checked by the engine (it has to be found first), an LLM profile by the run manager (the configuration has
+        them): here only that it is a text."""
         if self.type == "machine" and not isinstance(value, str):
             return f"{value!r} is not a machine id"
+        if self.type == "llm_profile" and not isinstance(value, str):
+            return f"{value!r} is not the name of an LLM profile"
         expected = _PARAM_TYPES.get(self.type)
         wrong_bool = isinstance(value, bool) and self.type in ("integer", "number")
         if expected is not None and (wrong_bool or not isinstance(value, expected)):

@@ -180,7 +180,7 @@ class AgentConfig(BaseModel):
     llm_profile_worker: Optional[List[str]] = None
     # The tier this agent runs on as a SUB-AGENT when its caller names none. Unset: normal. Only the
     # default -- whose models it runs on there is inherit_parent_llm. A run started by a person takes
-    # the normal tier.
+    # the normal tier, unless a panel started it with models per tier (llm/model_tiers.py, StartTiers).
     model_tier: Optional[Literal["worker", "normal", "advanced"]] = None
     # Run on the parent's LLMs (opt-in), with its own llm_params for them. In this order:
     # - what the session picked for the tier the run is on (llm/model_tiers.py): the chat's own model

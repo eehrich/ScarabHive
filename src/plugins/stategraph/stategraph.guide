@@ -407,7 +407,11 @@ states:
 
 @{bullet}@{b}params@{ub} are the run's input, @{b}context@{ub}
 (@{tt}ctx@{utt}) its variables, @{b}events@{ub} what may come from
-outside.
+outside. A param of @{tt}type: llm_profile@{utt} lets whoever starts the
+run pick any configured LLM profile for the steps that name it
+(@{tt}llm_profile: "{{ params.llm }}"@{utt}); empty is no choice.
+@{bullet}An agent step runs on its agent's model tier, or on its own:
+@{tt}model_tier: worker@{utt}, @{tt}normal@{utt} or @{tt}advanced@{utt}.
 @{bullet}A @{b}state@{ub} with @{tt}do:@{utt} runs one activity; when it
 ends, its answer is @{tt}out@{utt} and the transitions without a trigger
 are tried in order. A failure is the event @{tt}error@{utt}.

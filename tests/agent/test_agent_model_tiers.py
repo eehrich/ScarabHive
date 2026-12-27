@@ -17,7 +17,7 @@ from agent_system.config.models import (AgentConfig, AgentSystemConfig, LLMModel
 from agent_system.llm import registry as llm_registry
 from agent_system.llm.factory import override_for_profile
 from agent_system.llm.model_tiers import (current_llm_tiers, llm_tiers_problem, parse_tier_choice, run_tiers,
-                                          settled_tier, usable_tiers)
+                                          settled_tier, usable_tiers, START_TIERS, StartTiers)
 from agent_system.llm.models import LLMServerError
 from agent_system.servers.agent.server import Agent
 from agent_system.tools.base import ToolServerRegistry
@@ -391,3 +391,69 @@ async def test_work_that_goes_on_outside_a_run_reads_the_tiers_of_the_persons_se
         assert await stored(llm_profile_override="own", llm_tiers={"advanced": {"profile": "gone"}}) == {}
     assert "gone" in caplog.text, "a pick that no longer holds went without a word"
     assert await load_top_session_tiers(None, "ann", "subsub", config) == {}
+
+
+START = {"worker": {"profile": "cheap", "thinking_level": "low"}, "normal": {"profile": "picked"},
+         "advanced": {"profile": "strong"}}
+
+
+@pytest.mark.parametrize("tier, model", [("worker", ("cheap", "low")), ("normal", ("picked", None)),
+                                         ("advanced", ("strong", None)), (None, ("picked", None))])
+async def test_an_agent_started_with_tiers_of_its_own_runs_on_the_one_it_is_on(answered, tier, model):
+    """Without inherit_parent_llm: they were chosen for this very agent (model_tiers.StartTiers)."""
+    await _run(_agent("started", answered, model_tier=tier), run_tiers({"start_tiers": START}))
+    assert answered == [model]
+
+
+async def test_started_with_no_choice_the_agent_is_on_its_own_tier_and_chain(answered):
+    await _run(_agent("started", answered, model_tier="worker", llm_profile_worker=["own_worker"]),
+               run_tiers({"start_tiers": {}}))
+    assert answered.models() == ["own_worker"]
+
+
+async def test_a_profile_picked_for_the_run_goes_before_its_tiers(answered):
+    picked = _Scripted("picked-model", answered)
+    await _run(_agent("started", answered, model_tier="worker"),
+               run_tiers({"profile": "picked", "start_tiers": START}), llm_override=picked,
+               llm_profile_info_override="picked")
+    assert answered.models() == ["picked"]
+
+
+async def test_a_picked_profile_that_fails_falls_back_to_the_normal_chain_not_the_tiers(answered):
+    answered.down.add("picked-model")
+    await _run(_agent("started", answered, model_tier="worker", llm_profile_worker=["own_worker"]),
+               run_tiers({"profile": "picked", "start_tiers": START}),
+               llm_override=_Scripted("picked-model", answered, down=answered.down), llm_profile_info_override="picked")
+    assert answered.models() == ["own"]
+
+
+@pytest.mark.parametrize("inherits, model", [(False, "own"), (True, "cheap")])
+async def test_what_a_started_agent_starts_follows_its_tiers_only_where_it_asks_to(answered, inherits, model):
+    child = _agent("child", answered, model_tier="worker", inherit_parent_llm=inherits)
+    await _run(_agent("started", answered, spawns=_child_run(child)), run_tiers({"start_tiers": START}))
+    assert answered.models() == ["picked", model, "picked"]
+
+
+def test_start_tiers_name_all_three_and_the_field_they_came_in():
+    assert llm_tiers_problem(START, PROFILES, tiers=START_TIERS, name="start_tiers") is None
+    problem = llm_tiers_problem({"normal": {"profile": "gone"}}, PROFILES, tiers=START_TIERS, name="start_tiers")
+    assert problem == "start_tiers.normal: LLM profile 'gone' is not configured"
+    assert usable_tiers({**START, "normal": {"profile": "gone"}}, PROFILES, tiers=START_TIERS) == {
+        "worker": START["worker"], "advanced": START["advanced"]}
+
+
+async def test_the_start_tiers_of_the_top_session_reach_work_outside_a_run(tmp_path):
+    """Whole only through workflows: any other agent hands them on as a session's choice."""
+    from agent_system.cli_utils.session_defaults import load_top_session_tiers
+    from agent_system.services.session_manager import SessionManager
+
+    config = AgentSystemConfig(llm_system=CONFIG.llm_system, plugins={"servers": {
+        "flow": {"type": "agent", "enabled": True, "agent_config": {"llm_profile": "own", "inherit_parent_llm": True}}}})
+    sessions = SessionManager(tmp_path)
+    for session, above in (("top", None), ("sub", "top")):
+        await sessions.create_session(user_id="ann", session_id=session, title=session, agent_name="flow",
+                                      llm_profile="own", parent_session_id=above)
+    await sessions.save_session({**await sessions.load_session("ann", "top"), "start_tiers": START})
+    for workflows, whole in (({"top", "sub"}, True), ({"sub"}, False), (set(), False)):
+        found = await load_top_session_tiers(sessions, "ann", "sub", config, lambda sid, agent: sid in workflows)
+        assert found == START and isinstance(found, StartTiers) is whole, (workflows, type(found))

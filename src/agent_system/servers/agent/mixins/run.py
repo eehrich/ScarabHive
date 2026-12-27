@@ -22,7 +22,7 @@ from ....core.request_context import (
 from ....core.session_presence import SessionBusy, presence_for
 from ....utils.id import short_id
 from ....llm.model_tiers import (
-    ADVANCED, MODEL_TIERS, WORKER, current_llm_tiers, own_tier, settled_tier, without_normal,
+    ADVANCED, MODEL_TIERS, WORKER, StartTiers, current_llm_tiers, own_tier, settled_tier, without_normal,
     without_own_profile)
 from ....llm.models import ChatMessage, LLMClient, task_text as task_text_of
 from ....llm.structured_output import ResponseFormat
@@ -121,10 +121,11 @@ class RunMixin:
                 (session_tree.written_above): it ends with an answer starting "Paused:", its session kept, and the
                 caller is free to read the message. None: never.
             model_tier: "worker", "normal" or "advanced" (llm/model_tiers.py). None: the agent's own
-                (agent_config.model_tier) as a sub-agent, else normal.
+                (agent_config.model_tier) as a sub-agent or with StartTiers, else normal.
             llm_tiers: What the session chose for the tiers (model_tiers.run_tiers), for the sub-agents the run
                 starts. Passed by whoever starts a person's run, ``{}`` for no choice; None: a run inside another,
-                which hands on what that one holds.
+                which hands on what that one holds. StartTiers: chosen for this agent itself, which then starts on
+                its own tier.
         """
         self._check_run_arguments(response_format, tool_bindings, tool_scope, model_tier)
         if skills is not None:
@@ -261,11 +262,14 @@ class RunMixin:
         sub_run = llm_tiers is None and current_run_session.get() is not None   # still the caller's
         if llm_tiers is not None:
             tiers = without_own_profile(llm_tiers, self.agent_config)
-        elif override is not None or not (self.agent_config and self.agent_config.inherit_parent_llm):
-            tiers = without_normal(current_llm_tiers.get())     # off the chat's model, and so is what it starts
         else:
             tiers = current_llm_tiers.get() or {}
-        tier = settled_tier(model_tier, own_tier(self.agent_config) if sub_run else None, tiers)
+            follows = isinstance(tiers, StartTiers) or (self.agent_config and self.agent_config.inherit_parent_llm)
+            if override is not None or not follows:
+                tiers = without_normal(tiers)     # off the chat's model, and so is what it starts
+        # Not under an override: a profile picked for this very run is no tier's.
+        by_own_tier = sub_run or (isinstance(tiers, StartTiers) and override is None)
+        tier = settled_tier(model_tier, own_tier(self.agent_config) if by_own_tier else None, tiers)
         on_worker = tier == WORKER and override is not None     # built by the caller (a workflow step's llm_params)
         owned = False
         if override is None:
@@ -279,7 +283,8 @@ class RunMixin:
                 self._hook_manager.wire_llm_hooks(override)
             if hasattr(override, "set_app_title"):
                 override.set_app_title(self.name)
-        return RunLLM(override, profile_info, tiers, tier == ADVANCED, on_worker, owned)
+        # Plain from here on: what this agent starts follows a session's choice where it asks to.
+        return RunLLM(override, profile_info, dict(tiers), tier == ADVANCED, on_worker, owned)
 
     def _run_skills(self: Agent, skills: list) -> list[str]:
         """The skill names a run asks for, checked: a skill's name, or ``<plugin>/<skill>`` for the one in that

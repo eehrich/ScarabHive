@@ -645,6 +645,40 @@ class TestTurnRobustness:
             loop.close()
         assert seen == [{"advanced": "off", "normal": {"profile": "p", "thinking_level": "high"}}]
 
+    @pytest.mark.parametrize("agent, whole", [("t", True), ("other", False)])
+    def test_a_turn_goes_on_with_the_tiers_a_panel_started_the_session_with(self, agent, whole):
+        import asyncio
+        from types import SimpleNamespace
+        from agent_system.cli_utils.chat.context import _ChatContext
+        from agent_system.cli_utils.chat.turn import _execute_turn
+        from agent_system.llm.model_tiers import StartTiers
+
+        seen, started = [], {"normal": {"profile": "good"}}
+
+        class _Agent(_FakeAgent):
+            system_config = SimpleNamespace(llm_system=SimpleNamespace(profiles={"good": object()}))
+
+            async def run_events(self, task, llm_tiers=None, **kwargs):
+                seen.append(llm_tiers)
+                yield {"type": "end"}
+
+        class _Sessions:
+            async def load_session(self, user, session_id):
+                assert (user, session_id) == ("u", "s")
+                return {"agent_name": agent, "start_tiers": started}
+
+        ctx = _ChatContext(
+            agent=_Agent([]), entry_name="t", session_service=None, session_manager=_Sessions(),
+            session_user="u", session_id="s", was_new_session=False, llm_profile="p", llm_override=None,
+            llm_profile_info=None, show_status=False)
+        loop = asyncio.new_event_loop()
+        try:
+            _execute_turn(loop, ctx, "hi", _renderer()[0])
+        finally:
+            loop.close()
+        assert [isinstance(tiers, StartTiers) for tiers in seen] == [whole]
+        assert seen[0].get("normal") == (started["normal"] if whole else None)
+
 
 class TestVtReassertion:
     """Console modes are per-console: a spawned MSYS bash resets the VT flag,

@@ -45,6 +45,7 @@ params:                                    # bound by whoever starts the run
   keywords:  {type: array, default: [], description: Words the polish keeps}
   style:     {type: object, default: {}, description: "Free-form hints; no state reads them"}
   reviewer:  {type: string, enum: [stategraph_example_agent], default: stategraph_example_agent}
+  writer_llm: {type: llm_profile, default: "", description: An LLM profile for the drafts; empty leaves the agent its tier}
   note:      {type: any, default: null, description: Anything; any is the default type}
   second_opinion:                          # the id of a machine, checked before any state runs
     type: machine
@@ -126,6 +127,7 @@ machines:                                  # machines inside this file: do: {mac
           agent: stategraph_example_agent
           continue: "{{ ctx.editor }}"     # the same instance: it still knows the text
           task: Give the article a title of at most eight words. Answer with the title only.
+          model_tier: worker               # a cheap model will do: the agent's worker tier instead of its own
           llm_params: {thinking_level: low}  # this call only, over the agent's own params: a title needs little thought
         transitions:
           - target: done
@@ -167,6 +169,7 @@ states:
               retry: {attempts: 2, backoff: {initial: 5s, factor: 2, max: 30s}, errors: [agent_failed, schema_invalid, timeout]}
             thorough:
               agent: stategraph_example_agent
+              model_tier: advanced         # the better model for the careful one; advanced: true says the same
               task: "{{ outline_task(params, ctx, 'careful') }}"
               schema:
                 type: object
@@ -207,6 +210,8 @@ states:
             task: "{{ section_task(heading, index, ctx, params) }}"
             vars: {section: "{{ heading }}"}   # only for this call, over the machine's vars
             # its store calls -- and those of a sub-agent it spawns -- stay in this run's namespace, whatever it asks
+            llm_profile: "{{ params.writer_llm }}"   # any configured profile, checked at the start; empty: ...
+            model_tier: normal             # ... this tier, whatever the agent's own is
             tool_bindings: {"stategraph_json/*": {namespace: "{{ resources.store }}"}}
             check: long_enough             # a companion check; ValueError is feedback
             parse_retries: 2               # feedback rounds before check_failed
@@ -280,6 +285,7 @@ states:
             reader:
               decide: noul
               by: "{{ params.reviewer }}"
+              model_tier: normal             # with by: only -- a decision model has no tiers
               question: Would a reader new to the topic read this to the end?
               input: "{{ article_text(ctx) }}"
           join: {count: 2}                 # the first two that succeed; the third is cancelled

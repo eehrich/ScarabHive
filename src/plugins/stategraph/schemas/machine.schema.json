@@ -121,7 +121,7 @@
       "properties": {
         "advanced": {
           "default": false,
-          "description": "use the agent's advanced model profile",
+          "description": "use the agent's advanced model profile: model_tier: advanced",
           "title": "Advanced",
           "type": "boolean"
         },
@@ -198,8 +198,26 @@
             }
           ],
           "default": null,
-          "description": "the LLM profile this call runs on instead of the agent's own, as --llm does: a literal, or {{ params.x }} with an enum; the agent's chain stays its fallback. Not with advanced",
+          "description": "the LLM profile this call runs on instead of the agent's own, as --llm does: a literal, or {{ params.x }} with an enum or of type llm_profile (empty: no choice); the agent's chain stays its fallback. Not with advanced",
           "title": "Llm Profile"
+        },
+        "model_tier": {
+          "anyOf": [
+            {
+              "enum": [
+                "worker",
+                "normal",
+                "advanced"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model tier this call runs on instead of the agent's own (agent_config.model_tier); a profile that llm_profile's parameter names goes before it",
+          "title": "Model Tier"
         },
         "parse": {
           "anyOf": [
@@ -498,7 +516,7 @@
       "properties": {
         "advanced": {
           "default": false,
-          "description": "with by: use the agent's advanced model profile",
+          "description": "with by: use the agent's advanced model profile: model_tier: advanced",
           "title": "Advanced",
           "type": "boolean"
         },
@@ -554,6 +572,24 @@
         "input": {
           "description": "the content to judge (template: text or object, not empty)",
           "title": "Input"
+        },
+        "model_tier": {
+          "anyOf": [
+            {
+              "enum": [
+                "worker",
+                "normal",
+                "advanced"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "with by: the model tier this call runs on instead of the agent's own (agent_config.model_tier)",
+          "title": "Model Tier"
         },
         "parse_retries": {
           "default": 1,
@@ -1593,7 +1629,8 @@
             "object",
             "array",
             "any",
-            "machine"
+            "machine",
+            "llm_profile"
           ],
           "title": "Type",
           "type": "string"

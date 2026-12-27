@@ -117,6 +117,8 @@ class RunManager:
         self._controls: Optional[asyncio.Task] = None
         #: ``(machine id, the run's runner) -> (validated tree, None) | (None, why not)``: how a run finds a machine it
         #: chooses at run time (RunContext.find_machine); the plugin's service sets it. None: runs choose none
+        #: Why a name is no LLM profile of the running configuration, or None (the service sets it).
+        self.llm_profile_problem: Optional[Callable[[str], Optional[str]]] = None
         self.machine_finder: Optional[Callable[..., tuple[Optional[MachineTree], Optional[str]]]] = None
 
     # ------------------------------------------------------------ lifecycle
@@ -146,9 +148,13 @@ class RunManager:
         source = self.store.get_run(parent_run) if parent_run else None
         journal_format = 1 if source is not None and null_params_kept(source) else JOURNAL_FORMAT
         try:
-            bind_params(machine.spec.params, params, machine.id, null_is_value=journal_format == 1)
+            bound = bind_params(machine.spec.params, params, machine.id, null_is_value=journal_format == 1)
         except ActivityError as exc:
             raise ValueError(exc.message) from exc
+        # A fork's as its source's: a step it replays needs no profile any more, a live one says so itself.
+        problem = None if parent_run else self.llm_profile_misfit(machine.spec.params, bound, machine.id)
+        if problem:
+            raise ValueError(problem)
         # A fork replays its source's steps (a function gone since is never called there), and a run with
         # mocks may name functions not written yet: both find out at the state, as before.
         missing = [] if (parent_run or mocks or mock_only) else unresolved_calls(machine)
@@ -188,6 +194,18 @@ class RunManager:
                      fork_step=fork_step if parent_run else None, live=live,
                      null_params_kept=journal_format == 1, runner=runner)
         return run_id
+
+    def llm_profile_misfit(self, params: dict[str, Any], given: dict[str, Any], machine_id: str) -> Optional[str]:
+        """Why a value of ``given`` for a ``type: llm_profile`` param cannot run, or None. Empty is no choice; nothing
+        is checked where nobody knows the configuration (llm_profile_problem)."""
+        for name, param in params.items():
+            value = given.get(name)
+            if param.type != "llm_profile" or value in (None, "") or self.llm_profile_problem is None:
+                continue
+            problem = self.llm_profile_problem(value)
+            if problem:
+                return f"{machine_id}.{name}: {problem}"
+        return None
 
     def _refuse_while_stopping(self) -> None:
         """A run started or resumed while the process stops would be neither stopped nor marked interrupted."""
@@ -375,6 +393,7 @@ class RunManager:
         finder = self.machine_finder
         if finder is not None:  # a chosen machine runs with this run's runner, as its imports do
             ctx.find_machine = lambda machine_id: finder(machine_id, runner)
+        ctx.llm_profile_misfit = self.llm_profile_misfit
         root = Frame(ctx, machine, params)
         ctx.root = root
         ctx.on_lost = self._drop

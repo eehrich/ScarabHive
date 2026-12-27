@@ -379,3 +379,26 @@ async def test_a_forced_stop_ends_a_woken_turn_that_looks_at_no_token(api, monke
     assert not job.broke_off, "a stopped turn reads like one that failed"
     await asyncio.sleep(0.2)
     assert len(runs) == 1, "the stopped session was woken again"
+
+
+async def test_a_woken_turn_runs_on_the_tiers_its_session_was_started_with(api, monkeypatch):
+    from agent_system.api import woken_runs
+    from agent_system.llm.model_tiers import StartTiers
+
+    presence = presence_for(api.state.context.config)
+    session_id = _a_session(api)
+    path = app_state.session_service.session_manager._get_session_path(USER, session_id)
+    started = {"normal": {"profile": api.state.agent.agent_config.default_llm_profile}}
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "start_tiers": started}),
+                    encoding="utf-8")
+    go, seen = _a_turn_that_waits(monkeypatch, presence)
+    woken_runs.install(api)
+    woken_runs.ready()
+    await asyncio.to_thread(presence.notify, session_id, USER, "the build")
+
+    async def ran():
+        return bool(seen)
+    await _wait_for(ran, "the woken turn did not run")
+    go.set()
+    assert isinstance(seen[0]["tiers"], StartTiers) and seen[0]["tiers"] == {**started, "advanced": "off"}
+    await asyncio.gather(*woken_runs._waker.turns, return_exceptions=True)

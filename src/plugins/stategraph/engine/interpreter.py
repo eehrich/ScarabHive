@@ -122,7 +122,15 @@ class Frame(FrameEnding, FrameMoves):
     async def _check_machine_params(self) -> None:
         """Each ``type: machine`` param's value checked as a chosen machine is (Run.chosen_machine) -- found, one
         this run may run, valid, implementing the param's interface -- before anything of the frame runs: an error
-        in the data shows where it is handed in, not halfway through. A null or empty value is no machine."""
+        in the data shows where it is handed in, not halfway through. A null or empty value is no machine.
+
+        A submachine's ``type: llm_profile`` params too, as it starts (the root's: RunManager.start) -- not in a
+        replay, whose steps ran on a profile that may be gone."""
+        check = self.run.llm_profile_misfit
+        if check is not None and self is not self.run.root and self.prefix not in self.run.frontier:
+            problem = check(self.machine.spec.params, self.params, self.machine.id)
+            if problem:
+                raise MachineFailed(self._error("params_invalid", problem, None))
         for name, param in self.machine.spec.params.items():
             value = self.params.get(name)
             if param.type != "machine" or value in (None, ""):

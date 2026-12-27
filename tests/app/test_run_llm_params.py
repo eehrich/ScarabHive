@@ -293,3 +293,55 @@ async def test_a_reconnecting_page_gets_the_runs_params_back(api, path):
     first = next(e for e in events if e.get("type") == "reconnect")
     assert first["llm_params"] == THINK_HIGH
     assert first["llm_tiers"] == _tiers(api)
+
+
+def _started(api):
+    return {"worker": {"profile": api.own, "thinking_level": "low"}, "normal": {"profile": api.own}}
+
+
+@pytest.mark.parametrize("how", ["json", "events"])
+async def test_a_session_goes_on_with_the_tiers_it_was_started_with(api, how):
+    """A panel's start: the reply, which names none, runs on them too -- also after a restart."""
+    from agent_system.llm.model_tiers import StartTiers
+
+    sid, tiers = "started-" + how, _started(api)
+    path = "/run" if how == "json" else "/events"
+    for turn, body in enumerate(({"start_tiers": tiers}, {}, {})):
+        if turn == 2:       # nothing in memory from the runs before
+            api.app.state.agent._session_tracker.discard_session(sid)
+        response = await _post(api.app, path, json={"task": "go", "session_id": sid, **body})
+        assert response.status_code == 200, response.text
+        assert isinstance(api.runs[turn], StartTiers) and api.runs[turn] == tiers, (turn, api.runs[turn])
+        assert (await api.manager.load_session("anonymous", sid))["start_tiers"] == tiers
+
+    # a profile a person picks goes before them, and takes the normal tier's place for what the agent starts
+    response = await _post(api.app, path, json={"task": "go", "session_id": sid, "llm_profile": api.own})
+    assert response.status_code == 200 and api.built[-1][0] == api.own
+    assert api.runs[3]["normal"] == {"profile": api.own} and api.runs[3]["worker"] == tiers["worker"]
+
+
+async def test_a_run_started_without_tiers_is_no_panels(api):
+    from agent_system.llm.model_tiers import StartTiers
+
+    assert (await _post(api.app, "/run", json={"task": "go", "session_id": "plain"})).status_code == 200
+    assert not isinstance(api.runs[0], StartTiers)
+    assert "start_tiers" not in await api.manager.load_session("anonymous", "plain")
+
+
+async def test_a_session_another_agent_ran_since_no_longer_has_the_tiers(api):
+    from agent_system.llm.model_tiers import StartTiers
+
+    sid = "other"
+    await _post(api.app, "/run", json={"task": "go", "session_id": sid, "start_tiers": _started(api)})
+    record = await api.manager.load_session("anonymous", sid)
+    await api.manager.save_session({**record, "agent_name": "somebody"})
+    await _post(api.app, "/run", json={"task": "go", "session_id": sid})
+    assert not isinstance(api.runs[1], StartTiers), "chosen for the agent the session was started with"
+    assert "start_tiers" not in await api.manager.load_session("anonymous", sid)
+
+
+@pytest.mark.parametrize("path", ["/run", "/events"])
+async def test_start_tiers_name_configured_profiles(api, path):
+    response = await _post(api.app, path, json={"task": "go", "start_tiers": {"normal": {"profile": "gone"}}})
+    assert response.status_code == 400 and "start_tiers.normal: LLM profile 'gone'" in response.text
+    assert api.runs == []

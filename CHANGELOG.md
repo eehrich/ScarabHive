@@ -384,6 +384,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Model tiers for an agent a plugin's panel starts: the server's optional `ai_llm_tiers(task_id, target)`, or
+  `launch(..., llm_tiers=...)`, names a profile for `worker`, `normal` and `advanced`. The agent runs on its own
+  `model_tier` with what was chosen for that, the steps of a workflow each on theirs, and the session keeps the choice for
+  a reply or a resumed run. `/run` and `/events` take it as `start_tiers`. Without the hook nothing changes.
+- stategraph: `model_tier: worker | normal | advanced` on an agent step and on `decide` with `by`; `advanced: true` stays.
+- stategraph: parameters of `type: llm_profile` take any LLM profile the configuration has, checked as the run starts;
+  empty leaves each agent its tier. The start form offers the profiles.
 - A coding CLI as the model (`claude-code-*`, `agy-*`) writes the tool calls of its run into the agent's history,
   before its answer, as an API model's loop does: a model the chat switches to later knows the work, and a cancelled
   run's calls stay. The next call goes on in the CLI's conversation when the history begins with what that run left

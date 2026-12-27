@@ -146,6 +146,8 @@ class RunState:
         self._chosen: dict[str, Machine] = {}
         #: finds a machine for this run by id: ``(its validated tree, None)``, or ``(None, why it cannot run here)``
         #: -- set by whoever launches the run (the plugin's service); None: the run can choose no machine
+        #: RunManager.llm_profile_misfit, for the params of a submachine; None: unchecked.
+        self.llm_profile_misfit: Optional[Callable[..., Optional[str]]] = None
         self.find_machine: Optional[Callable[[str], tuple[Optional[MachineTree], Optional[str]]]] = None
         self.deadlines: dict[str, float] = {}
         self.wait_since: dict[str, float] = {}  # since when a wait state waits, per entry (a resume keeps it)

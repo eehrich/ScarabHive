@@ -460,10 +460,13 @@ class RunControl(ServiceBase):
         except Exception as exc:
             raise ServiceError(409, f"run {run_id}: its definition does not load ({exc})") from None
         try:
-            bind_params(spec.params, {**(row.get("params") or {}), name: value}, row.get("machine_id") or "",
-                        null_is_value=null_params_kept(row))
+            bound = bind_params(spec.params, {**(row.get("params") or {}), name: value}, row.get("machine_id") or "",
+                                null_is_value=null_params_kept(row))
         except ActivityError as exc:
             raise ServiceError(422, exc.message) from None
+        problem = self.runs.llm_profile_misfit(spec.params, {name: bound.get(name)}, row.get("machine_id") or "")
+        if problem:
+            raise ServiceError(422, problem)
 
     def _frontier(self, run_id: str, run: dict[str, Any]) -> str:
         """Where an edit of a stopped run applies on its resume: the root frame's last step -- at its exit hook when

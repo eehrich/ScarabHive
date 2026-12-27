@@ -7,7 +7,7 @@ import contextvars
 import functools
 import inspect
 import json
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Literal, Optional, Union
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
@@ -43,7 +43,8 @@ class AgentSpec(KindSpec):
                                           "templates, or one template that renders to an object of names")
     llm_profile: Optional[str] = Field(
         None, description="the LLM profile this call runs on instead of the agent's own, as --llm does: a literal, or "
-                          "{{ params.x }} with an enum; the agent's chain stays its fallback. Not with advanced")
+                          "{{ params.x }} with an enum or of type llm_profile (empty: no choice); the agent's chain "
+                          "stays its fallback. Not with advanced")
     llm_params: Union[dict[str, Any], str] = Field(
         default_factory=dict, description="LLM params for this call (service_tier, thinking_level, ...) over the "
                                           "agent's own for the model it runs on: a map of templates, or one "
@@ -51,7 +52,10 @@ class AgentSpec(KindSpec):
     tool_bindings: dict[str, dict[str, Any]] = Field(
         default_factory=dict, description="{tool pattern: {parameter: value (template)}}: the call's tool calls are "
                                           "held to these values, and so are the sub-agents it spawns through a SAM")
-    advanced: bool = Field(False, description="use the agent's advanced model profile")
+    advanced: bool = Field(False, description="use the agent's advanced model profile: model_tier: advanced")
+    model_tier: Optional[Literal["worker", "normal", "advanced"]] = Field(
+        None, description="the model tier this call runs on instead of the agent's own (agent_config.model_tier); a "
+                          "profile that llm_profile's parameter names goes before it")
     tools: Union[list[str], str, None] = Field(
         None, description="tool patterns (fnmatch, as the allowlist's) this call is narrowed to: a tool call none of "
                           "them matches is refused; never more than the agent's allowlist. A list, or one template "
@@ -96,10 +100,27 @@ class AgentSpec(KindSpec):
     def _one_model_choice(self) -> "AgentSpec":
         if self.llm_profile is not None and self.advanced:
             raise ValueError("llm_profile or advanced, not both: each picks the model the call runs on")
+        if self.llm_profile is not None and self.model_tier is not None and "{{" not in self.llm_profile:
+            raise ValueError("llm_profile or model_tier, not both: each picks the model the call runs on (a parameter's "
+                             "llm_profile may be empty, the tier holds then)")
+        one_tier(self.advanced, self.model_tier)
         if self.llm_profile is not None and "{{" in self.llm_profile and not param_ref(self.llm_profile):
-            raise ValueError("llm_profile: a literal or {{ params.<name> }} with an enum -- a computed name would "
-                             "bypass the configuration check")
+            raise ValueError("llm_profile: a literal or {{ params.<name> }} with an enum or of type "
+                             "llm_profile -- a computed name would bypass the configuration check")
         return self
+
+
+def one_tier(advanced: bool, model_tier: Optional[str]) -> None:
+    """Refuse a step that names two tiers; ``advanced: true`` is ``model_tier: advanced``."""
+    if advanced and model_tier not in (None, "advanced"):
+        raise ValueError(f"advanced: true or model_tier: {model_tier}, not both: each names the tier the call runs on")
+
+
+def tier_args(spec: Any) -> tuple[bool, dict[str, str]]:
+    """``(advanced, {"model_tier": ...})`` of a step for the backend, the tier only where it is worker or normal: a
+    backend written before it runs every other step as it did."""
+    tier = spec.model_tier
+    return spec.advanced or tier == "advanced", {"model_tier": tier} if tier in ("worker", "normal") else {}
 
 
 #: What a machine may set for one call: how the model answers, and whether its first call follows the configured
@@ -153,14 +174,16 @@ class AgentKind(ActivityKind):
         problem = llm_params_problem(llm_params)  # one template renders its keys only now
         if problem:
             raise ActivityError("config", problem)
-        profile = str(act.render(spec.llm_profile, "llm_profile")) if spec.llm_profile else None
+        named = act.render(spec.llm_profile, "llm_profile") if spec.llm_profile else None
+        profile = None if named in (None, "") else str(named)  # a parameter of type llm_profile may name none
+        advanced, tier = (False, {}) if profile else tier_args(spec)
         bindings = act.render(spec.tool_bindings, "tool_bindings") if spec.tool_bindings else None
         problem = form_problem(bindings) if bindings else None  # a template may render to what cannot be bound
         if problem:
             raise ActivityError("config", f"{act.path}: {problem}")
         # passed only when set: a backend written before them runs every other machine as it did
         tuned = {key: value for key, value in (("llm_profile", profile), ("llm_params", llm_params),
-                                               ("tool_bindings", bindings)) if value}
+                                               ("tool_bindings", bindings), *tier.items()) if value}
         if spec.tools is not None:  # [] too: a call that may use no tool
             tuned["tools"] = _texts(act.render(spec.tools, "tools"), f"{act.path}.tools")
         if spec.skills is not None:
@@ -169,17 +192,17 @@ class AgentKind(ActivityKind):
         if spec.continue_:
             instance: Optional[str] = str(act.render(spec.continue_, "continue"))
             text = await act.backend.agent_continue(act, agent=agent, instance_id=instance, message=task,
-                                                    advanced=spec.advanced, vars=variables, **tuned)
+                                                    advanced=advanced, vars=variables, **tuned)
         else:
             text, instance = await act.backend.agent_create(act, agent=agent, task=task,
-                                                            advanced=spec.advanced, vars=variables, **tuned)
+                                                            advanced=advanced, vars=variables, **tuned)
         act.meta["instance_id"] = instance
         if spec.schema_ is None and spec.parse is None and spec.check is None:
             return text
         parser = resolve_callable(spec.parse, act, "parse") if spec.parse else None
         checker = resolve_callable(spec.check, act, "check") if spec.check else None
         return await usable_answer(act, agent=agent, instance=instance, text=text, parser=parser,
-                                   schema=spec.schema_, retries=spec.parse_retries, advanced=spec.advanced,
+                                   schema=spec.schema_, retries=spec.parse_retries, advanced=advanced,
                                    variables=variables, checker=checker, tuned=tuned)
 
 
@@ -196,7 +219,7 @@ async def usable_answer(act: "ActivityRun", *, agent: str, instance: Optional[st
                         tuned: Optional[dict[str, Any]] = None) -> Any:
     """An agent's answer parsed (``parser``, else JSON -- the text as it is when neither is asked for), checked
     against ``schema``, then by ``checker``; what fails goes back to the same instance as feedback (on the call's
-    ``tuned`` llm_profile/llm_params), ``retries`` times, then fails the activity."""
+    ``tuned`` llm_profile/llm_params/model_tier), ``retries`` times, then fails the activity."""
     for round_ in range(retries + 1):
         value, problem = (text, None) if parser is None and schema is None else parse_answer(text, parser, schema)
         if problem is None and checker is not None:

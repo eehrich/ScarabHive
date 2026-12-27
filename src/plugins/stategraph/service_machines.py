@@ -141,7 +141,8 @@ class MachineOps(ServiceBase):
         return {"id": machine_id, "file": str(found.path), "writable": found.writable,
                 "root_file": f"{machine_id}.yaml", "files": files, "versions": versions,
                 "problems": self._problems(tree), "graph": self._graph(tree), "layout": self.store.layout(machine_id),
-                "agents": agents, "offer": offer, **self._runner(machine_id)}
+                "agents": agents, "offer": offer, "llm_profiles": self.llm_profile_names(),
+                **self._runner(machine_id)}
 
     def machine_of_run(self, run_id: str, *, user_id: Optional[str] = None) -> dict[str, Any]:
         """The machine a run runs, shaped as get_machine answers but read from the run's snapshot and never

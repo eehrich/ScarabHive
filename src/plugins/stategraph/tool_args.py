@@ -50,7 +50,7 @@ def _request(text: str, types: Any = lambda machine_id: {}) -> tuple[str, dict[s
 
 def _word_value(value: str, declared: Optional[str]) -> Any:
     """A key=value word is text; a param declared as another type reads it as JSON (n=3, flag=true, ids=[1,2])."""
-    if declared in (None, "string", "any"):
+    if declared in (None, "string", "any", "machine", "llm_profile"):
         return value
     try:
         return json.loads(value)

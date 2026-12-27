@@ -204,7 +204,7 @@ A field that is not what it must be (a `task` that is no text, a session id
 with a space) is a 400 as well, before anything is opened.
 
 **`POST /run`** takes JSON `{task, session_id, agent_name, llm_profile,
-llm_params, llm_tiers, session_title, request_id, force, detach, attended}`, the
+llm_params, llm_tiers, start_tiers, session_title, request_id, force, detach, attended}`, the
 same as query parameters, or multipart with `files`. An `llm_profile` that does
 not exist answers 400, and so does a file of a type no model reads. Without files it waits for the run
 and answers `{"task", "calls", "summary"}`, plus `errors`, `cancelled` or
@@ -222,7 +222,7 @@ restart loses it with the run.
 `llm_profile`, `request_id`, `force`, `session_title`, `attended`,
 `rerun_ended` as query
 parameters (`task` is required); `POST /events` takes the same as JSON, and
-`llm_params` and `llm_tiers`. A
+`llm_params`, `llm_tiers` and `start_tiers`. A
 browser follows runs with the GET (an empty `task`) and starts them with the
 POST only: a GET with a task that carries the sign-in cookie, or that a browser
 sent, answers 405, since any website's link could be it. `Sec-Fetch-Mode` counts

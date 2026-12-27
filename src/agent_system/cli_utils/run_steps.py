@@ -23,6 +23,7 @@ from .session_defaults import (
     choose_llm_profile,
     load_session_llm_params,
     load_session_llm_tiers,
+    load_session_start_tiers,
     profile_for_record,
 )
 
@@ -48,12 +49,15 @@ class LLMChoice:
     info: Optional[str] = None
     #: The models of its sub-agents' tiers (--worker-llm, --advanced-llm, or the session's own).
     tiers: Dict[str, Any] = field(default_factory=dict)
+    #: The tiers a panel started the session's agent with (model_tiers.StartTiers); None: it did not.
+    start_tiers: Optional[Dict[str, Any]] = None
 
     @property
     def chosen(self) -> Dict[str, Any]:
         """What was chosen, as the session records it (SessionService.save_session) and a run takes its tiers
         from it (model_tiers.run_tiers)."""
-        return {"profile": self.profile, "params": self.params or {}, "tiers": self.tiers}
+        return {"profile": self.profile, "params": self.params or {}, "tiers": self.tiers,
+                **({} if self.start_tiers is None else {"start_tiers": self.start_tiers})}
 
 
 def refuse(reason: str, *more: str) -> NoReturn:
@@ -118,7 +122,8 @@ async def choose_llm(config: Any, agent: Agent, agent_name: str, session_manager
             params = await load_session_llm_params(session_manager, session_user, session_id)
         kept_tiers = await load_session_llm_tiers(session_manager, session_user, session_id, config) or {}
     choice = LLMChoice(profile, params, tiers={
-        tier: chosen for tier, chosen in {**kept_tiers, **(tiers or {})}.items() if chosen})
+        tier: chosen for tier, chosen in {**kept_tiers, **(tiers or {})}.items() if chosen},
+        start_tiers=await load_session_start_tiers(session_manager, session_user, session_id, agent_name, config))
     if (profile or params) and llm_profiles(config):
         from ..llm.factory import UnknownLLMProfile, override_for_profile
 

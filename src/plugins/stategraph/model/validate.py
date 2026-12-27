@@ -131,6 +131,10 @@ def _validate_file(fc: _FileContext) -> None:
             if not _is_json(value):
                 fc.problem("error", "SG001", f"params.{name}.{key} is not JSON data (a date or a tagged value? "
                                              "quote it)", ["params", name, key])
+        if param.type == "llm_profile" and param.default and fc.config_check is not None:
+            problem = fc.config_check("llm_profile", param.default, {})
+            if problem:
+                fc.problem("error", "SG007", problem, ["params", name, "default"])
     for name, event in spec.events.items():
         _check_schema(fc, event.data, ["events", name, "data"], "SG001")
     _check_schema(fc, spec.output_schema, ["output_schema"], "SG001")
@@ -819,9 +823,12 @@ def _check_references(fc: _FileContext, kind: ActivityKind, spec: KindSpec, path
     for key, field_name in (("agent_param", kind.key), ("tool_param", kind.key), ("llm_profile_param", "llm_profile")):
         if key in refs:
             param = fc.spec.params.get(refs[key])
+            if key == "llm_profile_param" and param is not None and param.type == "llm_profile":
+                continue  # checked as the run starts (RunManager.llm_profile_misfit); without a value it is no choice
             if param is None or not param.enum:
+                either = " or of type llm_profile" if key == "llm_profile_param" else ""
                 fc.problem("error", "SG005", f"{field_name}: {{{{ params.{refs[key]} }}}} needs a parameter "
-                                             f"{refs[key]!r} with an enum (so the configuration check can see every "
+                                             f"{refs[key]!r} with an enum{either} (so the configuration check can see every "
                                              "value)", path + [field_name])
             elif not param.required and param.default is None:
                 fc.problem("error", "SG005", f"{field_name}: {{{{ params.{refs[key]} }}}} needs a value in every run: "
@@ -854,7 +861,8 @@ def _check_references(fc: _FileContext, kind: ActivityKind, spec: KindSpec, path
     if "llm_profile" in refs:
         checks.append(("llm_profile", refs["llm_profile"], {}))
     if "llm_profile_param" in refs and (param := fc.spec.params.get(refs["llm_profile_param"])) and param.enum:
-        checks.extend(("llm_profile", str(value), {}) for value in param.enum)
+        checks.extend(("llm_profile", str(value), {}) for value in param.enum
+                      if param.type != "llm_profile" or value not in (None, ""))
     for what, name, extra in checks:
         problem = fc.config_check(what, name, extra)
         if problem:

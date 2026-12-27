@@ -71,17 +71,20 @@ class Backend(Protocol):
                            vars: dict[str, Any], llm_profile: Optional[str] = None,
                            llm_params: Optional[dict[str, Any]] = None,
                            tool_bindings: Optional[dict[str, Any]] = None, tools: Optional[list[str]] = None,
-                           skills: Optional[list[str]] = None) -> tuple[str, Optional[str]]:
+                           skills: Optional[list[str]] = None,
+                           model_tier: Optional[str] = None) -> tuple[str, Optional[str]]:
         """Run a new instance of an agent: ``(answer text, instance id)``. ``llm_profile``, ``llm_params``: the
         model this call runs on, and params over the agent's own for it; ``tool_bindings``: what its tool calls are
         held to; ``tools``: the tool patterns its calls are narrowed to; ``skills``: skills it has on top of its
-        configured ones (each passed only when an activity sets it)."""
+        configured ones; ``model_tier``: "worker" or "normal" in place of the agent's own (each passed only when an
+        activity sets it)."""
 
     async def agent_continue(self, act: "ActivityRun", *, agent: str, instance_id: str, message: str,
                              advanced: bool, vars: dict[str, Any], llm_profile: Optional[str] = None,
                              llm_params: Optional[dict[str, Any]] = None,
                              tool_bindings: Optional[dict[str, Any]] = None, tools: Optional[list[str]] = None,
-                             skills: Optional[list[str]] = None) -> str:
+                             skills: Optional[list[str]] = None,
+                             model_tier: Optional[str] = None) -> str:
         """Follow up an instance of ``agent``: its answer text. It keeps the narrowing and the skills of its create;
         ``tools`` narrows this call further, ``skills`` adds to them for this call."""
 
@@ -225,7 +228,7 @@ class ScarabHiveBackend(RunTranscript):
         return {key: metadata[key] for key in ("tool_bindings", "tool_scope", "skills") if metadata.get(key)}
 
     def _llm_for(self, agent: Any, advanced: bool, profile: Optional[str],
-                 params: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
+                 params: Optional[dict[str, Any]], model_tier: Optional[str] = None) -> tuple[Any, Optional[str]]:
         """``(client, label)`` for a call with llm_profile or llm_params: that profile -- else the one the call's
         tier runs on, what the session chose for it included (model_tiers.tier_profiles) -- with the params over
         the agent's own for it (override_for_profile, as --llm builds it). ``(None, None)`` without: the run
@@ -237,7 +240,7 @@ class ScarabHiveBackend(RunTranscript):
         config = agent.agent_config
         if not profile:
             tiers = current_llm_tiers.get()
-            tier = settled_tier(ADVANCED if advanced else None, own_tier(config), tiers)
+            tier = settled_tier(ADVANCED if advanced else model_tier, own_tier(config), tiers)
             candidates = list(tier_profiles(config, tier, tiers))
             default_profile = config.default_llm_profile
             if not any(cand[0] == default_profile for cand in candidates):
@@ -275,7 +278,7 @@ class ScarabHiveBackend(RunTranscript):
     async def _run_agent(self, act: "ActivityRun", agent: Any, service: Any, *, instance_id: str, message: str,
                          advanced: bool, variables: dict[str, Any], new: bool,
                          llm: tuple[Any, Optional[str]] = (None, None),
-                         grants: Optional[dict[str, Any]] = None) -> str:
+                         grants: Optional[dict[str, Any]] = None, model_tier: Optional[str] = None) -> str:
         """One run of ``agent`` on its instance session: the run's final answer. ``grants``: what the run is held to
         and given (``tool_bindings``, ``tool_scope``, ``skills`` of run_events), each only when set.
 
@@ -304,9 +307,9 @@ class ScarabHiveBackend(RunTranscript):
         act.meta["request_id"] = request_id
         user = self.user_id or "anonymous"
         profile = getattr(agent.agent_config, "default_llm_profile", None) or "normal"
-        own = own_tier(agent.agent_config)
-        if own and not advanced:  # named, not left to the run: a machine no run started has none around its agents
-            grants = {**(grants or {}), "model_tier": own}
+        tier = model_tier or own_tier(agent.agent_config)
+        if tier and not advanced:  # named, not left to the run: a machine no run started has none around its agents
+            grants = {**(grants or {}), "model_tier": tier}
         _protect(act, request_id)
         self._busy.add(instance_id)
         register_request_user(request_id, user)
@@ -447,14 +450,15 @@ class ScarabHiveBackend(RunTranscript):
                            vars: dict[str, Any], llm_profile: Optional[str] = None,
                            llm_params: Optional[dict[str, Any]] = None,
                            tool_bindings: Optional[dict[str, Any]] = None, tools: Optional[list[str]] = None,
-                           skills: Optional[list[str]] = None) -> tuple[str, Optional[str]]:
+                           skills: Optional[list[str]] = None,
+                           model_tier: Optional[str] = None) -> tuple[str, Optional[str]]:
         target = self._agent(agent)
         self._no_grants_for_a_machine(target, agent, tool_bindings, tools, skills)
         grants = {key: value for key, value in (("tool_bindings", tool_bindings),
                                                 ("tool_scope", [list(tools)] if tools is not None else None),
                                                 ("skills", self._skills(target, skills))) if value}
         service = self._sessions(target)
-        llm = self._llm_for(target, advanced, llm_profile, llm_params)  # refused before an instance exists
+        llm = self._llm_for(target, advanced, llm_profile, llm_params, model_tier)  # refused before an instance exists
         try:
             budget = (self.nesting or {}).get("depth_budget")
             if budget is not None and budget < 1:  # the SAM above the run granted no level below its caller
@@ -482,7 +486,7 @@ class ScarabHiveBackend(RunTranscript):
                 await close_client(llm[0])
             raise
         text = await self._run_agent(act, target, service, instance_id=instance, message=task, advanced=advanced,
-                                     variables=vars, new=True, llm=llm, grants=grants)
+                                     variables=vars, new=True, llm=llm, grants=grants, model_tier=model_tier)
         return text, instance
 
     @staticmethod
@@ -518,7 +522,8 @@ class ScarabHiveBackend(RunTranscript):
                              advanced: bool, vars: dict[str, Any], llm_profile: Optional[str] = None,
                              llm_params: Optional[dict[str, Any]] = None,
                              tool_bindings: Optional[dict[str, Any]] = None, tools: Optional[list[str]] = None,
-                             skills: Optional[list[str]] = None) -> str:
+                             skills: Optional[list[str]] = None,
+                             model_tier: Optional[str] = None) -> str:
         target = self._agent(agent)
         self._no_grants_for_a_machine(target, agent, tool_bindings, tools, skills)
         service = self._sessions(target)
@@ -531,9 +536,10 @@ class ScarabHiveBackend(RunTranscript):
         added = self._skills(target, skills)
         if added:
             grants["skills"] = [*(grants.get("skills") or []), *(n for n in added if n not in (grants.get("skills") or []))]
-        llm = self._llm_for(target, advanced, llm_profile, llm_params)
+        llm = self._llm_for(target, advanced, llm_profile, llm_params, model_tier)
         return await self._run_agent(act, target, service, instance_id=instance_id, message=message,
-                                     advanced=advanced, variables=vars, new=False, llm=llm, grants=grants)
+                                     advanced=advanced, variables=vars, new=False, llm=llm, grants=grants,
+                                     model_tier=model_tier)
 
     def agent_template_vars(self, agent: str) -> dict[str, Any]:
         from agent_system.config.settings import get_tool_server_config

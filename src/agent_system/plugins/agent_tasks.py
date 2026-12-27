@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 
 from agent_system.auth.request_user import admin_of, user_of
 from agent_system.chat_actions import last_answer, message_role, message_text, one_line, tool_call_summary, tool_calls_of
+from agent_system.llm.model_tiers import START_TIERS, llm_tiers_problem, usable_tiers
 from agent_system.llm.tls import httpx_verify
 from agent_system.plugins.sqlite_guard import connection
 from agent_system.run_events import RunReporter
@@ -430,7 +431,8 @@ async def launch(request: Request, agent: str, task: str, title: str, wait: floa
                  store: AiSettings | None = None, task_id: str = "", who: str = "",
                  session_id: str = "", record: dict[str, Any] | None = None, source: str = "",
                  review: bool = False, check_in: str = "", llm_profile: str = "",
-                 target: str = "", place: Mapping[str, str] | None = None) -> dict[str, Any]:
+                 target: str = "", place: Mapping[str, str] | None = None,
+                 llm_tiers: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Start ``agent`` on ``task`` as the person who asked -- in a new session, or going on in ``session_id`` -- and
     answer the session id.
 
@@ -439,7 +441,12 @@ async def launch(request: Request, agent: str, task: str, title: str, wait: floa
     starts and as it ends, for the panel to follow (``record``: the run it goes on with). Either way it says what it
     does as run events (``source``: the plugin that started it); a ``review`` task ends waiting for its person to
     check the work (``check_in``: where); ``llm_profile`` names the LLM it runs on (empty: the agent's own);
-    ``target`` and ``place`` record what the run works on. The run has a request id of its own, so ``cancel_run`` can
+    ``target`` and ``place`` record what the run works on.
+    ``llm_tiers``: the models chosen for ``worker``, ``normal`` and ``advanced``, each ``{"profile", "thinking_level"}``
+    (llm/model_tiers.py, StartTiers): the agent runs on its own model_tier and what is chosen for that, a workflow's
+    steps each on theirs. The session keeps them for every later run of it. ``llm_profile`` goes before them; None: the
+    agent runs as in a chat, on its llm_profile.
+    The run has a request id of its own, so ``cancel_run`` can
     stop it.
     A session a run of this process is still working in is refused (409): one run per session at a time.
     """
@@ -479,7 +486,8 @@ async def launch(request: Request, agent: str, task: str, title: str, wait: floa
     request_id = f"panel-{session_id}-{record['turns']}"
     _REQUESTS[session_id] = request_id
     body = {"task": task, "session_id": session_id, "agent_name": agent, "session_title": title[:120],
-            "request_id": request_id, **({"llm_profile": llm_profile} if llm_profile else {})}
+            "request_id": request_id, **({"llm_profile": llm_profile} if llm_profile else {}),
+            **({"start_tiers": dict(llm_tiers)} if llm_tiers is not None else {})}
 
     async def run() -> httpx.Response:
         transport = httpx.ASGITransport(app=request.app)
@@ -608,7 +616,8 @@ class AiReply(BaseModel):
 class AiTaskRoutes:
     """The panel routes of the AI tasks, for a web handler class whose ``server`` has ``ai()`` (its AiSettings),
     ``ai_prompt(task_id, target, agent)`` -> (session title, task text) (raises LookupError for an unknown target),
-    optional ``ai_place(task_id, target)`` -> dict[str, str], ``PERSON_ONLY`` and ``now()``. The plugin's schema.yaml
+    optional ``ai_place(task_id, target)`` -> dict[str, str], optional ``ai_llm_tiers(task_id, target)`` -> the models
+    of the run by tier (``launch``'s llm_tiers; None: none), ``PERSON_ONLY`` and ``now()``. The plugin's schema.yaml
     names them: GET /ai -> get_ai, POST /ai/{task} -> post_ai, POST /ai/{task}/run -> post_ai_run,
     GET /ai/runs -> get_ai_runs, GET /ai/runs/{session_id} -> get_ai_run, POST /ai/runs/{session_id}/reply ->
     post_ai_reply."""
@@ -635,24 +644,44 @@ class AiTaskRoutes:
             raise HTTPException(status_code=422, detail=f"name the {setting['target']} to work on")
         try:
             title, text = await asyncio.to_thread(self.server.ai_prompt, task, target, setting["agent"])
-            raw_place: Any = None
-            place_hook = getattr(self.server, "ai_place", None)
-            if inspect.iscoroutinefunction(place_hook):
-                raw_place = await place_hook(task, target)
-            elif callable(place_hook):
-                raw_place = await asyncio.to_thread(place_hook, task, target)
-                if inspect.isawaitable(raw_place):
-                    raw_place = await raw_place
-        except LookupError as exc:  # from either: the target is unknown, or gone since the prompt was made
+            raw_place = await self._from_hook("ai_place", task, target)
+            raw_tiers = await self._from_hook("ai_llm_tiers", task, target)
+        except LookupError as exc:  # from any of them: the target is unknown, or gone since the prompt was made
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         try:
             place = normalize_place(raw_place)
         except ValueError as exc:
             raise HTTPException(status_code=500, detail=f"invalid ai_place result: {exc}") from None
+        tiers = self._tiers(raw_tiers, request)
         return await launch(request, setting["agent"], text, title, store=self.server.ai(), task_id=task,
                             who=await user_of(request), source=str(getattr(self.server, "name", "") or ""),
                             review=bool(setting.get("review")), check_in=setting["title"],
-                            llm_profile=self._llm(setting, request), target=target, place=place)
+                            llm_profile=self._llm(setting, request), target=target, place=place, llm_tiers=tiers)
+
+    async def _from_hook(self, name: str, task: str, target: str) -> Any:
+        """What the server's optional hook ``name`` says of a run, None without one; it may be a coroutine function."""
+        hook = getattr(self.server, name, None)
+        if inspect.iscoroutinefunction(hook):
+            return await hook(task, target)
+        if not callable(hook):
+            return None
+        answer = await asyncio.to_thread(hook, task, target)
+        return await answer if inspect.isawaitable(answer) else answer
+
+    @staticmethod
+    def _tiers(asked: Any, request: Request) -> dict[str, Any] | None:
+        """The tiers a plugin names for a run. A profile a reload took away is left out, as _llm does: that tier runs
+        on the agent's own."""
+        if asked is None:
+            return None
+        problem = llm_tiers_problem(asked, tiers=START_TIERS, name="ai_llm_tiers")
+        if problem:
+            raise HTTPException(status_code=500, detail=f"invalid ai_llm_tiers result: {problem}")
+        usable = usable_tiers(asked, llm_profiles(request)["choices"], tiers=START_TIERS)
+        for tier in sorted(set(asked) - set(usable)):
+            logger.warning("the %s tier of an agent task names LLM profile %r, which is not configured -- the agent's "
+                           "own runs", tier, asked[tier]["profile"])
+        return usable
 
     @staticmethod
     def _llm(setting: dict[str, Any], request: Request) -> str:

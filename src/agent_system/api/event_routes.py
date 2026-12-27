@@ -220,6 +220,8 @@ async def events_post(request: Request, ctx: AppContext = Depends(app_context)):
     - llm_params: Optional object, what the chat set for the model (CHAT_LLM_PARAMS)
     - llm_tiers: Optional object, the models of the sub-agents' tiers (llm/model_tiers.py):
       {"worker": {"profile", "thinking_level"?}, "advanced": the same or "off"}
+    - start_tiers: Optional object like it, "normal" too: the models chosen for the agent itself, which runs
+      on its own model_tier then (StartTiers); the session keeps them
     - session_title: Optional title for the session, written with its first save
     - request_id: Optional request ID — reconnects if it matches a
       running job, otherwise the new run is keyed under it (parity

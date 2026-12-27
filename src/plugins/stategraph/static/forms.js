@@ -31,7 +31,7 @@ export const MACHINE_FIELD_SCHEMA = {
   description: { type: 'string' },
   group: { type: 'string', description: 'its folder in the machine list, nested by / (Reviews/nightly)' },
   vars_from: { type: 'string', description: 'agent whose configured template_vars lie under vars' },
-  params: { type: 'object', description: 'name: {type: string | integer | number | boolean | object | array, required, default, enum, description}' },
+  params: { type: 'object', description: 'name: {type: string | integer | number | boolean | object | array | llm_profile, required, default, enum, description}' },
   events: { type: 'object', description: 'name: {description, data (a JSON schema of what it carries)}' },
   context: { type: 'object', description: 'the run context and its start values' },
   vars: { type: 'object', description: 'agent template vars: a map of templates' },

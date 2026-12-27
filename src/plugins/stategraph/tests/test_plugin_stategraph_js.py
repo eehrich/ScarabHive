@@ -512,6 +512,7 @@ PANEL_CASES = [
     "the_runs_list_pages_back_and_filters_by_status",
     "run_again_starts_with_the_run_s_inputs_and_the_form_keeps_them_for_the_machine",
     "a_kept_default_follows_the_machine_s_default_and_a_choice_stays",
+    "a_profile_param_offers_the_configured_profiles_and_none",
     "the_form_sends_no_default_so_the_run_takes_the_machine_s_own",
     "run_again_leaves_out_what_was_the_run_s_default_then",
     "with_drafts_the_form_sends_what_it_shows",

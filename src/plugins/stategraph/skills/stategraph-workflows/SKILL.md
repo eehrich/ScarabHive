@@ -69,7 +69,7 @@ states:
 
 | Activity | Keys | `out` |
 |---|---|---|
-| `agent: <name>` | `task` (template), `schema` (JSON schema the answer is checked against -- the agent does not see it, see below), `llm_profile`, `parse_retries` (feedback rounds, default 1) | text, or the parsed value with `schema` |
+| `agent: <name>` | `task` (template), `schema` (JSON schema the answer is checked against -- the agent does not see it, see below), `llm_profile`, `model_tier` (`worker`, `normal`, `advanced`: a cheap or a strong model without naming one), `parse_retries` (feedback rounds, default 1) | text, or the parsed value with `schema` |
 | `map: <python list>` | `each` (an activity), `as` (item name), `concurrency`, `fail: fast\|collect`, `until` | list in item order |
 | `parallel: {branch: activity}` | `fail: fast\|collect`, or `join: first\|{count: n}` | `{branch: out}` |
 | `machine: <local name>` | `params` | the submachine's final `output` |

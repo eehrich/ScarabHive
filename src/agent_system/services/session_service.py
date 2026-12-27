@@ -81,6 +81,9 @@ def _record_choice(record: Dict[str, Any], llm_choice: Dict[str, Any]) -> None:
             record[key] = chosen
         else:
             record.pop(key, None)
+    # None: this run knows of none. What a session was started with stays until another agent takes it over (_store).
+    if llm_choice.get("start_tiers") is not None:
+        record["start_tiers"] = dict(llm_choice["start_tiers"])
 
 
 def _estimate_message_tokens(msg_dict: Dict[str, Any]) -> int:
@@ -176,7 +179,8 @@ class SessionService:
         tracker.set_session_metadata(session_id, {
             "user_id": user_id,
             "agent_name": session_data.get("agent_name"),
-            "llm_profile": session_data.get("llm_profile")
+            "llm_profile": session_data.get("llm_profile"),
+            "start_tiers": session_data.get("start_tiers"),
         })
         # Of the session, not of agent.agent_config, which all sessions on the agent share. In place of what the
         # tracker holds: merged, a var removed in another process would come back.
@@ -245,10 +249,11 @@ class SessionService:
     async def _open(self, agent, tracker, user_id: str, session_id: str, llm_profile: str, in_use: bool,
                     llm_choice: Optional[dict] = None) -> bool:
         exists, _ = await self.load_and_restore_session(agent, user_id, session_id)
+        # What the record says, or without one the run before, which saved nothing.
+        known = tracker.get_session_metadata(session_id) or {}
         if not exists and not in_use:
             # A title the same user's first run was given and never wrote (it saved nothing) is this run's to write.
-            first_run = tracker.get_session_metadata(session_id) or {}
-            carried = self._title_to_write(agent, session_id) if first_run.get("user_id") == user_id else None
+            carried = self._title_to_write(agent, session_id) if known.get("user_id") == user_id else None
             tracker.discard_session(session_id)
             if carried:
                 tracker.carry_title(session_id, carried)
@@ -257,6 +262,11 @@ class SessionService:
         metadata = {"user_id": user_id, "agent_name": agent.name, "llm_profile": llm_profile}
         if llm_choice is not None:
             metadata["llm_choice"] = llm_choice
+        start_tiers = (llm_choice or {}).get("start_tiers")
+        if start_tiers is None and known.get("user_id") == user_id and known.get("agent_name") == agent.name:
+            start_tiers = known.get("start_tiers")
+        if start_tiers is not None:     # the session goes on with them (ApiRun._take_start_tiers)
+            metadata["start_tiers"] = start_tiers
         tracker.set_session_metadata(session_id, metadata)
         tracker.mark_opened(session_id)
         return exists
@@ -336,6 +346,8 @@ class SessionService:
             elif messages and record.get("title") in (DEFAULT_TITLE, PLACEHOLDER_TITLE, None, ""):
                 record["title"] = self._extract_session_title(messages)
             if agent_name:
+                if record.get("agent_name") != agent_name:
+                    record.pop("start_tiers", None)     # chosen for the agent the session was started with
                 record["agent_name"] = agent_name
             if llm_profile:
                 record["llm_profile"] = llm_profile

@@ -121,6 +121,7 @@ def test_set_param_before_resume_checks_a_format_1_run_its_way(tmp_path):
     from types import SimpleNamespace
 
     from plugins.stategraph.engine.journal import RunStore
+    from plugins.stategraph.engine.runner import RunManager
     from plugins.stategraph.service import ServiceError, StateGraphService
 
     files = {"m.yaml": "stategraph: 1\nid: m\nparams: {r: {type: string, required: true}, t: {type: string}}\n"
@@ -130,7 +131,7 @@ def test_set_param_before_resume_checks_a_format_1_run_its_way(tmp_path):
         for run_id, journal_format in (("old", 1), ("new", 2)):
             store.create_run(run_id, "m", runnable(files).snapshot(), params={"r": None}, mocks={},
                              status="interrupted", journal_format=journal_format)
-        service = SimpleNamespace(run_store=store)
+        service = SimpleNamespace(run_store=store, runs=RunManager(store))
         StateGraphService._check_param(service, "old", "t", "x")  # no raise: the null stays its value
         with pytest.raises(ServiceError) as refused:
             StateGraphService._check_param(service, "new", "t", "x")

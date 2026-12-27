@@ -10,7 +10,7 @@ from pydantic import Field, model_validator
 from plugins.stategraph.model.code import jsonable
 from plugins.stategraph.model.spec import Strict, check_name
 
-from .agent import usable_answer
+from .agent import one_tier, tier_args, usable_answer
 from .base import ActivityError, ActivityKind, KindSpec, register
 from .support import _end_request, _own_request, param_ref
 
@@ -40,11 +40,17 @@ class DecideSpec(KindSpec):
     by: Optional[str] = Field(
         None, description="an agent that decides instead of a decision model: a literal, or {{ params.x }} with an "
                           "enum; it answers in JSON, checked like a schema (confidence and probabilities are null)")
-    advanced: bool = Field(False, description="with by: use the agent's advanced model profile")
+    advanced: bool = Field(False, description="with by: use the agent's advanced model profile: model_tier: advanced")
+    model_tier: Optional[Literal["worker", "normal", "advanced"]] = Field(
+        None, description="with by: the model tier this call runs on instead of the agent's own "
+                          "(agent_config.model_tier)")
     parse_retries: int = Field(1, ge=0, le=5, description="with by: feedback rounds for an unusable answer")
 
     @model_validator(mode="after")
     def _shape(self) -> "DecideSpec":
+        one_tier(self.advanced, self.model_tier)
+        if self.model_tier is not None and self.by is None:
+            raise ValueError("model_tier: only with by: -- a decision model has no tiers")
         if self.by is not None:
             if self.profile is not None:
                 raise ValueError("decide takes a decision profile or an agent (by:), not both")
@@ -139,11 +145,12 @@ async def _decide_by_agent(act: "ActivityRun", spec: DecideSpec, questions: dict
     schema = _decision_schema(questions)  # before the agent runs: criteria a template broke cost no call
     variables = act.frame_vars()
     act.meta["agent"] = agent
+    advanced, tier = tier_args(spec)
     text, instance = await act.backend.agent_create(act, agent=agent, task=_decision_task(questions, content),
-                                                    advanced=spec.advanced, vars=variables)
+                                                    advanced=advanced, vars=variables, **tier)
     act.meta["instance_id"] = instance
     answer = await usable_answer(act, agent=agent, instance=instance, text=text, parser=None, schema=schema,
-                                 retries=spec.parse_retries, advanced=spec.advanced, variables=variables)
+                                 retries=spec.parse_retries, advanced=advanced, variables=variables, tuned=tier)
 
     def value(name: str, question: dict[str, Any]) -> Any:
         # a decision model's score is the position on the scale, counted from 0: the agent names a level

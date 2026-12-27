@@ -104,21 +104,24 @@ class FakeBackend:
                            llm_profile: Optional[str] = None,
                            llm_params: Optional[dict[str, Any]] = None,
                            tool_bindings: Optional[dict[str, Any]] = None, tools: Optional[list[str]] = None,
-                           skills: Optional[list[str]] = None) -> tuple[Any, Optional[str]]:
+                           skills: Optional[list[str]] = None,
+                           model_tier: Optional[str] = None) -> tuple[Any, Optional[str]]:
         answer = await self._answer("agent_create", act, agent=agent, task=task, vars=dict(vars),
                                     **_passed(llm_profile=llm_profile, llm_params=llm_params,
-                                              tool_bindings=tool_bindings, tools=tools, skills=skills))
+                                              tool_bindings=tool_bindings, tools=tools, skills=skills,
+                                              model_tier=model_tier, advanced=advanced or None))
         return answer, f"inst-{act.path}"
 
     async def agent_continue(self, act: Any, *, agent: str, instance_id: str, message: str,
                              advanced: bool, vars: dict[str, Any], llm_profile: Optional[str] = None,
                              llm_params: Optional[dict[str, Any]] = None,
                              tool_bindings: Optional[dict[str, Any]] = None, tools: Optional[list[str]] = None,
-                             skills: Optional[list[str]] = None) -> Any:
+                             skills: Optional[list[str]] = None, model_tier: Optional[str] = None) -> Any:
         return await self._answer("agent_continue", act, agent=agent, instance_id=instance_id, message=message,
                                   vars=dict(vars), **_passed(llm_profile=llm_profile, llm_params=llm_params,
                                                              tool_bindings=tool_bindings, tools=tools,
-                                                             skills=skills))
+                                                             skills=skills, model_tier=model_tier,
+                                                             advanced=advanced or None))
 
     async def call_tool(self, act: Any, *, tool: str, args: dict[str, Any]) -> Any:
         return await self._answer("call_tool", act, tool=tool, args=dict(args))

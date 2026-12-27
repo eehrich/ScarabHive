@@ -400,8 +400,7 @@ class StateGraphServer(SchemaBasedToolServer):
                 found["kinds"] = [k for k in found["kinds"] if k["key"] in WORKFLOW_KINDS]
                 # what an agent activity's llm_profile may name, and the terms a workflow runs under -- seen before
                 # a start is refused for them
-                llm = getattr(self.system_config, "llm_system", None)
-                found["llm_profiles"] = sorted(getattr(llm, "profiles", None) or {})
+                found["llm_profiles"] = self.service.llm_profile_names()
                 found["workflow_limits"] = self._workflow_limits()
             return found
         return await self._run_tool(params, "catalog", body,

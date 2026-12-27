@@ -49,6 +49,7 @@ class ServiceBase:
         self.run_store: RunStore = server.run_store
         if self.runs is not None:  # (a server without runs: a panel-only stand-in)
             self.runs.machine_finder = self.find_chosen_machine
+            self.runs.llm_profile_problem = self._llm_profile_problem
         #: The live child runs a caller's pause halted (_control_children): only those does its continue release.
         self._paused_by_caller: set[str] = set()
         #: A machine's problem counts while its tree's files stand as they stood (_check): id -> (stamp, counts).
@@ -68,6 +69,16 @@ class ServiceBase:
                                  is_agent=getattr(self.server, "is_agent", None),
                                  semaphores=lambda: self.runs.semaphores,  # as the runs read them (a reload)
                                  caller=caller)
+
+    def llm_profile_names(self) -> list[str]:
+        """The LLM profiles an agent activity's llm_profile, or a param of that type, may name."""
+        llm = getattr(getattr(self.server, "system_config", None), "llm_system", None)
+        return sorted(getattr(llm, "profiles", None) or {})
+
+    def _llm_profile_problem(self, name: str) -> Optional[str]:
+        """Why ``name`` is no LLM profile a run may be given, as the configuration is now (a reload may add one)."""
+        check = self.config_check()
+        return check("llm_profile", name, {}) if check is not None else None
 
     def _validate(self, tree: MachineTree) -> MachineTree:
         checked = validate_tree(tree, self.config_check())
@@ -283,11 +294,23 @@ class ServiceBase:
         if current_run_session.get() is None and row.get("caller_session"):
             sessions = getattr(getattr(self.server.resolve_runner(), "_session_service", None), "session_manager", None)
             current_llm_tiers.set(await load_top_session_tiers(
-                sessions, row.get("user_id") or "anonymous", row["caller_session"], self.server.system_config) or None)
+                sessions, row.get("user_id") or "anonymous", row["caller_session"], self.server.system_config,
+                self._is_workflow_session) or None)
         try:
             yield
         finally:
             current_llm_tiers.set(before)
+
+    def _is_workflow_session(self, session_id: str, agent: Optional[str]) -> bool:
+        """Whether a session is a run's own (backend_factory) or a machine agent's."""
+        from agent_system.config.settings import _resolve_server_inheritance
+
+        if session_id.startswith("sg_"):
+            return True
+        try:
+            return bool(agent) and _resolve_server_inheritance(agent, self.server.system_config)[0] == "stategraph_machine"
+        except Exception:  # an agent the configuration no longer has
+            return False
 
     def take_tiers(self, run_id: str) -> None:
         """A turn reached a live run (its message, an event, a continue): the run goes on with the models that turn

@@ -230,6 +230,33 @@ class TestTheModelsOfTheSubAgents:
         normal = {"normal": {"profile": STORED_PROFILE}}
         assert seen == [{**tiers, **normal}] * 2
 
+    def test_a_one_shot_goes_on_with_the_tiers_a_panel_started_the_session_with(self, cli_env, monkeypatch):
+        """Only on the agent it started: another one runs as a chat's."""
+        from agent_system.llm.model_tiers import StartTiers
+
+        started = {"normal": {"profile": AGENT_DEFAULT_PROFILE}, "advanced": {"profile": "retired"}}
+        loop = asyncio.new_event_loop()
+        try:
+            record = loop.run_until_complete(cli_env.manager.load_session("cli_user", "s1"))
+            record.update(start_tiers=started, llm_profile=None)
+            loop.run_until_complete(cli_env.manager.save_session(record))
+        finally:
+            loop.close()
+        cli_env.manager.clear_cache()
+        seen = []
+        real = Agent.run_events
+
+        def run_events(self, task, **kwargs):
+            seen.append(kwargs.get("llm_tiers"))
+            return real(self, task, **kwargs)
+
+        monkeypatch.setattr(Agent, "run_events", run_events)
+        _run(monkeypatch, ["agent-cli", "--raw", "run", "weiter", "--session", "s1"])
+        assert isinstance(seen[0], StartTiers) and seen[0] == {"normal": started["normal"]}
+        assert cli_env.saved["llm_choice"]["start_tiers"] == {"normal": started["normal"]}
+        _run(monkeypatch, ["agent-cli", "--raw", "run", "weiter", "--session", "s1", "--agent", "config_default_agent"])
+        assert not isinstance(seen[1], StartTiers) and "start_tiers" not in cli_env.saved["llm_choice"]
+
     def test_the_sessions_own_come_back_and_a_typed_one_wins_tier_by_tier(self, cli_env, monkeypatch):
         stored = {"worker": {"profile": STORED_PROFILE}, "advanced": "off"}
         self._stored(cli_env, stored)

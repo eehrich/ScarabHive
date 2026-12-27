@@ -21,6 +21,7 @@ from agent_system.chat_actions import message_role
 from ...core.session_presence import note_stop
 from ...llm.message_roles import opens_a_turn
 from ...llm.model_tiers import run_tiers
+from ..session_defaults import load_session_start_tiers
 from ..common import show_answer, status_lines
 from ..event_loop import drain, run_on
 from . import context, display, token_usage, typeahead
@@ -226,13 +227,17 @@ def _claim_and_run(loop: asyncio.AbstractEventLoop, ctx: _ChatContext, task: Any
         if attended:
             state["questions"] = TurnQuestions(named, ctx.session_user, renderer.println, agent=ctx.entry_name)
         set_run_attended(named, attended)
+        # Read from the record each turn: they are the session's, and /resume, /new and /agent change that.
+        started_with = run_on(loop, load_session_start_tiers(
+            ctx.session_manager, ctx.session_user, ctx.session_id, ctx.entry_name,
+            getattr(ctx.agent, "system_config", None)))
         taken.turn = loop.create_task(run_chat_turn(
             ctx.agent, task, ctx.session_id, renderer,
             show_status=ctx.show_status,
             llm_override=ctx.llm_override,
             llm_profile_info=ctx.llm_profile_info,
             state=state,
-            llm_tiers=run_tiers(context._llm_choice(ctx)),
+            llm_tiers=run_tiers({**context._llm_choice(ctx), "start_tiers": started_with}),
         ))
         if reader.enabled:
             taken.poller = loop.create_task(typeahead._poll_typed_input(reader, renderer, ctx, state))

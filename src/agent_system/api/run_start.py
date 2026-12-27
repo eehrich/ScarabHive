@@ -35,7 +35,7 @@ from agent_system.core.request_context import (
 )
 from agent_system.core.session_ids import validate_session_id
 from agent_system.core.session_presence import forget_stop
-from agent_system.llm.model_tiers import llm_profiles, llm_tiers_problem, run_tiers
+from agent_system.llm.model_tiers import START_TIERS, llm_profiles, llm_tiers_problem, run_tiers
 from agent_system.services.background_job_manager import (
     BackgroundJob,
     DuplicateRequestIdError,
@@ -140,6 +140,15 @@ def llm_tiers_from(raw: Any, ctx: AppContext) -> dict:
     return _object_from(raw, "llm_tiers", lambda tiers: llm_tiers_problem(tiers, llm_profiles(ctx.live_config())))
 
 
+def start_tiers_from(raw: Any, ctx: AppContext) -> Optional[dict]:
+    """A request's start_tiers, the models chosen for the agent it starts, by tier (model_tiers.StartTiers); None
+    without any. {} is a choice too: the agent on its own tier, its own models."""
+    if raw is None or raw == "":
+        return None
+    return _object_from(raw, "start_tiers", lambda tiers: llm_tiers_problem(
+        tiers, llm_profiles(ctx.live_config()), tiers=START_TIERS, name="start_tiers"))
+
+
 @dataclass(slots=True)
 class RunAsked:
     """What a caller asks for with POST /run or /events; ``asked_from`` reads it."""
@@ -151,6 +160,7 @@ class RunAsked:
     request_id: Optional[str]
     llm_params: dict
     llm_tiers: dict
+    start_tiers: Optional[dict]
     force: bool         # run a session another process holds
     attended: bool      # the client shows the run's questions to the person who started it
     detach: bool        # answer at once and run on
@@ -185,6 +195,7 @@ def asked_from(fields: Mapping[str, Any], ctx: AppContext) -> RunAsked:
         request_id=text_field(fields, "request_id"),
         llm_params=llm_params_from(fields.get("llm_params")),
         llm_tiers=llm_tiers_from(fields.get("llm_tiers"), ctx),
+        start_tiers=start_tiers_from(fields.get("start_tiers"), ctx),
         **flags,
     )
 
@@ -312,7 +323,8 @@ class ApiRun:
     request_id: str
     session_id: str
     task: Any
-    #: What the caller chose for the model: {"profile", "params", "tiers"}. The session's record keeps it.
+    #: What the caller chose for the model: {"profile", "params", "tiers", "start_tiers"}. The session's record keeps
+    #: it. A session goes on with the start_tiers it was started with (_take_start_tiers).
     llm_choice: dict
     llm_override: Any = None
     llm_profile_info: Optional[str] = None
@@ -344,8 +356,18 @@ class ApiRun:
             await self.close_llm()
             raise
         self._opening = self.agent._session_tracker.last_opened(self.session_id)
+        self._take_start_tiers()
         if exists:
             self.title = None
+
+    def _take_start_tiers(self) -> None:
+        """The tiers the session's agent was started with, unless this run brings its own: what the opening left with
+        the session (SessionService._open)."""
+        from agent_system.cli_utils.session_defaults import usable_start_tiers
+
+        if self.llm_choice.get("start_tiers") is None:
+            stored = (self.agent._session_tracker.get_session_metadata(self.session_id) or {}).get("start_tiers")
+            self.llm_choice["start_tiers"] = usable_start_tiers(stored, self.session_id, self.agent.system_config)
 
     async def claim(self, force: bool = False) -> None:
         """Hold the session against other processes (session presence) until it is saved after the run; 409 when
@@ -484,7 +506,8 @@ def run_for(ctx: AppContext, asked: RunAsked, current_user: Any, request_id: str
     return ApiRun(
         agent=agent, user_id=viewer(current_user), request_id=request_id,
         session_id=asked.session_id or short_id(), task=asked.task,
-        llm_choice={"profile": asked.llm_profile, "params": asked.llm_params, "tiers": asked.llm_tiers},
+        llm_choice={"profile": asked.llm_profile, "params": asked.llm_params, "tiers": asked.llm_tiers,
+                    "start_tiers": asked.start_tiers},
         llm_override=llm_override, llm_profile_info=llm_profile_info, title=asked.session_title,
         attended=asks_a_person(asked.attended, current_user, ctx.live_config().auth.enabled))
 
