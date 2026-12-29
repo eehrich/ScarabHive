@@ -75,10 +75,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      # The rules are selected in pyproject.toml ([tool.ruff.lint]); the version
-      # is pinned so a new ruff release does not turn CI red on its own.
+      # The rules are selected in pyproject.toml ([tool.ruff.lint]); the version is
+      # requirements/lock.txt's, so a new ruff release does not turn CI red on its own.
       - name: Install ruff
-        run: python -m pip install "ruff==0.16.0"
+        run: python -m pip install ruff -c requirements/lock.txt
       - name: ruff check
         run: ruff check . --output-format github
       - name: docker-compose.yml is valid
@@ -104,6 +104,7 @@ jobs:
           cache-dependency-path: |
             requirements/all.txt
             requirements/optional.txt
+            requirements/lock.txt
             pyproject.toml
       # pycairo (reportlab[pycairo], requirements/optional.txt) has no Linux
       # wheels and is compiled. The runner's packages.microsoft.com source is
@@ -118,15 +119,16 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip "setuptools>=77" wheel
-          : > "$RUNNER_TEMP/torch-constraints.txt"
+          # The versions of requirements/lock.txt, as install.sh and the Docker image take them.
+          cp requirements/lock.txt "$RUNNER_TEMP/constraints.txt"
           if [ -f requirements/private.txt ]; then
             python -m pip install --index-url "$TORCH_INDEX_URL" torch torchaudio
-            python -m pip freeze | grep -iE '^(torch|torchaudio)==' > "$RUNNER_TEMP/torch-constraints.txt"
+            python -m pip freeze | grep -iE '^(torch|torchaudio)==' > "$RUNNER_TEMP/constraints.txt"
           fi
-          python -m pip install -c "$RUNNER_TEMP/torch-constraints.txt" -e ".[dev,test]"
+          python -m pip install -c "$RUNNER_TEMP/constraints.txt" -e ".[dev,test]"
           # Not best effort as in install.sh: CI installs what the Docker
           # image carries, and a build failure here is a finding.
-          python -m pip install -c "$RUNNER_TEMP/torch-constraints.txt" -r requirements/optional.txt
+          python -m pip install -c "$RUNNER_TEMP/constraints.txt" -r requirements/optional.txt
 
       # Non-blocking: mypy reports several hundred errors at the time CI was
       # introduced (539 in src/agent_system + src/plugins). The step shows

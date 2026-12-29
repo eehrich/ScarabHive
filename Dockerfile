@@ -24,7 +24,9 @@
 #   requirements/optional.txt, the plugins' optional dependencies:
 #   pyproject.toml leaves them out because they may fail to build on a
 #   desktop, while this build has their headers, so here a failure fails the
-#   build. Only private.txt pulls in PyTorch; then torch and torchaudio are
+#   build. requirements/lock.txt fixes the version of every package, unless
+#   private.txt is there: its packages are resolved together with the core's.
+#   Only private.txt pulls in PyTorch; then torch and torchaudio are
 #   installed first from the CPU-only PyTorch index -- from PyPI, torch on
 #   Linux x86_64 brings several GB of CUDA libraries.
 # * config/secrets.env, config/local.env and config/local.yaml are never part
@@ -68,7 +70,8 @@ RUN --mount=type=cache,target=/root/.cache/pip \
          && pip install -c /tmp/torch-constraints.txt -r /tmp/requirements/all.txt \
                         -r /tmp/requirements/private.txt -r /tmp/requirements/optional.txt; \
        else \
-         pip install -r /tmp/requirements/all.txt -r /tmp/requirements/optional.txt; \
+         pip install -c /tmp/requirements/lock.txt \
+                     -r /tmp/requirements/all.txt -r /tmp/requirements/optional.txt; \
        fi
 
 # --------------------------------------------------------------------------

@@ -286,6 +286,16 @@ def test_a_failing_core_install_stops_the_script(tmp_path):
     assert not run.optional_installed and "agent-api" not in run.calls, run.calls
 
 
+@pytest.mark.parametrize("private", [False, True])
+def test_both_parts_are_installed_at_the_versions_of_the_lock_unless_there_are_further_plugin_roots(tmp_path, private):
+    """Further plugin roots (private.txt) are resolved with the core elsewhere: the core's lock would undo their versions."""
+    run = run_install(tmp_path, private=private, PKG_CONFIG_RC=0)
+    assert_went_on(run)
+    lock = "" if private else " -c requirements/lock.txt"
+    assert f"python -m pip install -e .{lock}" in run.calls, run.calls
+    assert f"python {OPTIONAL}{lock}" in run.calls, run.calls
+
+
 def test_a_windows_python_takes_pycairo_as_a_wheel_without_cairo(tmp_path):
     run = run_install(tmp_path, tools=(), windows=True, STUB_OS="MINGW64_NT-10.0", OS="Windows_NT")
     assert_went_on(run)

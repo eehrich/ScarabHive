@@ -78,6 +78,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Every Python package is pinned:** `requirements/lock.txt` names one version of each package for every supported
+  Python and platform. `install.sh`, `install.ps1`, the Docker image and CI install these versions, so the same checkout
+  gives the same installation; running the install script again moves an existing one to them. The ranges in
+  `requirements/core.txt` and `plugin.toml` stay. `scripts/lock_requirements.py` writes the file. A checkout with
+  further plugin roots (`requirements/private.txt`) is installed without it, as before.
 - **Certificates are checked by default:** `network.ssl_verify` is true when a configuration does not name it. Without
   the key nothing was checked until now: LLM clients, external MCP servers, the log viewer, the LLM router and the
   programs the server starts. An installation without the key that uses a self-signed MCP server or sits behind a
