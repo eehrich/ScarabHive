@@ -41,6 +41,7 @@ The script:
 
 1. Creates the virtual environment `.venv` and installs ScarabHive into it, every Python package at
    the version `requirements/lock.txt` names. The same checkout gives the same installation.
+   On a Mac with Apple silicon they need macOS 14 or newer.
 2. Installs the optional part, `requirements/optional.txt`: today reportlab's cairo backend,
    which draws SVG layers in images (on Windows it comes ready-built). Where cairo, a compiler or
    Python's headers are missing, `install.sh` installs them first -- cairo with Homebrew on macOS

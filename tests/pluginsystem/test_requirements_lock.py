@@ -19,6 +19,7 @@ PLATFORMS = [
     {"sys_platform": "win32", "os_name": "nt", "platform_system": "Windows", "platform_machine": "AMD64"},
     {"sys_platform": "linux", "os_name": "posix", "platform_system": "Linux", "platform_machine": "x86_64"},
     {"sys_platform": "darwin", "os_name": "posix", "platform_system": "Darwin", "platform_machine": "arm64"},
+    {"sys_platform": "darwin", "os_name": "posix", "platform_system": "Darwin", "platform_machine": "x86_64"},
 ]
 ENVIRONMENTS = [
     {"python_version": version, "python_full_version": f"{version}.0", "implementation_name": "cpython",
@@ -51,9 +52,10 @@ def test_every_needed_package_is_pinned_once_at_a_fitting_version():
         assert [spec.operator for spec in pin.specifier] == ["=="], f"{pin} is no pin; {FIX}"
     asked = [(name, req) for name in script.INPUTS for req in _read(ROOT / name)]
     asked += [("pyproject.toml", req) for req in _requirements(script.extra_requirements())]
+    asked += [("PLATFORM_LIMITS", req) for req in _requirements(script.PLATFORM_LIMITS)]
     problems = set()
     for env in ENVIRONMENTS:
-        where = f"Python {env['python_version']} on {env['sys_platform']}"
+        where = f"Python {env['python_version']} on {env['sys_platform']} {env['platform_machine']}"
         here: dict[str, list[str]] = {}
         for pin in pins:
             if pin.marker is None or pin.marker.evaluate(env):
