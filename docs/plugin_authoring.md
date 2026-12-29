@@ -493,10 +493,16 @@ Plugin-owned requirements do **not** live in the root `pyproject.toml`. Instead:
    (`src/plugins` only). `pyproject.toml` does not read it: `install.sh` and
    `install.ps1` install it after the core, best effort, and the Dockerfile
    into the image.
+5. `requirements/lock.txt` pins one version of every package these files ask
+   for and of what they bring along. The install scripts, the Dockerfile and CI
+   pass it to pip as a constraint file. Declare ranges in `plugin.toml`, not
+   pins: the lock has them.
 
-After adding or changing a plugin's `dependencies`, re-run:
+After adding or changing a plugin's `dependencies`, re-run (the second needs
+`uv`):
 ```
 python scripts/aggregate_plugin_deps.py
+python scripts/lock_requirements.py
 ```
 A drift-guard test (`tests/pluginsystem/test_plugin_deps_aggregation.py`) fails
 if `requirements/all.txt` or `requirements/optional.txt` is stale. Deps used by many plugins or by the

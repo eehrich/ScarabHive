@@ -46,11 +46,15 @@ if (-not (Test-Path $python)) {
 }
 
 Invoke-Checked $python @("-m", "pip", "install", "-U", "pip")
-Invoke-Checked $python @("-m", "pip", "install", "-e", ".")
+# requirements/lock.txt: the version of every package. Not beside further plugin roots (private.txt): those are
+# resolved together with the core and bring their own versions, which this lock would undo.
+$lock = @("-c", "requirements/lock.txt")
+if (Test-Path requirements/private.txt) { $lock = @() }
+Invoke-Checked $python (@("-m", "pip", "install", "-e", ".") + $lock)
 
 # requirements/optional.txt: what may fail without failing the install (today reportlab's cairo
 # backend, which draws SVG layers in images; on Windows pycairo comes as a wheel).
-& $python -m pip install -r requirements/optional.txt
+& $python -m pip install -r requirements/optional.txt @lock
 $svgOff = $LASTEXITCODE -ne 0
 if ($svgOff) {
     Write-Host "Going on without SVG layers in images (requirements/optional.txt, see above). To add them: run install.ps1 again." -ForegroundColor Yellow

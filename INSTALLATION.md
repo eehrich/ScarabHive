@@ -39,7 +39,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1    # Windows, PowerShell
 
 The script:
 
-1. Creates the virtual environment `.venv` and installs ScarabHive into it.
+1. Creates the virtual environment `.venv` and installs ScarabHive into it, every Python package at
+   the version `requirements/lock.txt` names. The same checkout gives the same installation.
 2. Installs the optional part, `requirements/optional.txt`: today reportlab's cairo backend,
    which draws SVG layers in images (on Windows it comes ready-built). Where cairo, a compiler or
    Python's headers are missing, `install.sh` installs them first -- cairo with Homebrew on macOS
@@ -128,8 +129,8 @@ source .venv/bin/activate          # Linux/macOS
 # .venv\Scripts\Activate.ps1       # Windows, PowerShell
 
 pip install -U pip
-pip install -e .
-pip install -r requirements/optional.txt   # optional: SVG layers; outside Windows needs cairo, pkg-config, a compiler, Python's headers
+pip install -e . -c requirements/lock.txt
+pip install -r requirements/optional.txt -c requirements/lock.txt   # optional: SVG layers; outside Windows needs cairo, pkg-config, a compiler, Python's headers
 python -m agent_system.config.local_layer signing-key
 python -m agent_system.auth.first_admin
 agent-api

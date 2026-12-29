@@ -18,7 +18,7 @@ cd ScarabHive
 python -m venv .venv
 source .venv/bin/activate        # Windows (Git Bash): source .venv/Scripts/activate
 pip install -U pip
-pip install -e ".[dev,test]"
+pip install -e ".[dev,test]" -c requirements/lock.txt
 ```
 
 Two things to know about a fresh install:
@@ -31,7 +31,7 @@ Two things to know about a fresh install:
   Debian/Ubuntu `sudo apt-get install build-essential libcairo2-dev pkg-config`
   (plus `python3.X-dev` if your Python 3.X lacks its headers),
   macOS `brew install cairo pkg-config`, then
-  `pip install -r requirements/optional.txt`. Without it the tests that draw an
+  `pip install -r requirements/optional.txt -c requirements/lock.txt`. Without it the tests that draw an
   SVG skip.
 - **PyTorch.** Only `requirements/private.txt` (further plugin roots, not part
   of this release) pulls in `torch`. On Linux x86_64 the PyPI build brings
@@ -44,6 +44,13 @@ which `scripts/aggregate_plugin_deps.py` generates from `requirements/core.txt`
 and every plugin's `plugin.toml`; a plugin's `optional_dependencies` go to
 `requirements/optional.txt`, which the install scripts install best effort.
 Never edit either file by hand.
+
+These files say which versions work; `requirements/lock.txt` says which are
+installed, one version of every package. The install scripts, the Docker image
+and CI use it as a constraint file (`-c`). `python scripts/lock_requirements.py`
+writes it with [uv](https://docs.astral.sh/uv/) (part of the `dev` extra) and
+keeps the pins there are; to take a newer version, name the package
+(`python scripts/lock_requirements.py urllib3`) or pass `--latest` for all.
 
 API keys go into `config/secrets.env` (if it does not exist yet, copy
 `config/secrets.env.example` and uncomment the keys you use) or into the
@@ -119,6 +126,7 @@ in the same pull request:
 | --- | --- | --- |
 | the config models in `src/agent_system/config/models/` | `python src/scripts/generate_config_schemas.py` (updates `schemas/*.json`) | `tests/config/test_config_schemas.py` |
 | `requirements/core.txt` or a plugin's `dependencies` in `plugin.toml` | `python scripts/aggregate_plugin_deps.py` (updates `requirements/all.txt`) | `tests/pluginsystem/test_plugin_deps_aggregation.py` |
+| `requirements/all.txt`, `optional.txt`, `browser-tests.txt`, or the `dev` or `test` extra in `pyproject.toml` | `python scripts/lock_requirements.py` (updates `requirements/lock.txt`) | `tests/pluginsystem/test_requirements_lock.py` |
 
 ## Writing plugins
 

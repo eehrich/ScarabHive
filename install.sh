@@ -48,12 +48,17 @@ if [ -x .venv/bin/python ]; then BIN=.venv/bin; elif [ -x .venv/Scripts/python.e
 fi
 
 "$BIN/python" -m pip install -U pip
+# requirements/lock.txt: the version of every package. Not beside further plugin roots (private.txt): those are
+# resolved together with the core and bring their own versions, which this lock would undo.
+LOCK="-c requirements/lock.txt"
+if [ -f requirements/private.txt ]; then LOCK=""; fi
 if [ -f requirements/private.txt ] && [ "$(uname -s)" = Linux ] && ! command -v nvidia-smi >/dev/null 2>&1; then
   # Only private.txt pulls in PyTorch (as in the Dockerfile). No NVIDIA GPU: the CPU build of PyTorch,
   # not the CUDA build pip would take (several GB more).
   "$BIN/python" -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
 fi
-"$BIN/python" -m pip install -e .
+# shellcheck disable=SC2086 -- an option and its value, or nothing
+"$BIN/python" -m pip install -e . $LOCK
 
 # requirements/optional.txt: what may fail without failing the install. Today that is reportlab's
 # cairo backend, which draws SVG layers in images; pycairo has wheels for Windows only and builds
@@ -135,7 +140,8 @@ elif [ "$KERNEL" != Darwin ] && command -v apt-get >/dev/null 2>&1; then
   if as_root apt-get update && as_root apt-get install -y $APT_PACKAGES; then BUILDABLE=1; fi
 fi
 if [ -n "$BUILDABLE" ]; then
-  "$BIN/python" -m pip install -r requirements/optional.txt || true  # its output stays visible
+  # shellcheck disable=SC2086
+  "$BIN/python" -m pip install -r requirements/optional.txt $LOCK || true  # its output stays visible
 fi
 SVG_OFF=""
 if ! has_svg; then
